@@ -115,6 +115,7 @@ public struct TerminalWorkspaceView: View {
                         .accessibilityLabel("新建并行 iSH 终端标签")
 
                         // Live PTY slot telemetry + 1-tap reclaim
+#if DSBOT_ISH_RUNTIME_ENABLED
                         Button {
                             Task {
                                 let closed = await ARM64GuestPTYAgentSessions.shared.closeAll()
@@ -175,15 +176,14 @@ public struct TerminalWorkspaceView: View {
                         .disabled(isInstallingToolbox)
                         .dsLiquidGlass(in: Capsule())
                         .accessibilityLabel("通过宿主代下并离线安装 Alpine CLI 工具箱")
+#endif
                     }
                     .padding(.horizontal, DSTheme3.s12)
                     .padding(.vertical, DSTheme3.s8)
                 }
             }
             .task {
-                let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
-                ptyActiveCount = slots.active
-                ptyMaxCount = slots.max
+                await refreshPTYTelemetry()
             }
 
             // Full-screen terminal content layer (strictly opaque high-contrast, never glass)
@@ -345,6 +345,17 @@ public struct TerminalWorkspaceView: View {
             }
             history = await host.searchTerminalHistory(query: "")
         }
+    }
+
+    private func refreshPTYTelemetry() async {
+#if DSBOT_ISH_RUNTIME_ENABLED
+        let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
+        ptyActiveCount = slots.active
+        ptyMaxCount = slots.max
+#else
+        ptyActiveCount = 0
+        ptyMaxCount = 0
+#endif
     }
 
     private func addTab() {

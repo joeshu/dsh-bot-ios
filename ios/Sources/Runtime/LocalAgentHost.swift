@@ -850,11 +850,15 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func fetchUsageLedgerSummary(dimension: String) async -> (buckets: [LedgerUsageBucket], totalTokens: Int, totalCostUsd: Double, budget: LedgerBudgetSnapshot?) {
-        guard let res = try? await channel?.request("usage.ledger.summary", params: ["dimension": dimension], timeoutSeconds: 10) else {
-            return ([], 0, 0, nil)
+    public func fetchUsageLedgerSummary(dimension: String) async -> (buckets: [LedgerUsageBucket], totalTokens: Int, totalCostUsd: Double, budget: LedgerBudgetSnapshot?, available: Bool) {
+        let generation = runtimeGeneration
+        guard let channel, let res = try? await channel.request("usage.ledger.summary", params: ["dimension": dimension], timeoutSeconds: 10),
+              generation == runtimeGeneration, let rawRows = res["rows"] as? [[String: Any]],
+              let totals = res["totals"] as? [String: Any], let totalTokens = totals["totalTokens"] as? Int,
+              let totalCostUsd = totals["costUsd"] as? Double, totalTokens >= 0, totalCostUsd.isFinite, totalCostUsd >= 0 else {
+            return ([], 0, 0, nil, false)
         }
-        let rows = (res["rows"] as? [[String: Any]] ?? []).map { r in
+        let rows = rawRows.map { r in
             LedgerUsageBucket(
                 bucket: r["bucket"] as? String ?? "-",
                 calls: r["calls"] as? Int ?? 0,
@@ -865,10 +869,7 @@ public final class LocalAgentHost: ObservableObject {
                 costUsd: r["costUsd"] as? Double ?? 0
             )
         }
-        let totals = res["totals"] as? [String: Any] ?? [:]
-        let totalTokens = totals["totalTokens"] as? Int ?? 0
-        let totalCostUsd = totals["costUsd"] as? Double ?? 0
-        let budgetRes = try? await channel?.request("usage.budget.get", params: [:], timeoutSeconds: 8)
+        let budgetRes = try? await channel.request("usage.budget.get", params: [:], timeoutSeconds: 8)
         let budget = budgetRes.map { b in
             LedgerBudgetSnapshot(
                 status: b["status"] as? String ?? "ok",
@@ -880,16 +881,19 @@ public final class LocalAgentHost: ObservableObject {
                 message: b["message"] as? String
             )
         }
-        return (rows, totalTokens, totalCostUsd, budget)
+        guard generation == runtimeGeneration else { return ([], 0, 0, nil, false) }
+        return (rows, totalTokens, totalCostUsd, budget, true)
     }
 
     public func saveUsageBudget(dailyUsd: Double, monthlyUsd: Double, blockOnExceed: Bool) async -> LedgerBudgetSnapshot? {
+        let generation = runtimeGeneration
+        guard dailyUsd.isFinite, monthlyUsd.isFinite, dailyUsd >= 0, monthlyUsd >= 0 else { return nil }
         guard let res = try? await channel?.request(
             "usage.budget.set",
             params: ["dailyBudgetUsd": dailyUsd, "monthlyBudgetUsd": monthlyUsd, "blockOnExceed": blockOnExceed],
             timeoutSeconds: 8
         ),
-        let b = res["status"] as? [String: Any] else { return nil }
+        generation == runtimeGeneration, let b = res["status"] as? [String: Any] else { return nil }
         return LedgerBudgetSnapshot(
             status: b["status"] as? String ?? "ok",
             dailySpendUsd: b["dailySpendUsd"] as? Double ?? 0,

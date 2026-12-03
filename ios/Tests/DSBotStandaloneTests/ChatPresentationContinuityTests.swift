@@ -122,4 +122,11 @@ final class ChatPresentationContinuityTests: XCTestCase {
         XCTAssertTrue(WorkbenchRecentDestinations(defaults: defaults).items.isEmpty)
     }
 
+    func testBudgetInputsDoNotTurnInvalidValuesIntoUnlimitedBudgets() {
+        XCTAssertEqual(UsageBudgetInput.parse(""), 0)
+        XCTAssertEqual(UsageBudgetInput.parse("12.50", decimalSeparator: "."), 12.5)
+        XCTAssertEqual(UsageBudgetInput.parse("12,50", decimalSeparator: ","), 12.5)
+        for invalid in ["-1", "NaN", "inf", "1abc", "1.2.3"] { XCTAssertNil(UsageBudgetInput.parse(invalid)) }
+    }
+
 }

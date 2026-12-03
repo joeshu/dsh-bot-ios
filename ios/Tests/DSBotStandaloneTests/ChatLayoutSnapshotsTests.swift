@@ -34,8 +34,8 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         let fit = controller.sizeThatFits(in: CGSize(width: width, height: 10_000))
         XCTAssertTrue(fit.width.isFinite && fit.height.isFinite)
         XCTAssertLessThanOrEqual(fit.width, width + 1, name)
-        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { context in
-            controller.view.layer.render(in: context.cgContext)
+        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { _ in
+            XCTAssertTrue(controller.view.drawHierarchy(in: controller.view.bounds, afterScreenUpdates: true), name)
         }
         XCTAssertGreaterThan(image.size.height, 44)
         let attachment = XCTAttachment(image: image)
@@ -78,6 +78,9 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
             ("settings", AnyView(SettingsAndExploreTabView(host: host))),
             ("capabilities", AnyView(NavigationStack { CapabilityCenterView(host: host) })),
             ("chat-empty", AnyView(NavigationStack { ChatView(bot: bot, host: host) })),
+            ("bot-profile", AnyView(BotProfileSheet(bot: bot, host: host))),
+            ("tasks", AnyView(NavigationStack { SessionTaskCenterView(host: host, bot: bot) })),
+            ("usage", AnyView(NavigationStack { UsageDashboardView(host: host) })),
         ]
         for (name, page) in pages {
             try await capture(page, name: name + "-390-light", width: 390, appearance: .light, typeSize: .large)
