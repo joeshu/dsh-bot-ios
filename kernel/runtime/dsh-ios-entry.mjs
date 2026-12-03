@@ -34,6 +34,7 @@ import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persis
 import { assembleAssistantStream, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from './ipc-protocol.mjs'
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
+import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { ChatToolCalls, chatToolID, chatToolOutcome } from './chat-tool-outcome.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
@@ -4206,6 +4207,12 @@ rpc.handle('session.search', async ({ query, botIds, cursor } = {}) => {
   }
   return { results, nextCursor: page.nextCursor }
 })
+
+rpc.handle('session.topic.search', async (params = {}) => searchNativeTopicEvents(params, {
+  resolve: nativeHistorySessionId,
+  isPrivate: isPrivateBotOrThread,
+  engine: ctx.get('sessionQuery'),
+}))
 
 rpc.handle('session.search.context', async ({ sessionId, sequence } = {}) => {
   const id = nativeHistorySessionId(sessionId)

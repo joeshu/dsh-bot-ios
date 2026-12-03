@@ -896,7 +896,7 @@ public struct ChatView: View {
         case .topicSearch:
             let target = activeSessionId
             NavigationStack {
-                ChatTopicSearchView(messages: sessionMessages) { messageID in
+                ChatTopicSearchView(host: host, bot: liveBot, sessionID: target, messages: sessionMessages) { messageID in
                     guard activeSessionId == target, !isLocked else { return }
                     pendingSearchMessageID = messageID
                     activeSheet = nil

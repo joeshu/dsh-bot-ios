@@ -137,7 +137,7 @@ struct SessionSearchResults: View {
     }
 }
 
-private struct SessionSearchContextView: View {
+struct SessionSearchContextView: View {
     @ObservedObject var host: LocalAgentHost
     let bot: BotProfile
     let sessionKey: String

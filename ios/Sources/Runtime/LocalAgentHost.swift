@@ -4634,16 +4634,16 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     func searchSessionContext(botId: String, sequence: Int) async throws -> [ChatMessageItem] {
-        guard bots.contains(where: { $0.id == botId && !$0.isPrivate }), let rpc = rpc() else {
-            throw IPCFrameError.channelClosed
-        }
+        guard let address = resolveAddress(botId), self.bot(for: address)?.isPrivate == false,
+              let rpc = rpc() else { throw IPCFrameError.channelClosed }
+        let session = address.canonicalSessionId
         let generation = runtimeGeneration
-        let response = try await rpc.request("session.search.context", params: ["sessionId": botId, "sequence": sequence])
+        let response = try await rpc.request("session.search.context", params: ["sessionId": session, "sequence": sequence])
         try Task.checkCancellation()
-        guard generation == runtimeGeneration, bots.contains(where: { $0.id == botId && !$0.isPrivate }) else {
+        guard generation == runtimeGeneration, self.bot(for: address)?.isPrivate == false else {
             throw IPCFrameError.invalidJSON
         }
-        return Self.decodeHistoryMessages(response, sessionId: botId)
+        return Self.decodeHistoryMessages(response, sessionId: session)
     }
 
     func loadHistoryToolActivityPage(_ activity: DSHToolActivity, argumentsFrom: Int = 0,
@@ -5499,9 +5499,14 @@ public final class LocalAgentHost: ObservableObject {
                 let closedCount = await ARM64GuestPTYAgentSessions.shared.closeAll()
                 return ["closedCount": closedCount]
             case "status":
+                #if DSBOT_ISH_RUNTIME_ENABLED
                 let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
                 let persistent = await ARM64GuestPTYAgentSessions.shared.list().count
                 return ["activePTY": slots.active, "maxPTY": slots.max, "persistentSessions": persistent]
+                #else
+                throw NSError(domain: "DSBotTerminal", code: 501,
+                    userInfo: [NSLocalizedDescriptionKey: "此构建未启用 iSH 运行时。"])
+                #endif
             case "apk_install":
                 let pkgs = (params["packages"] as? [String]) ?? HostAlpineAPKInstaller.defaultToolboxPackages
                 let wsFiles = await MainActor.run {

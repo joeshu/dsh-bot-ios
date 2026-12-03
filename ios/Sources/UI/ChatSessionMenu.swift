@@ -147,7 +147,7 @@ enum ChatSessionMenu {
 
         let spec: (String, String, String?, String?, Bool)
         switch action {
-        case .search: spec = ("查找本话题", "magnifyingglass", "仅查找已加载记录", nil, context.hasHistory)
+        case .search: spec = ("查找本话题", "magnifyingglass", "公开话题检索完整历史；私密话题仅查已加载记录", nil, context.hasHistory)
         case .capabilities: spec = ("能力中心", "square.grid.2x2", "按类别查看工具登记、配置与授权方式", nil, true)
         case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
         case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", "/model", !context.sessionBusy)
