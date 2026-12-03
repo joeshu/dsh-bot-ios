@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+node_modules/
+kernel/node_modules/
+kernel/dist/
+dist/*.ipa
+dist/SHA256SUMS.txt
+
+# Generated Xcode project & build artifacts
+ios/*.xcodeproj/
+ios/build/
+ios/DerivedData/
+ios/Resources/KernelAssets/
+
+# OS & editor files
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Generated native build dependencies and reports
+ios/Vendor/QuickJS/
+ios/Vendor/NodeMobile.xcframework/
+ios/Vendor/Python.xcframework/
+ios/Sources/Resources/DSHRuntime/
+dist/ipa-report.json
+
+# Generated subscription source
+dist/source.json
+
+__pycache__/

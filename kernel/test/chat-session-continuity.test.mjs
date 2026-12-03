@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
+const host = readFileSync(new URL('../../ios/Sources/Runtime/LocalAgentHost.swift', import.meta.url), 'utf8')
+
+function section(source, start, end) {
+  const begin = source.indexOf(start)
+  const close = source.indexOf(end, begin + start.length)
+  assert.ok(begin >= 0 && close > begin, `Missing source region: ${start}`)
+  return source.slice(begin, close)
+}
+
+// The Node smoke test exercises actual approval, retry, pagination and persisted
+// history over IPC. These assertions protect SwiftUI wiring until device UI tests run.
+test('chat status only opens approval and question details when the current topic has a pending request', () => {
+  const details = section(chat, 'private var pendingDecisionSheet:', 'private func approvalCard(')
+  assert.match(details, /pendingApprovals\.filter \{ \$0\.sessionId == activeSessionId \}/)
+  assert.match(details, /approvalReceiptErrors\.contains\(approval\.id\)/)
+  assert.match(details, /DSHUserQuestionCard/)
+  assert.match(details, /questionReceiptErrors\.contains\(request\.id\)/)
+  const answer = section(host, 'public func respondToDSHQuestion', 'public func rpc()')
+  assert.match(answer.split('} catch {')[1], /questionReceiptErrors\.insert\(id\)/)
+  assert.doesNotMatch(answer.split('} catch {')[1], /pendingDSHQuestions\.removeAll/)
+  const pending = section(chat, 'private var conversationPendingSection:', 'private var chatFlowStatus:')
+  assert.doesNotMatch(pending, /pendingApprovals|DSHPendingApprovalCard|DSHUserQuestionCard/)
+  const status = section(chat, 'private var chatFlowStatus:', 'private func scrollToSearchResult(')
+  assert.match(status, /if approvalCount > 0 \|\| questionCount > 0/)
+  assert.match(status, /action: \{ activeSheet = \.pendingDecision \}/)
+  const settle = section(host, 'private func settleApproval(', 'private func closeApproval(')
+  assert.match(settle, /guard let found = receipt\["found"\] as\? Bool.*\n\s*closeApproval\(id\)/)
+  assert.doesNotMatch(settle.split('} catch {')[1], /closeApproval|pendingApprovals\.append/)
+})
+
+test('history renders before model-route lookup and does not yank a reader on older pages', () => {
+  const loading = section(chat, '.task(id: "\\(isLocked)-\\(activeSessionId)")', '.navigationTitle')
+  assert.ok(loading.indexOf('await loadHistory()') < loading.indexOf('await host.resolveSessionModelRoute'))
+  assert.match(chat, /defaultScrollAnchor\(\.bottom, for: \.initialOffset\)/)
+  assert.match(chat, /\.onChange\(of: sessionMessages\.last\?\.id\)/)
+  assert.match(chat, /if older \{ followsLiveOutput = false \}/)
+  assert.match(chat, /followsLiveOutput = true\n\s*Task \{\n\s*defer .*\n\s*guard await host\.sendMessage\(sessionId: sessionId, text: payload/)
+  assert.match(host, /if let pending = historyLoads\[id\] \{\n\s*try await pending\.value/)
+})
+
+test('retry distinguishes acknowledged, expired and unconfirmed without regenerating history', () => {
+  const status = section(chat, 'private var chatFlowStatus:', 'private func flowStatusRow(')
+  const retry = section(host, 'public func retryModelStep', 'public func regenerateLastReply')
+  assert.match(status, /host\.retryModelStep\(sessionId: sessionId, requestId: requestId\)/)
+  assert.match(status, /submittingRetryIDs\.contains\(requestId\)/)
+  assert.match(status, /feedback == \.expired/)
+  assert.match(status, /fillContinuationPrompt\(after: previous\)/)
+  assert.doesNotMatch(status, /regenerateLastReply\(/)
+  assert.match(retry, /accepted \? \.accepted : \.expired/)
+  assert.match(retry, /retryFeedbackBySession\[sessionId\] = \.unconfirmed/)
+  assert.match(status, /streamErrorsBySession\[sessionId\]/)
+  assert.doesNotMatch(host, /lastStreamError|lastErrorSessionId/)
+})
+
+test('queue action is visible text and live performance counters moved to details', () => {
+  const stream = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
+  const stats = section(chat, 'private var sessionStatisticsView:', 'private func attachMarkedImage')
+  assert.match(chat, /Label\("排队发送", systemImage:/)
+  assert.match(chat, /let position = .*queuedRows\.firstIndex/)
+  assert.match(stats, /LiveChatMetricsRow/)
+  assert.doesNotMatch(stream.split('public struct StreamingTurnRow')[1], /StreamingTurnTelemetry\(/)
+})
+
+test('rejected submissions preserve the captured composer or queued item', () => {
+  const send = section(chat, 'let payload = outgoingMessageText(text)', 'private func attachMarkedImage')
+  assert.match(send, /let sessionId = activeSessionId/)
+  assert.ok(send.indexOf('guard await host.sendMessage') < send.indexOf('input = ""'))
+  assert.match(send, /attachmentsBySession\[sessionId\]\?\.removeAll/)
+  const dispatch = section(host, 'public func sendNextQueuedSubmission', 'public func steerQueuedSubmission')
+  assert.match(dispatch, /queueDispatch\.begin\(session: key\)/)
+  assert.match(dispatch, /let consumed = await sendMessage/)
+  assert.match(dispatch, /let mayRestore = queueDispatch\.finish\(session: key\)/)
+  assert.match(dispatch, /if !consumed && mayRestore \{ queuedSubmissionsBySession\[key, default: \[\]\]\.insert\(row, at: 0\)/)
+  assert.match(dispatch, /!isQueueSubmissionUnconfirmed\(first\.id\)/)
+})
+
+test('steering never cancels or auto-resends the turn when delivery is uncertain', () => {
+  const steer = section(host, 'public func steerActiveTurn', '/// Refreshes session summaries')
+  assert.match(steer, /"turnId": ctx\.turnId, "requestId": requestId/)
+  assert.match(steer, /unconfirmedSteerIDs\[trimmed\] \?\? UUID\(\)\.uuidString/)
+  assert.doesNotMatch(steer, /abortActiveTurn|sendMessage\(/)
+})
+
+test('queue wiring keeps an uncertain steer out of the automatic send path', () => {
+  const steer = section(host, 'public func steerQueuedSubmission', 'private func advanceQueueAfterCompletion')
+  assert.match(steer, /if outcome == \.uncertain \{ unconfirmedQueuedSubmissionIDs\.insert\(row\.id\)/)
+  assert.match(steer, /resumeDeferredQueueAdvance\(session: key, allow: mayRestore && outcome != \.uncertain\)/)
+  const advance = section(host, 'private func advanceQueueAfterCompletion', 'public func clearQueue')
+  assert.match(advance, /runtimeGeneration == generation, lastCancelledSessionId != session/)
+  assert.match(advance, /deferredQueueAdvances\[session\] = generation/)
+  assert.match(chat, /withdrawn\.restoringComposerText\(input\)/)
+  assert.match(chat, /rawInputText: input,/)
+})
+
+test('switching clears unsent inputs without persisting a hydrated model into the bot default', () => {
+  assert.match(chat, /get \{ attachmentsBySession\[activeSessionId\] \?\? \[\] \}/)
+  assert.match(chat, /\.onChange\(of: activeSessionId\)[\s\S]*?clearComposerForNewContext\(\)/)
+  assert.match(chat, /resolveSessionModelRoute\(sessionId: sessionId, requireExplicit: true\)/)
+  assert.doesNotMatch(chat, /\.onChange\(of: selectedModel\).*?\n.*?setBotModel/)
+})

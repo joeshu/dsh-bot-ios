@@ -1,0 +1,89 @@
+import XCTest
+@testable import DSBotStandalone
+
+final class ChatSessionMenuTests: XCTestCase {
+    private func context(privateChat: Bool = false, group: Bool = false, busy: Bool = false,
+                         botBusy: Bool = false, hasHistory: Bool = true, draft: Bool = false,
+                         plan: Bool = false) -> ChatSessionMenu.Context {
+        .init(isPrivate: privateChat, isGroup: group, sessionBusy: busy, botBusy: botBusy,
+              hasHistory: hasHistory, hasUserTurn: hasHistory, hasDraft: draft, planEnabled: plan,
+              canPickPhotos: true, canUseClipboard: true)
+    }
+
+    func testOneDedicatedSurfaceForAttachmentsAndDestructiveHistory() {
+        let current = context()
+        let top = ChatSessionMenu.toolbar(in: current)
+        let lower = ChatSessionMenu.composer(in: current)
+        XCTAssertEqual(top.last?.title, "更改历史")
+        XCTAssertEqual(top.last?.entries.map(\.action), [.rewind, .clear])
+        let topActions = top.flatMap(\.entries).map(\.action)
+        let lowerActions = lower.flatMap(\.entries).map(\.action)
+        XCTAssertEqual(Set(topActions).count, topActions.count)
+        XCTAssertTrue(Set(topActions).isDisjoint(with: lowerActions))
+        XCTAssertFalse(topActions.contains(.topics))
+        XCTAssertFalse(topActions.contains(.model))
+        XCTAssertEqual(lower.first?.entries.map(\.action), [.attachFile, .attachPhoto, .attachClipboard, .quote])
+    }
+
+    func testPrivacyAndActivityNeverGrowWorkspaceAccess() {
+        let privateChat = context(privateChat: true, group: true)
+        for action in [ChatSessionAction.attachFile, .attachPhoto, .attachClipboard, .quote, .files, .browser, .workbench, .goal] {
+            XCTAssertNil(ChatSessionMenu.entry(action, in: privateChat))
+        }
+        XCTAssertEqual(ChatSessionMenu.entry(.export, in: privateChat)?.subtitle, "导出前需再次确认")
+        XCTAssertNotNil(ChatSessionMenu.entry(.lock, in: privateChat))
+        let busy = context(busy: true)
+        for action in [ChatSessionAction.attachFile, .model, .compact, .clear, .rewind] {
+            XCTAssertEqual(ChatSessionMenu.entry(action, in: busy)?.enabled, false)
+        }
+        XCTAssertEqual(ChatSessionMenu.entry(.editBot, in: context(botBusy: true))?.enabled, false)
+    }
+
+    func testLiteralPathsAndOrdinaryProseAreNotConsumedAsLocalCommands() {
+        XCTAssertEqual(ChatSessionMenu.exactCommand("  /MODEL "), .model)
+        XCTAssertEqual(ChatSessionMenu.commandToken("/"), "/")
+        XCTAssertEqual(ChatSessionMenu.matches("/mo", in: context()).map(\.action), [.model])
+        for input in ["/tmp/image.png", "/plan ask", "text /plan", "/model\n", "/\(String(repeating: "a", count: 49))"] {
+            XCTAssertNil(ChatSessionMenu.commandToken(input))
+            XCTAssertNil(ChatSessionMenu.exactCommand(input))
+        }
+        XCTAssertNil(ChatSessionMenu.exactCommand("/notlocal"))
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/files"), .files)
+        XCTAssertTrue(ChatSessionMenu.matches("/files", in: context(privateChat: true)).isEmpty)
+    }
+
+    func testDraftAndEmptyHistoryDisableDestructiveOrOverwritingShortcuts() {
+        XCTAssertEqual(ChatSessionMenu.entry(.rewind, in: context(draft: true))?.enabled, false)
+        XCTAssertEqual(ChatSessionMenu.entry(.showCommands, in: context(draft: true))?.enabled, false)
+        XCTAssertEqual(ChatSessionMenu.entry(.clear, in: context(hasHistory: false))?.enabled, false)
+        XCTAssertFalse(ChatSessionMenu.entry(.plan, in: context(plan: true))?.destructive ?? true)
+        XCTAssertEqual(ChatSessionMenu.entry(.plan, in: context(plan: true))?.title, "关闭计划模式")
+    }
+
+    func testQuickPaletteGroupsUseExistingActionsAndKeepDestructiveEntriesOut() {
+        let groups = ChatSessionMenu.palette("/", in: context())
+        XCTAssertEqual(groups.map(\.title), ["模式与模型", "文件与上下文", "AI 功能"])
+        XCTAssertEqual(groups[0].entries.map(\.action), [.plan, .model, .settings])
+        XCTAssertEqual(groups[1].entries.map(\.action), [.attachFile, .quote, .skills])
+        XCTAssertEqual(groups[2].entries.map(\.action), [.summarize])
+        XCTAssertTrue(ChatSessionMenu.palette("/cle", in: context()).isEmpty)
+        XCTAssertTrue(ChatSessionMenu.palette("/rew", in: context()).isEmpty)
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/clear"), .clear)
+        XCTAssertEqual(ChatSessionMenu.matches("/files", in: context()).map(\.action), [.files])
+    }
+
+    func testSummaryIsAnEditableLocalActionAndDoesNotReplaceExistingContext() {
+        XCTAssertTrue(ChatSessionMenu.isPaletteTrigger(" / "))
+        XCTAssertFalse(ChatSessionMenu.isPaletteTrigger("/usr/bin"))
+        XCTAssertFalse(ChatSessionMenu.isPaletteTrigger("/summarize"))
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/summarize"), .summarize)
+        XCTAssertEqual(ChatSessionMenu.matches("/sum", in: context()).first?.subtitle,
+                       "填入输入框，不自动发送")
+        XCTAssertEqual(ChatSessionMenu.matches("/sum", in: context(busy: true)).first?.enabled, false)
+        XCTAssertEqual(ChatSessionMenu.matches("/sum", in: context(hasHistory: false)).first?.enabled, false)
+        XCTAssertEqual(ChatSessionMenu.matches("/sum", in: context(draft: true)).first?.enabled, false)
+        XCTAssertNil(ChatSessionMenu.exactCommand(ChatSessionMenu.summaryPrompt))
+        XCTAssertEqual(ChatSessionMenu.palette("/", in: context(privateChat: true)).map(\.title),
+                       ["模式与模型", "AI 功能"])
+    }
+}

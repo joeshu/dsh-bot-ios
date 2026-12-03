@@ -1,0 +1,81 @@
+import { projectChatDeltas } from './ipc-protocol.mjs'
+
+/**
+ * Per-agent, single-turn wire relay. The clock and scheduler are injected in
+ * tests. A stale timer or a rollover can never emit the previous turn's text.
+ */
+export class ChatStreamRelay {
+  #turn
+  #kind
+  #pieces = []
+  #length = 0
+  #timer = null
+  #index = 0
+  #lastEmission = -Infinity
+
+  constructor(emit, {
+    clock = () => performance.now(),
+    schedule = setTimeout, cancel = clearTimeout,
+  } = {}) {
+    this.emit = emit
+    this.clock = clock
+    this.schedule = schedule
+    this.cancel = cancel
+  }
+
+  append(turnId, kind, text) {
+    if ((kind !== 'content' && kind !== 'reasoning') || typeof text !== 'string' || !text.length || !turnId) return
+    if (this.#turn !== turnId) {
+      this.discard()
+      this.#index = 0
+      this.#lastEmission = -Infinity
+      this.#turn = turnId
+    }
+    if (this.#length && this.#kind !== kind) this.flush(turnId)
+    this.#kind = kind
+    this.#pieces.push(text)
+    this.#length += text.length
+    if (this.#length >= 384 || this.clock() - this.#lastEmission >= 16) {
+      this.flush(turnId)
+    } else if (this.#timer === null) {
+      const token = {}
+      this.#timer = token
+      token.handle = this.schedule(() => {
+        if (this.#timer === token) this.flush(turnId)
+      }, 16)
+    }
+  }
+
+  watermark(turnId) {
+    return this.#turn === turnId ? this.#index : 0
+  }
+
+  flush(turnId, final = false) {
+    if (this.#turn !== turnId) return 0
+    if (this.#timer !== null) {
+      this.cancel(this.#timer.handle)
+      this.#timer = null
+    }
+    if (!this.#length) return this.#index
+    const value = this.#pieces.join('')
+    const kind = this.#kind
+    this.#pieces = []
+    this.#length = 0
+    this.#lastEmission = this.clock()
+    for (const fragment of projectChatDeltas(kind === 'content' ? value : '', kind === 'reasoning' ? value : '')) {
+      this.emit(turnId, {
+        ...fragment, streamVersion: 1, deltaIndex: ++this.#index, ...(final ? { final: true } : {}),
+      })
+    }
+    return this.#index
+  }
+
+  discard() {
+    if (this.#timer !== null) this.cancel(this.#timer.handle)
+    this.#timer = null
+    this.#pieces = []
+    this.#length = 0
+    this.#turn = undefined
+    this.#kind = undefined
+  }
+}

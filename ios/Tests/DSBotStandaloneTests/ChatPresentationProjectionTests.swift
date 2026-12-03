@@ -1,0 +1,153 @@
+import Foundation
+import XCTest
+@testable import DSBotStandalone
+
+final class ChatPresentationProjectionTests: XCTestCase {
+    private func activity(_ id: String, session: String = "current", turn: String) -> DSHToolActivity {
+        .init(id: id, callId: id, sessionId: session, turnId: turn, toolName: "read",
+              phase: "completed", arguments: "{}", result: "", timestamp: .distantPast,
+              sequence: nil, callSequence: nil)
+    }
+
+    private func input(messages: [ChatMessageItem] = [], tools: [DSHToolActivity], active: String? = "live",
+                       audits: [DSHApprovalAudit] = [], showsApprovals: Bool = true) -> ChatTranscriptProjection.Input {
+        .init(sessionID: "current", messages: messages, activities: tools, approvals: audits,
+              activeTurnID: active, showsApprovals: showsApprovals)
+    }
+
+    func testFrequentLiveAndOtherSessionUpdatesDoNotRebuildSettledRows() {
+        let ui = ChatTranscriptProjection()
+        let rows = (0..<300).map { index in
+            ChatMessageItem(id: "durable-\(index)", sessionId: "current", role: "user",
+                            content: "Record \(index)", sequence: index)
+        }
+        let prior = activity("prior", turn: "settled")
+        var remote = activity("unrelated", session: "another", turn: "remote")
+        var current = activity("active", turn: "live")
+        let start = ui.snapshot(for: input(messages: rows, tools: [prior, remote, current]), cache: true)
+        XCTAssertEqual(start.turnCount, 300)
+        XCTAssertEqual(start.rows.count, 301)
+        for delta in 0..<250 {
+            current.result = "Live \(delta)"
+            remote.result = "Unrelated \(delta)"
+            let next = ui.snapshot(for: input(messages: rows, tools: [prior, remote, current]), cache: true)
+            XCTAssertEqual(next.liveActivities.map(\.result), ["Live \(delta)"])
+            XCTAssertEqual(next.rows.count, 301)
+        }
+        XCTAssertEqual(ui.settledBuildCount, 1)
+        let ended = ui.snapshot(for: input(messages: rows, tools: [prior, remote, current], active: nil), cache: true)
+        XCTAssertTrue(ended.liveActivities.isEmpty)
+        XCTAssertEqual(ended.rows.count, 302)
+        XCTAssertEqual(ui.settledBuildCount, 2)
+    }
+
+    func testHiddenApprovalStillAvailableInTrajectoryAndPrivateSnapshotIsNotRetained() {
+        let ui = ChatTranscriptProjection()
+        var receipt = DSHApprovalAudit(id: "approval", sessionId: "current", toolName: "read",
+                                       outcome: "allowed-once", timestamp: .distantPast, sequence: nil)
+        let hidden = ui.snapshot(for: input(tools: [], audits: [receipt], showsApprovals: false), cache: true)
+        XCTAssertTrue(hidden.rows.isEmpty)
+        XCTAssertEqual(hidden.sessionAudits.count, 1)
+        receipt.outcome = "rejected"
+        _ = ui.snapshot(for: input(tools: [], audits: [receipt], showsApprovals: false), cache: true)
+        XCTAssertEqual(ui.settledBuildCount, 1)
+        let visible = ui.snapshot(for: input(tools: [], audits: [receipt]), cache: false)
+        XCTAssertEqual(visible.rows.count, 1)
+        _ = ui.snapshot(for: input(tools: [], audits: [receipt]), cache: false)
+        XCTAssertEqual(ui.settledBuildCount, 3)
+    }
+
+    func testFirstVisibleReaderAnchorIgnoresOutOfViewportAndBreaksTiesDeterministically() {
+        let height: CGFloat = 600
+        XCTAssertNil(ChatReadingAnchor.visible("above", frame: CGRect(x: 0, y: -50, width: 200, height: 50), height: height))
+        XCTAssertNil(ChatReadingAnchor.visible("below", frame: CGRect(x: 0, y: 600, width: 200, height: 50), height: height))
+        let upper = ChatReadingAnchor.visible("b", frame: CGRect(x: 0, y: -4, width: 200, height: 50), height: height)
+        let same = ChatReadingAnchor.visible("a", frame: CGRect(x: 0, y: -4, width: 200, height: 20), height: height)
+        let lower = ChatReadingAnchor.visible("new", frame: CGRect(x: 0, y: 400, width: 200, height: 50), height: height)
+        XCTAssertEqual(ChatReadingAnchor.first(ChatReadingAnchor.first(upper, lower), same)?.id, "a")
+    }
+
+    func testOutlineUsesRenderedHeadingsWithStableDistinctIDsAndIgnoresCode() {
+        let text = [
+            "intro", "## 同标题", "~~~~ swift", "## not a heading", "~~~", "### still code", "~~~~",
+            "## 同标题", "#### 带结尾标记 ####", "````", "```", "# not a heading", "````",
+        ].joined(separator: "\r\n")
+        let headings = MarkdownOutlineParser.extractHeadings(from: text)
+        XCTAssertEqual(headings.map(\.title), ["同标题", "同标题", "带结尾标记"])
+        XCTAssertEqual(headings.map(\.level), [2, 2, 4])
+        XCTAssertEqual(Set(headings.map(\.id)).count, headings.count)
+        let first = headings[0].segmentID
+        XCTAssertNotEqual(DSMarkdownHeadingAnchor(messageID: "reply-one", segmentID: first),
+                          DSMarkdownHeadingAnchor(messageID: "reply-two", segmentID: first))
+    }
+    func testParallelResultsKeepCallOrderAndCanonicalApprovalAttachment() {
+        let ui = ChatTranscriptProjection()
+        var a = activity("a", turn: "live")
+        var b = activity("b", turn: "live")
+        a.sequence = 5; a.callSequence = 5; a.phase = "started"
+        b.sequence = 6; b.callSequence = 6; b.phase = "started"
+        let before = ui.snapshot(for: input(tools: [a, b], active: nil), cache: true)
+        b.sequence = 7; b.phase = "completed"
+        a.sequence = 8; a.phase = "completed"
+        var approval = DSHApprovalAudit(id: "receipt", sessionId: "current", toolName: "read",
+                                       outcome: "allowed-once", timestamp: .distantPast, sequence: 9)
+        approval.toolActivityId = "b"
+        let receipts = ui.snapshot(for: input(tools: [b, a], active: nil), cache: true)
+        XCTAssertEqual(receipts.rows.map(\.id), before.rows.map(\.id))
+        XCTAssertEqual(ui.settledBuildCount, 1)
+        let after = ui.snapshot(for: input(tools: [b, a], active: nil, audits: [approval]), cache: true)
+        XCTAssertEqual(before.rows.map(\.id), ["tool-a", "tool-b"])
+        XCTAssertEqual(after.rows.map(\.id), before.rows.map(\.id))
+        XCTAssertEqual(after.linkedAuditsByToolID["b"]?.map(\.id), ["receipt"])
+        XCTAssertNil(after.linkedAuditsByToolID["a"])
+    }
+
+    func testAssistantOrderUsesRecordedUTF16SpansAndRejectsBrokenSurrogates() {
+        var row = ChatMessageItem(id: "a", sessionId: "current", role: "assistant",
+                                  content: "芽🌱尾", reasoning: "想")
+        row.presentationOrder = [.init(kind: .text, length: 3), .init(kind: .thinking, length: 1),
+                                 .init(kind: .text, length: 1)]
+        XCTAssertEqual(row.assistantSlices()?.map(\.value), ["芽🌱", "想", "尾"])
+        row.presentationOrder = [.init(kind: .text, length: 2), .init(kind: .thinking, length: 1),
+                                 .init(kind: .text, length: 2)]
+        XCTAssertNil(row.assistantSlices())
+    }
+
+    func testLatestTurnInterleavesSixStepsAndRetainsOrdinalsOnLateResult() {
+        func message(_ id: String, at sequence: Int, text: String, thought: String) -> ChatMessageItem {
+            var row = ChatMessageItem(id: id, sessionId: "current", role: "assistant", content: text,
+                                      reasoning: thought, sequence: sequence)
+            row.presentationOrder = [.init(kind: .thinking, length: thought.utf16.count),
+                                     .init(kind: .text, length: text.utf16.count)]
+            return row
+        }
+        let user = ChatMessageItem(id: "question", sessionId: "current", role: "user", content: "Review", sequence: 10)
+        let older = ChatMessageItem(id: "older", sessionId: "current", role: "assistant", content: "Old", sequence: 4)
+        let thoughtA = ChatMessageItem(id: "think-a", sessionId: "current", role: "assistant",
+                                       content: "", reasoning: "核对字段", sequence: 11)
+        let first = message("middle", at: 13, text: "字段一致", thought: "核对默认值")
+        // The provider emits the first reply, then a fresh thinking segment in the same recorded event.
+        var middle = first
+        middle.presentationOrder = [.init(kind: .text, length: middle.content.utf16.count),
+                                    .init(kind: .thinking, length: middle.reasoning.utf16.count)]
+        let last = ChatMessageItem(id: "answer", sessionId: "current", role: "assistant",
+                                   content: "有两处差异", sequence: 15)
+        var read = activity("read", turn: "g")
+        read.callSequence = 12; read.sequence = 12; read.phase = "started"
+        var check = activity("check", turn: "g")
+        check.callSequence = 14; check.sequence = 14; check.phase = "started"
+        let ui = ChatTranscriptProjection()
+        let messages = [older, user, thoughtA, middle, last]
+        let live = ui.snapshot(for: input(messages: messages, tools: [read, check], active: nil), cache: true)
+        XCTAssertEqual(live.steps.map(\.id),
+                       ["think-a:thinking", "tool-read", "middle:part:0", "middle:part:1", "tool-check", "answer"])
+        XCTAssertEqual(live.steps.map(\.number), [1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(live.toolStepNumbers, ["read": 2, "check": 5])
+        read.sequence = 30; read.result = "late"; read.phase = "completed"
+        let ended = ui.snapshot(for: input(messages: messages, tools: [check, read], active: nil), cache: true)
+        XCTAssertEqual(ended.rows.map(\.id), live.rows.map(\.id))
+        XCTAssertEqual(ended.steps, live.steps)
+        XCTAssertEqual(ui.settledBuildCount, 1)
+    }
+
+}

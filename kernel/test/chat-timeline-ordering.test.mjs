@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
+const order = readFileSync(new URL('../../ios/Sources/UI/ChatTimelineOrdering.swift', import.meta.url), 'utf8')
+
+test('transcript delegates to a deterministic sequence-preserving projection', () => {
+  assert.match(chat, /transcriptProjection\.snapshot\(/)
+  assert.match(order, /ChatTimelineOrdering\.ordered\(all\)/)
+  assert.match(order, /durable\.sort/)
+  assert.match(order, /comparableTime = max\(comparableTime, key\.timestamp\)/)
+  assert.match(chat, /cache: !liveBot\.isPrivate/)
+})
+
+test('pagination and reopen use a message anchor, and private chats keep no shared position', () => {
+  assert.match(chat, /older \? \(visibleReaderMessageID \?\? sessionMessages\.first\?\.id\)/)
+  assert.match(chat, /pendingSearchMessageID == nil && !liveBot\.isPrivate\n\s*\? ChatPublicReadingPositions\.shared\.anchor/)
+  assert.match(chat, /restoreReader\(using: proxy\)/)
+  assert.match(chat, /proxy\.scrollTo\(anchor, anchor: \.top\)/)
+  assert.match(chat, /!restoringReaderPosition, pendingReaderMessageID == nil, !liveBot\.isPrivate/)
+  assert.match(chat, /guard pendingTailScroll == nil/)
+})

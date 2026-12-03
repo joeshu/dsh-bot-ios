@@ -1,0 +1,297 @@
+name: iOS Native IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_security_runtime:
+        description: Build the full NodeMobile 24.22.3 runtime from source (parallel slices)
+        type: boolean
+        default: false
+      verify_native_python:
+        description: Download BeeWare Python.xcframework and compile-verify Route C (DSBOT_PYTHON_NATIVE_ENABLED=1)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# A security NodeMobile build is an expensive, pinned source build. Serialize
+# those dispatches so two cold runs cannot both miss the same archive cache and
+# spend an hour compiling identical device and simulator slices. Regular IPA
+# builds keep their own run ID and may still proceed independently.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.build_security_runtime == 'true' && 'security-node-24.22.3' || (github.event_name == 'workflow_dispatch' && github.run_id || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  build-security-slice:
+    if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+    runs-on: macos-26
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [arm64, arm64-simulator]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cached ${{ matrix.slice }} slice
+        id: slice-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/nodemobile-24.22.3-${{ matrix.slice }}.zip
+          key: dsbot-node-24.22.3-${{ matrix.slice }}-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('scripts/build-node-mobile-security-ios.sh') }}
+      - name: Compile NodeMobile 24.22.3 (${{ matrix.slice }})
+        if: steps.slice-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-node-mobile-security-ios.sh --slice=${{ matrix.slice }} "$RUNNER_TEMP/nodemobile-24.22.3-${{ matrix.slice }}.zip"
+      - name: Cache compiled ${{ matrix.slice }} slice
+        if: steps.slice-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/nodemobile-24.22.3-${{ matrix.slice }}.zip
+          key: ${{ steps.slice-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nodemobile-24.22.3-${{ matrix.slice }}
+          path: ${{ runner.temp }}/nodemobile-24.22.3-${{ matrix.slice }}.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  kernel-tests:
+    if: github.event.repository.private == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Pin npm for the iOS runtime lockfile
+        run: npm install --global npm@11.9.0
+      - name: Install the locked iOS runtime dependencies for contract tests
+        run: npm --prefix kernel/runtime ci --ignore-scripts --omit=optional --no-audit --no-fund
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run kernel unit & governance tests
+        run: npm --prefix kernel test
+      - name: Run Python script regression tests
+        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
+  candidate:
+    needs: [kernel-tests, build-security-slice]
+    if: always() && github.event.repository.private == true && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DSBOT_REPOSITORY: ${{ github.repository }}
+      DSBOT_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Pin npm for the runtime lockfile
+        run: npm install --global npm@11.9.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install XcodeGen 2.46.0
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          curl --fail --location --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          XCODEGEN="$(find "${RUNNER_TEMP}" -type f -path '*/bin/xcodegen' -print -quit)"
+          test -n "$XCODEGEN"
+          dirname "$XCODEGEN" >> "$GITHUB_PATH"
+          xcodebuild -version
+      - name: Check IPA verification regressions
+        run: python3 -m unittest discover -s scripts/tests
+      - name: Install pinned iSH build prerequisites
+        run: brew install meson ninja llvm lld libarchive
+      - name: Build and verify the pinned iSH ARM64 runtime and persistent fakefs
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          echo "DSBOT_ISH_OUT_DIR=$RUNNER_TEMP/ish-arm64-ios" >> "$GITHUB_ENV"
+          DSBOT_ISH_OUT_DIR="$RUNNER_TEMP/ish-arm64-ios" \
+          DSBOT_ISH_BUILD_ROOT="$RUNNER_TEMP/ish-arm64-build" \
+            bash scripts/build-ish-arm64-ios.sh
+          python3 scripts/verify-ish-arm64-artifact.py "$RUNNER_TEMP/ish-arm64-ios"
+          cp "$RUNNER_TEMP/ish-arm64-ios/build-report.md" "$RUNNER_TEMP/ish-build-report.md"
+          cat "$RUNNER_TEMP/ish-build-report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Download device NodeMobile 24.22.3 slice
+        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: nodemobile-24.22.3-arm64
+          path: ${{ runner.temp }}/slices
+      - name: Download simulator NodeMobile 24.22.3 slice
+        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: nodemobile-24.22.3-arm64-simulator
+          path: ${{ runner.temp }}/slices
+      - name: Assemble NodeMobile 24.22.3 XCFramework
+        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/nodejs-mobile-ios-24.22.3-dsbot.zip"
+          bash scripts/build-node-mobile-security-ios.sh --assemble \
+            "$RUNNER_TEMP/slices/nodemobile-24.22.3-arm64.zip" \
+            "$RUNNER_TEMP/slices/nodemobile-24.22.3-arm64-simulator.zip" \
+            "$archive"
+          sha="$(shasum -a 256 "$archive" | cut -d' ' -f1)"
+          printf '%s  %s\n' "$sha" "$(basename "$archive")" > "$RUNNER_TEMP/nodejs-mobile-ios-24.22.3-dsbot.sha256"
+          echo "DSBOT_SECURITY_NODE_ARCHIVE=$archive" >> "$GITHUB_ENV"
+          echo "DSBOT_SECURITY_NODE_SHA256=$sha" >> "$GITHUB_ENV"
+      - name: Upload assembled NodeMobile 24.22.3 XCFramework artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodemobile-24.22.3-xcframework
+          path: |
+            ${{ runner.temp }}/nodejs-mobile-ios-24.22.3-dsbot.zip
+            ${{ runner.temp }}/nodejs-mobile-ios-24.22.3-dsbot.sha256
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+      - name: Build and verify the unsigned IPA
+        env:
+          DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
+        run: bash scripts/build-unsigned-ipa.sh
+      - name: Verify Python PEP 730 lib-dynload .fwork + Frameworks layout in built IPA (D2 gate)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          IPAS=("${RUNNER_TEMP}"/dsbot-candidate/*.ipa)
+          test "${#IPAS[@]}" -ge 1
+          GATE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$GATE_TMP"' EXIT
+          unzip -q "${IPAS[0]}" -d "$GATE_TMP"
+          APP_DIR="$(find "$GATE_TMP/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          test -n "$APP_DIR"
+          python3 scripts/verify-bundled-notices.py "$APP_DIR"
+          DYNLOAD_DIR="$(find "$GATE_TMP/Payload" -type d -path '*/Frameworks/Python.framework/lib/python3.15/lib-dynload' -print -quit)"
+          test -n "$DYNLOAD_DIR"
+          SO_COUNT="$(find "$DYNLOAD_DIR" -type f -name '*.so' | wc -l | tr -d ' ')"
+          test "$SO_COUNT" -eq 0
+          FWORK_COUNT="$(find "$DYNLOAD_DIR" -type f -name '*.fwork' | wc -l | tr -d ' ')"
+          test "$FWORK_COUNT" -ge 68
+          FW_COUNT="$(find "$GATE_TMP/Payload" -type d -path '*/Frameworks/pyext_*.framework' | wc -l | tr -d ' ')"
+          test "$FW_COUNT" -ge 68
+          echo "Verified PEP 730 layout: $FWORK_COUNT .fwork redirects -> $FW_COUNT top-level pyext_*.framework bundles (0 raw .so)."
+      - name: Smoke test DSH IPC and SQLite recovery
+        run: python3 scripts/smoke-dsh-runtime.py
+      - name: Smoke test DeepSeek search approval and privacy boundaries
+        run: python3 scripts/smoke-dsh-web-search.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dsbot-ish-arm64-source-and-build
+          path: ${{ runner.temp }}/ish-arm64-ios/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+      - name: Test the native runtime on iOS Simulator
+        working-directory: ios
+        env:
+          DSBOT_ISH_ROOTFS_DIR: ${{ runner.temp }}/ish-arm64-ios/rootfs
+          DSBOT_ISH_INCLUDE_DIR: ${{ runner.temp }}/ish-arm64-ios/include
+          DSBOT_ISH_INTERNAL_INCLUDE_DIR: ${{ runner.temp }}/ish-arm64-ios/include/ish
+          DSBOT_ISH_LIBRARY_DIR: ${{ runner.temp }}/ish-arm64-ios/libraries/simulator
+          DSBOT_ISH_RUNTIME_ENABLED: "1"
+          DSBOT_ISH_SWIFT_CONDITIONS: DSBOT_ISH_RUNTIME_ENABLED
+        run: |
+          set -euo pipefail
+          SIM_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for r, items in sorted(devices.items(), reverse=True) if ".iOS-" in r for d in items if d["name"].startswith("iPhone")))')"
+          xcodebuild test -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
+            -destination "platform=iOS Simulator,id=$SIM_ID,arch=arm64" \
+            -parallel-testing-enabled NO -resultBundlePath "${RUNNER_TEMP}/DSBotTests.xcresult" \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            DSBOT_ISH_RUNTIME_ENABLED=1 \
+            DSBOT_ISH_SWIFT_CONDITIONS=DSBOT_ISH_RUNTIME_ENABLED \
+            DSBOT_ISH_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include" \
+            DSBOT_ISH_INTERNAL_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include/ish" \
+            DSBOT_ISH_LIBRARY_DIR="$RUNNER_TEMP/ish-arm64-ios/libraries/simulator" \
+            DSBOT_ISH_LINK_FLAGS="-lish_emu -lish -lfakefs -force_load $RUNNER_TEMP/ish-arm64-ios/libraries/simulator/libish_aot.a" \
+            DSBOT_ISH_ROOTFS_DIR="$RUNNER_TEMP/ish-arm64-ios/rootfs" \
+            DSBOT_PYTHON_NATIVE_ENABLED=1 \
+            DSBOT_PYTHON_SWIFT_CONDITIONS=DSBOT_PYTHON_NATIVE_ENABLED \
+            DSBOT_PYTHON_FRAMEWORK_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64_x86_64-simulator' \
+            DSBOT_PYTHON_INCLUDE_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64_x86_64-simulator/Python.framework/Headers' \
+            DSBOT_PYTHON_LINK_FLAGS='-framework Python -lbz2'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/DSBotTests.xcresult
+          if-no-files-found: ignore
+      - name: Record verified candidate identity
+        if: success()
+        env:
+          DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
+        run: python3 scripts/write-ios-candidate-evidence.py "$DSBOT_OUT_DIR"
+      - name: Upload candidate after iOS Simulator succeeds
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsbot-native-ios-candidate
+          path: |
+            ${{ runner.temp }}/dsbot-candidate/*-unsigned.ipa
+            ${{ runner.temp }}/dsbot-candidate/ipa-report.json
+            ${{ runner.temp }}/dsbot-candidate/candidate-verification.json
+            ${{ runner.temp }}/dsbot-candidate/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  verify-native-python-route-c:
+    if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.verify_native_python
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install XcodeGen 2.46.0
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          curl --fail --location --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          XCODEGEN="$(find "${RUNNER_TEMP}" -type f -path '*/bin/xcodegen' -print -quit)"
+          dirname "$XCODEGEN" >> "$GITHUB_PATH"
+      - name: Fetch and verify BeeWare Python.xcframework
+        run: python3 scripts/prepare-python-xcframework.py
+      - name: Prepare DSH runtime and generate Xcode project
+        run: |
+          set -euo pipefail
+          npm --prefix kernel/runtime ci --ignore-scripts --omit=optional --no-audit --no-fund
+          python3 scripts/prepare-dsh-runtime.py
+          python3 scripts/prepare-node-mobile-ios.py
+          python3 scripts/prepare-quickjs.py
+          cd ios && xcodegen generate
+      - name: Compile-verify Route C (DSBOT_PYTHON_NATIVE_ENABLED=1, arm64)
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            DSBOT_PYTHON_NATIVE_ENABLED=1 \
+            DSBOT_PYTHON_SWIFT_CONDITIONS=DSBOT_PYTHON_NATIVE_ENABLED \
+            DSBOT_PYTHON_FRAMEWORK_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64' \
+            DSBOT_PYTHON_INCLUDE_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64/Python.framework/Headers' \
+            DSBOT_PYTHON_LINK_FLAGS='-framework Python -lbz2' \
+            build

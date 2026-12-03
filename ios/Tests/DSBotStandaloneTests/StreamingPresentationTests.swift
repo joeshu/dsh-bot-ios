@@ -1,0 +1,100 @@
+import XCTest
+@testable import DSBotStandalone
+
+final class StreamingPresentationTests: XCTestCase {
+    func testUnfinishedCodeUsesMonospacedTailWithoutLosingLeadingWhitespace() {
+        let source = "````swift\n  let 文本 = \"✅\"\n  ```"
+        XCTAssertEqual(
+            StreamingMarkdownPresentation.classify(source),
+            .code(.init(language: "swift", body: "  let 文本 = \"✅\"\n  ```"))
+        )
+        XCTAssertEqual(StreamingMarkdownPresentation.classify("~~~\n"), .code(.init(language: "", body: "")))
+        XCTAssertEqual(StreamingMarkdownPresentation.classify("```inline```"), .inline("```inline```"))
+    }
+
+    func testLongUnfinishedTextIsNotTruncated() {
+        let text = String(repeating: "长段落🙂 ", count: 1000)
+        XCTAssertEqual(StreamingMarkdownPresentation.classify(text), .plain(text))
+    }
+
+    @MainActor
+    func testSplitCRLFAndFenceStayStableWithoutChangingCopyText() {
+        let state = StreamingTurnState()
+        state.begin(sessionId: "fixture")
+        let deltas = ["标题\r", "\n\r", "\n`", "``swift\r", "\n  print(42)\r", "\n```\r", "\n"]
+        for delta in deltas { state.appendContent(delta) }
+        XCTAssertEqual(state.content, deltas.joined())
+        XCTAssertEqual(state.stableBlocks, ["标题", "```swift\n  print(42)\n```"])
+        guard case .text(let raw, let blocks, let tail, false)? = state.segments.last?.kind else {
+            XCTFail("Expected one active text segment"); return
+        }
+        XCTAssertEqual(raw, deltas.joined())
+        XCTAssertEqual(blocks, state.stableBlocks)
+        XCTAssertTrue(tail.isEmpty)
+    }
+
+    @MainActor
+    func testRapidDeltasRetainExactGiantOpenFenceAndSealOnce() {
+        let state = StreamingTurnState()
+        state.begin(sessionId: "rapid")
+        let line = "  " + String(repeating: "let 值 = 42; ", count: 20)
+        let repetitions = 400
+        state.appendContent("~~~swift\n")
+        for _ in 0..<repetitions {
+            state.appendContent(line)
+            state.appendContent("\n")
+        }
+        let source = "~~~swift\n" + String(repeating: line + "\n", count: repetitions)
+        XCTAssertEqual(state.contentByteCount, source.utf8.count)
+        XCTAssertTrue(state.content.utf8.elementsEqual(source.utf8))
+        XCTAssertTrue(state.stableBlocks.isEmpty)
+        XCTAssertTrue(state.liveTail.utf8.elementsEqual(source.dropLast().utf8))
+
+        state.appendContent("~~~\n")
+        XCTAssertEqual(state.stableBlocks, [source + "~~~"])
+        XCTAssertEqual(state.liveTail, "")
+        state.sealLastSegmentIfNeeded()
+        state.sealLastSegmentIfNeeded()
+        guard case .text(let raw, let blocks, let tail, true)? = state.segments.last?.kind else {
+            XCTFail("Expected a sealed text segment"); return
+        }
+        XCTAssertEqual(blocks, [source + "~~~"])
+        XCTAssertTrue(tail.isEmpty)
+        XCTAssertEqual(raw, source + "~~~\n")
+    }
+
+    @MainActor
+    func testSingleParserPreservesOrderedSegmentsAndDoesNotCarryFenceAcrossTools() {
+        let state = StreamingTurnState()
+        state.begin(sessionId: "interleaved")
+        state.appendReasoning("e")
+        state.appendReasoning("\u{301}")
+        state.appendContent("  ```swift\r\n  a")
+        state.recordToolCall(callId: "call-a")
+        state.recordToolCall(callId: "call-b")
+        state.appendReasoning("next")
+        state.appendContent("\r\n## heading\r")
+        state.appendContent("\n🙂")
+        state.recordToolCall(callId: "call-a") // update, not a second chronological event
+        XCTAssertEqual(state.segments.count, 5)
+        guard case .thinking(_, true, _) = state.segments[0].kind,
+              case .text(let earlier, _, _, true) = state.segments[1].kind,
+              case .toolGroup(let ids) = state.segments[2].kind,
+              case .thinking("next", true, _) = state.segments[3].kind,
+              case .text(let later, let blocks, let tail, false) = state.segments[4].kind else {
+            XCTFail("Unexpected chronological segments"); return
+        }
+        XCTAssertEqual(earlier, "  ```swift\r\n  a")
+        XCTAssertEqual(ids, ["call-a", "call-b"])
+        XCTAssertEqual(later, "\r\n## heading\r\n🙂")
+        XCTAssertEqual(blocks, ["## heading"])
+        XCTAssertEqual(tail, "🙂")
+        XCTAssertEqual(state.reasoningByteCount, "e\u{301}next".utf8.count)
+        XCTAssertTrue(state.content.utf8.elementsEqual((earlier + later).utf8))
+        state.reset()
+        XCTAssertEqual(state.contentByteCount, 0)
+        XCTAssertEqual(state.reasoningByteCount, 0)
+        XCTAssertEqual(state.bytesPerSecond, 0)
+        XCTAssertTrue(state.segments.isEmpty)
+    }
+}

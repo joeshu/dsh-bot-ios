@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+
+const read = (path) => readFileSync(new URL('../../' + path, import.meta.url), 'utf8')
+const chat = read('ios/Sources/UI/ChatView.swift')
+const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift')
+const models = read('ios/Sources/Runtime/AgentModels.swift')
+const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
+
+test('render parser normalizes a copy while original response remains available', () => {
+  assert.match(models, /content \+= delta\s+let renderDelta = StreamingMarkdownPresentation\.normalizeNewlines/)
+  assert.match(models, /text: existing \+ delta/)
+  assert.match(cards, /StreamingMarkdownPresentation\.classify\(liveTail\)/)
+  assert.match(cards, /Text\(verbatim: code\.body\)/)
+  assert.match(cards, /UIPasteboard\.general\.string = rawText/)
+})
+
+test('one live group renders calls and results without changing card type after the first tool', () => {
+  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?if !items\.isEmpty \{\s*DSHToolBurstCard\([\s\S]*?compactLive: true/)
+  const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('// MARK: - 3. Inline Approval Audit History Card'))
+  assert.doesNotMatch(live, /items\.count == 1/)
+  assert.match(live, /activeTurnActivities\.map \{ \$0\.id \+ ":" \+ \$0\.phase \}/)
+})
+
+test('a stale timer cannot flush a newer turn; pending reader intents cancel automatic jumps', () => {
+  assert.match(host, /self\.activeTurnsBySession\[sessionId\] === ctx,\s*ctx\.streamFlushEpoch == epoch/)
+  assert.match(chat, /value\.translation\.height > abs\(value\.translation\.width\)/)
+  assert.match(chat, /pendingSearchMessageID == nil, pendingReaderMessageID == nil,\s*!restoringReaderPosition else/)
+})

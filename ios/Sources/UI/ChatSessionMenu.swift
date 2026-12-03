@@ -1,0 +1,177 @@
+import Foundation
+
+enum ChatSessionAction: String, CaseIterable {
+    case model, topics, branches, sideChat, settings, tools, files, browser, workbench, plugins
+    case schedules, rules, skills, goal, profile, editBot, diagnostics, statistics, compact, export, rewind, clear, lock
+    case attachFile, attachPhoto, attachClipboard, quote, plan, showCommands, summarize
+}
+
+/// One catalog for navigation, composer actions, and typed command aliases.
+/// Availability never changes permissions; the action dispatcher rechecks it.
+enum ChatSessionMenu {
+    struct Context {
+        let isPrivate: Bool
+        let isGroup: Bool
+        let sessionBusy: Bool
+        let botBusy: Bool
+        let hasHistory: Bool
+        let hasUserTurn: Bool
+        let hasDraft: Bool
+        let planEnabled: Bool
+        let canPickPhotos: Bool
+        let canUseClipboard: Bool
+    }
+
+    struct Entry: Identifiable, Equatable {
+        let action: ChatSessionAction
+        let title: String
+        let icon: String
+        let subtitle: String?
+        let enabled: Bool
+        let command: String?
+        var id: ChatSessionAction { action }
+        var destructive: Bool { action == .clear || action == .rewind }
+    }
+
+    struct Group: Identifiable {
+        let title: String
+        let entries: [Entry]
+        let submenuIcon: String?
+        var id: String { title }
+    }
+
+    static let summaryPrompt = "请总结当前话题，分为主要结论、已完成事项和待跟进事项。只根据本话题已有内容，不确定的部分请标注。"
+
+    /// A bare slash opens the local palette; it is not a message to send.
+    static func isPaletteTrigger(_ input: String) -> Bool { commandToken(input) == "/" }
+
+    private static let commands: [String: ChatSessionAction] = [
+        "/model": .model, "/permission": .settings, "/side": .sideChat, "/files": .files,
+        "/browser": .browser, "/profile": .profile, "/schedule": .schedules, "/goal": .goal,
+        "/compact": .compact, "/export": .export, "/rewind": .rewind, "/clear": .clear,
+        "/file": .attachFile, "/quote": .quote, "/plan": .plan, "/rules": .rules, "/skills": .skills, "/summarize": .summarize,
+    ]
+
+    /// Only a single slash token is a local UI command; /tmp/a, /model X,
+    /// Markdown code, and multiline input remain ordinary conversation text.
+    static func commandToken(_ input: String) -> String? {
+        let text = input.trimmingCharacters(in: .whitespaces)
+        guard text.hasPrefix("/"), text.utf8.prefix(49).count <= 48 else { return nil }
+        return text.utf8.dropFirst().allSatisfy { byte in
+            (97...122).contains(byte) || (65...90).contains(byte)
+                || (48...57).contains(byte) || byte == 45 || byte == 95
+        } ? text.lowercased() : nil
+    }
+
+    static func exactCommand(_ input: String) -> ChatSessionAction? {
+        guard let token = commandToken(input) else { return nil }
+        return commands[token]
+    }
+
+    static func matches(_ input: String, in context: Context) -> [Entry] {
+        palette(input, in: context).flatMap(\.entries)
+    }
+
+    static func palette(_ input: String, in context: Context) -> [Group] {
+        guard let token = commandToken(input) else { return [] }
+        var result: [Group] = []
+        let sections: [(String, [ChatSessionAction])] = [
+            ("模式与模型", [.plan, .model, .settings]),
+            ("文件与上下文", [.attachFile, .quote, .skills]),
+            ("AI 功能", [.summarize]),
+        ]
+        for (title, actions) in sections {
+            let entries = actions.compactMap { entry($0, in: context) }
+                .filter { $0.command?.hasPrefix(token) == true }
+            if !entries.isEmpty { result.append(Group(title: title, entries: entries, submenuIcon: nil)) }
+        }
+        // Keep the initial surface small. Older local aliases remain discoverable by typing
+        // and explicitly activating a match, except destructive history actions.
+        if token != "/" {
+            let other: [ChatSessionAction] = [.sideChat, .goal, .files, .browser, .schedules, .rules, .profile, .compact, .export]
+            let entries = other.compactMap { entry($0, in: context) }
+                .filter { $0.command?.hasPrefix(token) == true }
+            if !entries.isEmpty { result.append(Group(title: "其他会话指令", entries: entries, submenuIcon: nil)) }
+        }
+        return result
+    }
+
+    static func toolbar(in context: Context) -> [Group] {
+        let common: [ChatSessionAction] = [.settings, .tools, .sideChat, .files]
+        return groups([
+            ("常用", nil, common),
+            ("工作区", "folder", [.browser, .workbench, .plugins, .schedules]),
+            ("智能体", "person.text.rectangle", context.isGroup ? [.profile, .editBot, .goal] : [.profile, .editBot]),
+            ("记录与诊断", "doc.text", [.statistics, .diagnostics, .branches, .export, .compact, .lock]),
+            ("更改历史", "exclamationmark.circle", [.rewind, .clear]),
+        ], in: context)
+    }
+
+    static func composer(in context: Context) -> [Group] {
+        groups([
+            ("添加到消息", nil, [.attachFile, .attachPhoto, .attachClipboard, .quote]),
+            ("写作辅助", nil, [.plan, .showCommands]),
+        ], in: context)
+    }
+
+    private static func groups(_ template: [(String, String?, [ChatSessionAction])], in context: Context) -> [Group] {
+        template.compactMap { title, icon, actions in
+            let entries = actions.compactMap { entry($0, in: context) }
+            return entries.isEmpty ? nil : Group(title: title, entries: entries, submenuIcon: icon)
+        }
+    }
+
+    static func entry(_ action: ChatSessionAction, in context: Context) -> Entry? {
+        switch action {
+        case .branches, .files, .browser, .workbench, .plugins, .schedules, .rules, .skills, .attachFile, .quote, .attachPhoto, .attachClipboard:
+            if context.isPrivate { return nil }
+        case .lock:
+            if !context.isPrivate { return nil }
+        case .goal:
+            if context.isPrivate && context.isGroup { return nil }
+        default:
+            break
+        }
+        if action == .attachPhoto && !context.canPickPhotos { return nil }
+        if action == .attachClipboard && !context.canUseClipboard { return nil }
+
+        let spec: (String, String, String?, String?, Bool)
+        switch action {
+        case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", "/model", !context.sessionBusy)
+        case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)
+        case .branches: spec = ("对话分支记录", "arrow.triangle.branch", "只读查看已登记的分支", nil, true)
+        case .sideChat: spec = ("旁路对话", "bubble.left.and.exclamationmark.bubble.right", "另开临时对话，不打断主线", "/side", true)
+        case .settings: spec = ("模式与审批", "shield.lefthalf.filled", "查看智能体默认执行模式、推理和审批设置", "/permission", true)
+        case .tools: spec = ("会话工具状态", "wrench.and.screwdriver", "查看此话题的动态工具登记", nil, true)
+        case .files: spec = ("工作区文件", "folder", "浏览文件，不会把文件自动加入消息", "/files", true)
+        case .browser: spec = ("内置浏览器", "safari", nil, "/browser", true)
+        case .workbench: spec = ("DSH 工作台", "macwindow.on.rectangle", nil, nil, true)
+        case .plugins: spec = ("插件管理", "puzzlepiece.extension", nil, nil, true)
+        case .schedules: spec = ("定时任务", "clock", nil, "/schedule", true)
+        case .rules: spec = ("工作区规则", "doc.badge.gearshape", "查看或编辑 AGENTS.md", "/rules", !context.sessionBusy)
+        case .skills: spec = ("本地技能", "sparkles", "浏览本地技能", "/skills", !context.sessionBusy && !context.hasDraft)
+        case .goal: spec = (context.isGroup ? "群目标与待办" : "撰写目标",
+                            "target", context.isGroup ? nil : "填入目标提示，不会自动发送",
+                            "/goal", context.isGroup || (!context.sessionBusy && !context.hasDraft))
+        case .profile: spec = ("智能体档案", "person.text.rectangle", nil, "/profile", true)
+        case .editBot: spec = ("编辑智能体", "person.crop.circle.badge.pencil", "修改智能体默认配置", nil, !context.botBusy)
+        case .diagnostics: spec = ("会话诊断", "waveform.path.ecg", nil, nil, true)
+        case .statistics: spec = ("会话统计", "chart.bar.xaxis", "查看已加载记录和实际用量", nil, true)
+        case .compact: spec = ("压缩上下文", "arrow.down.right.and.arrow.up.left", "压缩模型上下文，不清空历史", "/compact", !context.sessionBusy && context.hasHistory)
+        case .export: spec = ("导出 Markdown", "square.and.arrow.up", context.isPrivate ? "导出前需再次确认" : "导出当前话题", "/export", !context.sessionBusy && context.hasHistory)
+        case .rewind: spec = ("撤回上一轮", "arrow.uturn.backward", "确认后截断上一轮并回填原问题", "/rewind", !context.sessionBusy && context.hasUserTurn && !context.hasDraft)
+        case .clear: spec = ("清空当前话题", "trash", "需再次确认，其他话题不受影响", "/clear", !context.sessionBusy && context.hasHistory)
+        case .lock: spec = ("锁定私密会话", "lock", nil, nil, true)
+        case .attachFile: spec = ("添加文件", "paperclip", "选择本地文件作为附件", "/file", !context.sessionBusy)
+        case .attachPhoto: spec = ("添加照片", "photo", nil, nil, !context.sessionBusy)
+        case .attachClipboard: spec = ("粘贴为文本附件", "doc.on.clipboard", "只在点按后读取剪贴板", nil, !context.sessionBusy)
+        case .quote: spec = ("引用对话", "quote.bubble", "附上其他非私密会话的近期内容", "/quote", !context.sessionBusy)
+        case .plan: spec = (context.planEnabled ? "关闭计划模式" : "开启计划模式",
+                           "list.bullet.clipboard", "提示模型先给计划，不更改工具审批", "/plan", !context.sessionBusy)
+        case .summarize: spec = ("总结会话", "doc.text", "填入输入框，不自动发送", "/summarize",
+                                 context.hasHistory && !context.sessionBusy && !context.hasDraft)
+        case .showCommands: spec = ("浏览会话指令", "command", "在输入框显示 / 指令列表", nil, !context.hasDraft)
+        }
+        return Entry(action: action, title: spec.0, icon: spec.1, subtitle: spec.2, enabled: spec.4, command: spec.3)
+    }
+}

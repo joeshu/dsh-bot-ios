@@ -1,0 +1,104 @@
+--- a/fs/fake.c
++++ b/fs/fake.c
+@@ -693,0 +694,9 @@
++    /*
++     * Bind-mounted app workspaces are opened through direct host paths. A
++     * symlink there could redirect a guest lookup outside the project and
++     * expose unrelated files in the app container. Keep these mounts
++     * symlink-free until their host resolver can perform descriptor-relative
++     * no-follow traversal.
++     */
++    if (is_under_bind_mount(link))
++        return _EPERM;
+--- a/kernel/init.c
++++ b/kernel/init.c
+@@ -25 +25 @@
+-    extern void sigusr1_handler(int sig);
++    extern void ish_host_wakeup_handler(int sig);
+@@ -27 +27 @@
+-    sigact.sa_handler = sigusr1_handler;
++    sigact.sa_handler = ish_host_wakeup_handler;
+@@ -30,2 +30,2 @@
+-    sigaddset(&sigact.sa_mask, SIGUSR1);
+-    sigaction(SIGUSR1, &sigact, NULL);
++    sigaddset(&sigact.sa_mask, SIGUSR2);
++    sigaction(SIGUSR2, &sigact, NULL);
+--- a/kernel/signal.c
++++ b/kernel/signal.c
+@@ -75 +75 @@
+-        pthread_kill(task->thread, SIGUSR1);
++        pthread_kill(task->thread, SIGUSR2);
+--- a/fs/sockrestart.c
++++ b/fs/sockrestart.c
+@@ -119 +119 @@
+-        pthread_kill(task->thread, SIGUSR1);
++        pthread_kill(task->thread, SIGUSR2);
+--- a/kernel/exit.c
++++ b/kernel/exit.c
+@@ -162 +162 @@
+-    // exited concurrently and released it, e.g. after safety-valve SIGUSR1)
++    // exited concurrently and released it, e.g. after safety-valve SIGUSR2)
+@@ -333 +333 @@
+-            // Signal stuck threads with SIGUSR1 repeatedly.
++            // Signal stuck threads with SIGUSR2 repeatedly.
+@@ -345 +345 @@
+-                            pthread_kill(task->thread, SIGUSR1);
++                            pthread_kill(task->thread, SIGUSR2);
+--- a/util/sync.c
++++ b/util/sync.c
+@@ -106 +106,2 @@
+-void sigusr1_handler() {
++void ish_host_wakeup_handler(int sig) {
++    (void)sig;
+@@ -117,3 +118,3 @@
+-    sigset_t sigusr1;
+-    sigemptyset(&sigusr1);
+-    sigaddset(&sigusr1, SIGUSR1);
++    sigset_t sigusr2;
++    sigemptyset(&sigusr2);
++    sigaddset(&sigusr2, SIGUSR2);
+--- a/util/timer.c
++++ b/util/timer.c
+@@ -25 +25 @@
+-        pthread_kill(timer->thread, SIGUSR1);
++        pthread_kill(timer->thread, SIGUSR2);
+@@ -74 +74 @@
+-        pthread_kill(timer->thread, SIGUSR1);
++        pthread_kill(timer->thread, SIGUSR2);
+--- a/fs/sock.c
++++ b/fs/sock.c
+@@ -1736 +1736 @@
+-// which swallows the SIGUSR1 wake iSH uses to deliver guest signals into
++// which swallows the SIGUSR2 wake iSH uses to deliver guest signals into
+--- a/fs/poll.c
++++ b/fs/poll.c
+@@ -497 +497 @@
+-        // delivery via SIGUSR1 wakes kevent, but if the signal arrives
++        // delivery via SIGUSR2 wakes kevent, but if the signal arrives
+--- a/kernel/task.c
++++ b/kernel/task.c
+@@ -3,0 +4,3 @@
++#ifdef __APPLE__
++#include <pthread/qos.h>
++#endif
+@@ -209 +212 @@
+-        // that were interrupted by SIGUSR1 from do_exit_group.
++        // that were interrupted by SIGUSR2 from do_exit_group.
+@@ -236,0 +240,5 @@
++#ifdef __APPLE__
++    // Guest workers can be synchronously reaped by a user-initiated PTY close.
++    // Keep the worker responsive at the same QoS instead of inverting priority.
++    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#endif
+--- a/kernel/uname.c
++++ b/kernel/uname.c
+@@ -18,5 +18 @@ void do_uname(struct uname *uts) {
+-    struct utsname real_uname;
+-    uname(&real_uname);
+-    const char *hostname = real_uname.nodename;
+-    if (uname_hostname_override)
+-        hostname = uname_hostname_override;
++    const char *hostname = uname_hostname_override ? uname_hostname_override : "dsbot";
+@@ -26 +22 @@ void do_uname(struct uname *uts) {
+-    strcpy(uts->hostname, hostname);
++    snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);

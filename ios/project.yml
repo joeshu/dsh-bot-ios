@@ -1,0 +1,211 @@
+name: DSBotStandalone
+options:
+  bundleIdPrefix: io.github.dsbot
+  deploymentTarget:
+    iOS: "16.4"
+  xcodeVersion: "26.6"
+  createIntermediateGroups: true
+
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    revision: 7691f85b222a67a66b58499e1b2647443cf0dda7
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  DSBotStandalone:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources:
+      - path: Sources
+        excludes: [Resources]
+      - path: Resources/Assets.xcassets
+        buildPhase: resources
+      - path: Resources/QuickJS-LICENSE.txt
+        buildPhase: resources
+      - path: Sources/Resources/NodeMobile-LICENSE.txt
+        buildPhase: resources
+      - path: Sources/Resources/SwiftTerm-LICENSE.txt
+        buildPhase: resources
+      - path: Sources/Resources/DSHRuntime
+        type: folder
+        buildPhase: resources
+      - path: Vendor/QuickJS/quickjs-amalgam.c
+    preBuildScripts:
+      - name: Embed optional ARM64 Linux guest runtime
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [[ -z "${DSBOT_GUEST_RUNTIME_DIR:-}" && -z "${DSBOT_ISH_ROOTFS_DIR:-}" ]]; then
+            exit 0
+          fi
+          if [[ -n "${DSBOT_GUEST_RUNTIME_DIR:-}" ]]; then
+            case "$PLATFORM_NAME" in
+              iphoneos) runtime_sdk="iphoneos" ;;
+              iphonesimulator) runtime_sdk="iphonesimulator" ;;
+              *) echo "Unsupported guest runtime SDK: $PLATFORM_NAME" >&2; exit 1 ;;
+            esac
+            source_frameworks="$DSBOT_GUEST_RUNTIME_DIR/Frameworks/$runtime_sdk"
+            source_guest="$DSBOT_GUEST_RUNTIME_DIR/DSBotGuestRuntime"
+            test -d "$source_frameworks"
+            test -f "$source_guest/runtime-manifest.json"
+            app_frameworks="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+            app_guest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/DSBotGuestRuntime"
+            mkdir -p "$app_frameworks" "$(dirname "$app_guest")"
+            for framework in "$source_frameworks"/*.framework; do
+              test -d "$framework" || continue
+              /usr/bin/ditto "$framework" "$app_frameworks/$(basename "$framework")"
+              if [[ "${CODE_SIGNING_ALLOWED:-NO}" == "YES" && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
+                /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none \
+                  "$app_frameworks/$(basename "$framework")"
+              fi
+            done
+            /usr/bin/ditto "$source_guest" "$app_guest"
+          fi
+          if [[ -n "${DSBOT_ISH_ROOTFS_DIR:-}" ]]; then
+            source_ish_rootfs="$DSBOT_ISH_ROOTFS_DIR/alpine-rootfs.zip"
+            source_ish_manifest="$DSBOT_ISH_ROOTFS_DIR/rootfs-manifest.json"
+            source_ish_notices="$DSBOT_ISH_ROOTFS_DIR/THIRD-PARTY-NOTICES.txt"
+            source_ish_licenses="$(dirname "$DSBOT_ISH_ROOTFS_DIR")/licenses"
+            test -f "$source_ish_rootfs"
+            test -f "$source_ish_manifest"
+            test -f "$source_ish_notices"
+            test -f "$source_ish_licenses/LICENSE.md"
+            test -f "$source_ish_licenses/LICENSE.IOS"
+            app_ish_rootfs="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/DSBotISHRuntime"
+            mkdir -p "$app_ish_rootfs"
+            /usr/bin/ditto "$source_ish_rootfs" "$app_ish_rootfs/alpine-rootfs.zip"
+            /usr/bin/ditto "$source_ish_manifest" "$app_ish_rootfs/rootfs-manifest.json"
+            /usr/bin/ditto "$source_ish_notices" "$app_ish_rootfs/ALPINE-THIRD-PARTY-NOTICES.txt"
+            /usr/bin/ditto "$source_ish_licenses/LICENSE.md" "$app_ish_rootfs/iSH-LICENSE.md"
+            /usr/bin/ditto "$source_ish_licenses/LICENSE.IOS" "$app_ish_rootfs/iSH-LICENSE.IOS"
+          fi
+      - name: Embed optional native Python.xcframework stdlib
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          if [[ "${DSBOT_PYTHON_NATIVE_ENABLED:-0}" != "1" ]]; then
+            exit 0
+          fi
+          case "$PLATFORM_NAME" in
+            iphoneos) py_slice="ios-arm64"; py_lib_arch="lib-arm64" ;;
+            iphonesimulator) py_slice="ios-arm64_x86_64-simulator"; py_lib_arch="lib-arm64" ;;
+            *) echo "Unsupported Python SDK: $PLATFORM_NAME" >&2; exit 1 ;;
+          esac
+          py_xc="${DSBOT_PYTHON_XCFRAMEWORK_DIR:-$SRCROOT/Vendor/Python.xcframework}"
+          py_fw="$py_xc/$py_slice/Python.framework"
+          py_stdlib="$py_xc/lib/python3.15"
+          py_dynload="$py_xc/$py_slice/$py_lib_arch/python3.15/lib-dynload"
+          test -d "$py_fw"
+          test -f "$py_stdlib/encodings/__init__.py" || { echo "Missing BeeWare PEP 730 stdlib at $py_stdlib/encodings/__init__.py" >&2; exit 1; }
+          test -d "$py_dynload" || { echo "Missing BeeWare PEP 730 lib-dynload at $py_dynload" >&2; exit 1; }
+          app_fw="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/Python.framework"
+          app_stdlib="$app_fw/lib/python3.15"
+          app_dynload="$app_stdlib/lib-dynload"
+          mkdir -p "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          /usr/bin/ditto "$py_fw" "$app_fw"
+          /bin/cp "$SRCROOT/Resources/PythonTLS/cacert.pem" "$app_fw/dsbot-cacert.pem"
+          /bin/cp "$SRCROOT/Resources/PythonTLS/LICENSE" "$app_fw/DSBot-CA-LICENSE.txt"
+          mkdir -p "$app_stdlib" "$app_dynload"
+          /usr/bin/ditto "$py_stdlib" "$app_stdlib"
+          /usr/bin/ditto "$py_dynload" "$app_dynload"
+          test -f "$app_stdlib/encodings/__init__.py"
+          ls "$app_dynload"/*.so >/dev/null 2>&1 || { echo "No .so extension modules copied into $app_dynload" >&2; exit 1; }
+          if [[ "$PLATFORM_NAME" == "iphonesimulator" ]]; then
+            py_platform="iPhoneSimulator"
+          else
+            py_platform="iPhoneOS"
+          fi
+          python3 "$SRCROOT/../scripts/package-python-ios-frameworks.py" \
+            "$TARGET_BUILD_DIR/$WRAPPER_NAME" \
+            --platform "$py_platform" \
+            --min-os "${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
+          if [[ "${CODE_SIGNING_ALLOWED:-NO}" == "YES" && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
+            for ext_fw in "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"/pyext_*.framework; do
+              if [[ -d "$ext_fw" ]]; then
+                /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$ext_fw"
+              fi
+            done
+            /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$app_fw"
+          fi
+    settings:
+      base:
+        PRODUCT_NAME: DSBotStandalone
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.dsbot.ios.standalone
+        MARKETING_VERSION: "2.6.34"
+        CURRENT_PROJECT_VERSION: "88"
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ONLY_ACTIVE_ARCH: NO
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/JavaScript/JavaScriptInterpreter.h
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Vendor/QuickJS $(DSBOT_ISH_INCLUDE_DIR) $(DSBOT_ISH_INTERNAL_INCLUDE_DIR) $(DSBOT_PYTHON_INCLUDE_DIR)"
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(DSBOT_PYTHON_FRAMEWORK_DIR)"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(DSBOT_ISH_LIBRARY_DIR)"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) DSBOT_ISH_RUNTIME_ENABLED=$(DSBOT_ISH_RUNTIME_ENABLED) DSBOT_PYTHON_NATIVE_ENABLED=$(DSBOT_PYTHON_NATIVE_ENABLED)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(DSBOT_ISH_SWIFT_CONDITIONS) $(DSBOT_PYTHON_SWIFT_CONDITIONS)"
+        DSBOT_ISH_RUNTIME_ENABLED: "0"
+        DSBOT_ISH_INCLUDE_DIR: ""
+        DSBOT_ISH_INTERNAL_INCLUDE_DIR: ""
+        DSBOT_ISH_LIBRARY_DIR: ""
+        DSBOT_ISH_SWIFT_CONDITIONS: ""
+        DSBOT_ISH_LINK_FLAGS: ""
+        DSBOT_PYTHON_NATIVE_ENABLED: "0"
+        DSBOT_PYTHON_INCLUDE_DIR: ""
+        DSBOT_PYTHON_FRAMEWORK_DIR: ""
+        DSBOT_PYTHON_SWIFT_CONDITIONS: ""
+        DSBOT_PYTHON_LINK_FLAGS: ""
+        OTHER_LDFLAGS: "$(inherited) -lz -lsqlite3 $(DSBOT_ISH_LINK_FLAGS) $(DSBOT_PYTHON_LINK_FLAGS)"
+        CLANG_C_LANGUAGE_STANDARD: gnu17
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    dependencies:
+      - framework: Vendor/NodeMobile.xcframework
+        embed: true
+      - sdk: LocalAuthentication.framework
+      - sdk: Security.framework
+      - sdk: AVFoundation.framework
+      - package: SwiftTerm
+        product: SwiftTerm
+
+  DSBotStandaloneTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources:
+      - path: Tests/DSBotStandaloneTests
+    dependencies:
+      - target: DSBotStandalone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.dsbot.ios.standalone.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) $(DSBOT_ISH_SWIFT_CONDITIONS) $(DSBOT_PYTHON_SWIFT_CONDITIONS)"
+        DSBOT_ISH_SWIFT_CONDITIONS: ""
+        DSBOT_PYTHON_SWIFT_CONDITIONS: ""
+
+schemes:
+  DSBotStandalone:
+    build:
+      targets:
+        DSBotStandalone: all
+        DSBotStandaloneTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - DSBotStandaloneTests
+    archive:
+      config: Release

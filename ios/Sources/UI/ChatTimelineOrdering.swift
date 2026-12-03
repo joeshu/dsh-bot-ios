@@ -1,0 +1,326 @@
+import Foundation
+
+/// Projects mixed persisted and temporary rows into a single chronological order.
+enum ChatTimelineOrdering {
+    struct Key {
+        let id: String
+        let sequence: Int?
+        let timestamp: Date
+    }
+
+    static func ordered<Row>(_ rows: [Row], by key: (Row) -> Key) -> [Row] {
+        // Build the key exactly once. Persisted rows retain their authoritative
+        // event sequence even when timestamps go backwards after a clock change.
+        var durable: [(Row, Key)] = []
+        var loose: [(Row, Key)] = []
+        for row in rows {
+            let entry = (row, key(row))
+            if entry.1.sequence != nil {
+                durable.append(entry)
+            } else {
+                loose.append(entry)
+            }
+        }
+        func chronology(_ a: (Row, Key), _ b: (Row, Key)) -> Bool {
+            if a.1.timestamp != b.1.timestamp { return a.1.timestamp < b.1.timestamp }
+            return a.1.id < b.1.id
+        }
+        durable.sort {
+            let a = $0.1.sequence ?? 0
+            let b = $1.1.sequence ?? 0
+            return a == b ? chronology($0, $1) : a < b
+        }
+        loose.sort(by: chronology)
+        var result: [Row] = []
+        result.reserveCapacity(rows.count)
+        var cursor = 0
+        var comparableTime = Date.distantPast
+        for (row, key) in durable {
+            comparableTime = max(comparableTime, key.timestamp)
+            // Use a monotone timestamp for the merge. An equal time keeps the
+            // persisted row first; temporary rows use ID as a deterministic tie.
+            while cursor < loose.count, loose[cursor].1.timestamp < comparableTime {
+                result.append(loose[cursor].0)
+                cursor += 1
+            }
+            result.append(row)
+        }
+        result.append(contentsOf: loose[cursor...].map { $0.0 })
+        return result
+    }
+}
+
+enum ChatTranscriptRow: Identifiable {
+    case message(ChatMessageItem)
+    case tool(DSHToolActivity)
+    case toolBurst([DSHToolActivity])
+    case approval(DSHApprovalAudit)
+
+    var id: String {
+        switch self {
+        case .message(let message): return "message-\(message.id)"
+        case .tool(let activity): return "tool-\(activity.id)"
+        case .toolBurst(let items): return "tool-\(items.first?.id ?? "empty")"
+        case .approval(let audit): return "approval-\(audit.id)"
+        }
+    }
+
+    var timestamp: Date {
+        switch self {
+        case .message(let message): return message.timestamp
+        case .tool(let activity): return activity.timestamp
+        case .toolBurst(let items): return items.first?.timestamp ?? .distantPast
+        case .approval(let audit): return audit.timestamp
+        }
+    }
+
+    var sequence: Int? {
+        switch self {
+        case .message(let message): return message.sequence
+        case .tool(let activity): return activity.callSequence ?? activity.sequence
+        case .toolBurst(let items): return items.first?.callSequence ?? items.first?.sequence
+        case .approval(let audit): return audit.sequence
+        }
+    }
+}
+
+/// Navigation uses the latest visible user turn, not a second timeline.
+struct ChatTimelineStep: Identifiable, Equatable {
+    let id: String
+    let targetID: String
+    let toolID: String?
+    let number: Int
+
+    static func latestTurn(in rows: [ChatTranscriptRow]) -> [Self] {
+        guard let boundary = rows.lastIndex(where: {
+            if case .message(let message) = $0 { return message.role == "user" }
+            return false
+        }) else { return [] }
+        var steps: [Self] = []
+        for row in rows.dropFirst(boundary + 1) {
+            switch row {
+            case .message(let message) where message.role == "assistant":
+                if let parts = message.assistantSlices() {
+                    for part in parts {
+                        if part.kind == .text && DSChatControlText.assistantDisplay(part.value)
+                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                        steps.append(.init(id: part.id, targetID: message.id, toolID: nil, number: steps.count + 1))
+                    }
+                } else {
+                    if !message.reasoning.isEmpty {
+                        steps.append(.init(id: message.id + ":thinking", targetID: message.id,
+                                           toolID: nil, number: steps.count + 1))
+                    }
+                    if message.historyPreview == true || message.incomplete == true || message.retried == true
+                        || !DSChatControlText.assistantDisplay(message.content)
+                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        steps.append(.init(id: message.id, targetID: message.id, toolID: nil, number: steps.count + 1))
+                    }
+                }
+            case .tool(let activity):
+                steps.append(.init(id: row.id, targetID: row.id, toolID: activity.id, number: steps.count + 1))
+            case .toolBurst(let activities):
+                for activity in activities {
+                    steps.append(.init(id: "tool-\(activity.id)", targetID: row.id, toolID: activity.id, number: steps.count + 1))
+                }
+            default: break
+            }
+        }
+        return steps
+    }
+}
+
+/// First row that actually intersects the reader viewport. A preference reducer
+/// retains one small value rather than building an array/dictionary on every scroll.
+struct ChatReadingAnchor: Equatable {
+    let id: String
+    let top: CGFloat
+
+    static func visible(_ id: String, frame: CGRect, height: CGFloat) -> Self? {
+        guard height.isFinite, height > 0, frame.minY.isFinite, frame.maxY.isFinite,
+              frame.maxY > 0, frame.minY < height, frame.height > 0 else { return nil }
+        return .init(id: id, top: frame.minY)
+    }
+
+    static func first(_ lhs: Self?, _ rhs: Self?) -> Self? {
+        guard let lhs else { return rhs }
+        guard let rhs else { return lhs }
+        if lhs.top != rhs.top { return lhs.top < rhs.top ? lhs : rhs }
+        return lhs.id <= rhs.id ? lhs : rhs
+    }
+}
+
+/// One scoped snapshot serves the transcript, active tools and trajectory tab.
+/// Live receipts and mutations in another session cannot force settled sorting.
+final class ChatTranscriptProjection {
+    struct Input: Equatable {
+        let sessionID: String
+        let messages: [ChatMessageItem]
+        let activities: [DSHToolActivity]
+        let approvals: [DSHApprovalAudit]
+        let activeTurnID: String?
+        let showsApprovals: Bool
+    }
+
+    struct Snapshot {
+        let rows: [ChatTranscriptRow]
+        let sessionActivities: [DSHToolActivity]
+        let sessionAudits: [DSHApprovalAudit]
+        let liveActivities: [DSHToolActivity]
+        let linkedAuditsByToolID: [String: [DSHApprovalAudit]]
+        let turnCount: Int
+        let steps: [ChatTimelineStep]
+        let stepNumbers: [String: Int]
+        let toolStepNumbers: [String: Int]
+        let replyChrome: ReplyChrome
+    }
+
+    /// Repeated model steps are not separate replies. Display identity once and
+    /// leave the normal message actions on the final visible answer of each turn.
+    struct ReplyChrome {
+        var headerIDs: Set<String> = []
+        var footerIDs: Set<String> = []
+        var latestAssistantIDs: Set<String> = []
+        var latestTurnHasAssistant: Bool { !latestAssistantIDs.isEmpty }
+
+        init(rows: [ChatTranscriptRow]) {
+            var lastAnswerID: String?
+            var hasAssistant = false
+            for row in rows {
+                guard case .message(let item) = row else { continue }
+                if item.role == "user" {
+                    if let lastAnswerID { footerIDs.insert(lastAnswerID) }
+                    lastAnswerID = nil
+                    hasAssistant = false
+                    latestAssistantIDs.removeAll(keepingCapacity: true)
+                } else if item.role == "assistant" {
+                    latestAssistantIDs.insert(item.id)
+                    if !hasAssistant {
+                        headerIDs.insert(item.id)
+                        hasAssistant = true
+                    }
+                    if item.incomplete != true && item.historyPreview != true
+                       && !DSChatControlText.assistantDisplay(item.content)
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        lastAnswerID = item.id
+                    }
+                }
+            }
+            if let lastAnswerID { footerIDs.insert(lastAnswerID) }
+        }
+    }
+
+    private struct Settled: Equatable {
+        let sessionID: String
+        let messages: [ChatMessageItem]
+        let activities: [DSHToolActivity]
+        let approvals: [DSHApprovalAudit]
+    }
+
+    private var prior: (input: Input, settled: Settled, snapshot: Snapshot)?
+    private(set) var settledBuildCount = 0
+
+    func snapshot(for input: Input, cache: Bool) -> Snapshot {
+        let previous = cache ? prior : nil
+        if let previous, previous.input == input { return previous.snapshot }
+        let sameSession = previous?.input.sessionID == input.sessionID
+        let sessionActivities: [DSHToolActivity]
+        if let previous, sameSession, previous.input.activities == input.activities {
+            sessionActivities = previous.snapshot.sessionActivities
+        } else {
+            sessionActivities = input.activities.filter { $0.sessionId == input.sessionID }
+        }
+        let sessionAudits: [DSHApprovalAudit]
+        if let previous, sameSession, previous.input.approvals == input.approvals {
+            sessionAudits = previous.snapshot.sessionAudits
+        } else {
+            sessionAudits = input.approvals.filter { $0.sessionId == input.sessionID }
+        }
+        var live: [DSHToolActivity] = []
+        var old: [DSHToolActivity] = []
+        for item in sessionActivities {
+            if let active = input.activeTurnID, item.turnId == active { live.append(item) } else { old.append(item) }
+        }
+        let settled = Settled(sessionID: input.sessionID, messages: input.messages,
+                              activities: old, approvals: input.showsApprovals ? sessionAudits : [])
+        let rows: [ChatTranscriptRow]
+        let reusedStepLayout: Bool
+        if let previous, previous.settled == settled {
+            rows = previous.snapshot.rows
+            reusedStepLayout = true
+        } else if let previous, let refreshed = Self.refreshToolReceipts(
+            from: previous.settled, to: settled, rows: previous.snapshot.rows
+        ) {
+            rows = refreshed
+            reusedStepLayout = true
+        } else {
+            rows = Self.buildSettled(settled)
+            reusedStepLayout = false
+            settledBuildCount += 1
+        }
+        let count: Int
+        if let previous, sameSession, previous.input.messages == input.messages {
+            count = previous.snapshot.turnCount
+        } else {
+            count = input.messages.reduce(0) { $0 + ($1.role == "user" ? 1 : 0) }
+        }
+        let knownTools = Set(old.map(\.id))
+        let decoratedAudits = settled.approvals.filter {
+            if let tool = $0.toolActivityId { return knownTools.contains(tool) && $0.outcome != "unknown" }
+            return false
+        }
+        let steps = reusedStepLayout ? previous?.snapshot.steps ?? [] : ChatTimelineStep.latestTurn(in: rows)
+        let stepNumbers: [String: Int] = reusedStepLayout ? previous?.snapshot.stepNumbers ?? [:]
+            : Dictionary(steps.map { ($0.id, $0.number) }, uniquingKeysWith: { first, _ in first })
+        let toolStepNumbers: [String: Int] = reusedStepLayout ? previous?.snapshot.toolStepNumbers ?? [:]
+            : Dictionary(steps.compactMap { step in step.toolID.map { ($0, step.number) } },
+                         uniquingKeysWith: { first, _ in first })
+        let result = Snapshot(rows: rows, sessionActivities: sessionActivities, sessionAudits: sessionAudits,
+                              liveActivities: live,
+                              linkedAuditsByToolID: Dictionary(grouping: decoratedAudits) { $0.toolActivityId ?? "" },
+                              turnCount: count, steps: steps, stepNumbers: stepNumbers,
+                              toolStepNumbers: toolStepNumbers,
+                              replyChrome: reusedStepLayout ? previous?.snapshot.replyChrome ?? .init(rows: rows)
+                                  : .init(rows: rows))
+        // Never retain another copy of a private transcript past this render.
+        prior = cache ? (input, settled, result) : nil
+        return result
+    }
+
+    private static func refreshToolReceipts(from old: Settled, to new: Settled,
+                                            rows: [ChatTranscriptRow]) -> [ChatTranscriptRow]? {
+        guard old.sessionID == new.sessionID, old.messages == new.messages,
+              old.approvals == new.approvals, old.activities.count == new.activities.count else { return nil }
+        let replacements = Dictionary(new.activities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard replacements.count == new.activities.count, old.activities.allSatisfy({ prior in
+            guard let updated = replacements[prior.id] else { return false }
+            return prior.timestamp == updated.timestamp
+                && (prior.callSequence ?? prior.sequence) == (updated.callSequence ?? updated.sequence)
+        }) else { return nil }
+        return rows.map { row in
+            if case .tool(let activity) = row, let updated = replacements[activity.id] { return .tool(updated) }
+            return row
+        }
+    }
+
+    private static func buildSettled(_ input: Settled) -> [ChatTranscriptRow] {
+        var all = input.messages.filter { item in
+            item.role != "assistant" || !item.reasoning.isEmpty || item.incomplete == true || item.retried == true
+                || item.historyPreview == true
+                || !DSChatControlText.assistantDisplay(item.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.map(ChatTranscriptRow.message)
+        all.reserveCapacity(all.count + input.activities.count + input.approvals.count)
+        all.append(contentsOf: input.activities.lazy.map(ChatTranscriptRow.tool))
+        let toolIDs = Set(input.activities.map(\.id))
+        all.append(contentsOf: input.approvals.lazy.filter { audit in
+            guard let toolID = audit.toolActivityId, audit.outcome != "unknown" else { return true }
+            return !toolIDs.contains(toolID)
+        }.map(ChatTranscriptRow.approval))
+        let sorted = ChatTimelineOrdering.ordered(all) {
+            .init(id: $0.id, sequence: $0.sequence, timestamp: $0.timestamp)
+        }
+        // One invocation, one row identity. Adjacent or parallel calls must
+        // never exchange identities when a page or a result is inserted.
+        return sorted
+    }
+}
