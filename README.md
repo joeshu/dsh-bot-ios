@@ -1,6 +1,6 @@
 # DS Bot iOS
 
-This repository is a standalone public source snapshot for DS Bot on iOS and iPadOS. It does not mirror private commit history, build logs, signing material, or IPA artifacts. Third-party components keep their own licenses; publishing this source does not assign a new license to project-owned code.
+This repository is a standalone public source snapshot for DS Bot on iOS and iPadOS. It does not mirror private commit history, build logs, signing material, or IPA artifacts. The DS Bot project-owned code in this public snapshot is licensed under [GNU GPL version 3 only](LICENSE). Third-party components, vendored files, and their notices remain under their respective upstream terms.
 
 DS Bot keeps the SwiftUI iPhone/iPad interface and runs the real DeepSeek Harness 0.2.3-alpha.2 agent in an embedded Node.js runtime. Swift talks to Node through a private Unix socket pair. The DSH Web server listens only on authenticated `127.0.0.1` with an ephemeral port; it is not exposed to the local network. The DSH event log is stored in SQLite with WAL and full synchronous writes. The app's `dsh-home` directory is also passed as `DSH_HOME`, keeping DSH identity and cache files in the app container. Existing iOS Keychain credentials and native capabilities are exposed through a narrow, first-party bridge.
 
