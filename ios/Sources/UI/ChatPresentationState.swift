@@ -40,9 +40,22 @@ final class ChatPresentationState: ObservableObject {
     }
     func adopt(stream: StreamingTurnState, message: ChatMessageItem) {
         guard message.presentationPersistence == .committed,
-              stream.sessionId == message.sessionId, let slices = message.assistantSlices() else { return }
+              stream.sessionId == message.sessionId else { return }
         let segments = stream.segments.filter {
             if case .toolGroup = $0.kind { return false }; return true
+        }
+        guard let slices = message.assistantSlices() else {
+            // Legacy/raw assistant rows have no slice manifest. Transfer only an
+            // exact, unique reasoning match; never infer by position or prefix.
+            let matches = segments.filter { segment in
+                guard case .thinking(let text, _, _) = segment.kind else { return false }
+                return !message.reasoning.isEmpty && text == message.reasoning
+            }
+            guard matches.count == 1, let segment = matches.first,
+                  case .thinking(_, _, let duration) = segment.kind else { return }
+            transfer(segment: segment, to: message.id + ":thinking", stream: stream,
+                     session: message.sessionId, duration: duration)
+            return
         }
         guard segments.count == slices.count else { return }
         // Never associate by proximity, prefixes, or an identical tool name.
@@ -53,14 +66,25 @@ final class ChatPresentationState: ObservableObject {
             default: return
             }
         }
-        touch(message.sessionId)
         for (segment, slice) in zip(segments, slices) {
-            let from = Key(session: message.sessionId, item: stream.presentationID(for: segment))
-            let to = Key(session: message.sessionId, item: slice.id)
-            if let value = expansion.removeValue(forKey: from) { expansion[to] = value }
-            if case .thinking(_, _, let duration) = segment.kind, let duration { durations[to] = duration }
+            let duration: Int?
+            if case .thinking(_, _, let value) = segment.kind { duration = value } else { duration = nil }
+            transfer(segment: segment, to: slice.id, stream: stream,
+                     session: message.sessionId, duration: duration)
         }
         trim(message.sessionId)
+    }
+
+    private func transfer(segment: StreamingSegment, to item: String, stream: StreamingTurnState,
+                          session: String, duration: Int?) {
+        let from = Key(session: session, item: stream.presentationID(for: segment))
+        let target = Key(session: session, item: item)
+        if let value = expansion.removeValue(forKey: from) {
+            touch(session)
+            expansion[target] = value
+        }
+        if let duration { durations[target] = duration }
+        trim(session)
     }
 }
 

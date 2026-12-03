@@ -25,9 +25,11 @@ private enum PendingPluginInstall: Identifiable {
 
 public struct PluginManagerView: View {
     @ObservedObject var host: LocalAgentHost
+    let sessionId: String
     @State private var section: PluginManagerSection = .installed
     @State private var installingAlpineNames: Set<String> = []
     @State private var alpineStatusNote: String?
+    @State private var alpineStatusIsSuccess: Bool?
     @State private var searchText = ""
     @State private var newSourceURL = ""
     @State private var githubRepoURL = ""
@@ -36,8 +38,9 @@ public struct PluginManagerView: View {
     @State private var pendingRemoval: DSHInstalledPlugin?
     @State private var showWebWorkbench = false
 
-    public init(host: LocalAgentHost) {
+    public init(host: LocalAgentHost, sessionId: String = "main") {
         self.host = host
+        self.sessionId = sessionId
     }
 
     private var hasPendingRestart: Bool {
@@ -140,6 +143,7 @@ public struct PluginManagerView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
+        .searchable(text: $searchText, prompt: "搜索插件或签名包")
         .navigationTitle("插件与红队宿主")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -148,7 +152,7 @@ public struct PluginManagerView: View {
                     Task {
                         await host.refreshPluginState()
                         await host.refreshRedteamStatus()
-                        await host.refreshProvisionerReadiness()
+                        await host.refreshProvisionerReadiness(sessionId: sessionId)
                     }
                 } label: {
                     Image(systemName: "arrow.clockwise")
@@ -159,7 +163,7 @@ public struct PluginManagerView: View {
         .task {
             await host.refreshPluginState()
             await host.refreshRedteamStatus()
-            await host.refreshProvisionerReadiness()
+            await host.refreshProvisionerReadiness(sessionId: sessionId)
             if host.pluginSources.contains(where: { $0.enabled }) {
                 await host.discoverPlugins()
             }
@@ -171,7 +175,7 @@ public struct PluginManagerView: View {
                !host.isLoadingPlugins {
                 Task { await host.discoverPlugins(query: searchText) }
             } else if nextSection == .alpineCli {
-                Task { await host.refreshProvisionerReadiness() }
+                Task { await host.refreshProvisionerReadiness(sessionId: sessionId) }
             }
         }
         .fullScreenCover(isPresented: $showWebWorkbench) {
@@ -234,25 +238,24 @@ public struct PluginManagerView: View {
         }
     }
 
-    private struct CuratedAlpineCliPkg: Identifiable {
-        let name: String
-        let version: String
-        let desc: String
-        let riskTier: ToolRiskTier
-        let diskMB: String
-        var id: String { name }
+    private var alpineScopeLoaded: Bool {
+        host.state == .ready && host.provisionerReadiness?.sessionId == sessionId
     }
 
-    private static let curatedAlpinePackages: [CuratedAlpineCliPkg] = [
-        CuratedAlpineCliPkg(name: "jq", version: "1.8.2-r0", desc: "轻量 JSON 命令行处理器", riskTier: .l0ReadOnly, diskMB: "0.4 MB"),
-        CuratedAlpineCliPkg(name: "git", version: "2.52.1-r0", desc: "分布式版本控制工具", riskTier: .l1ScopedMutation, diskMB: "6.8 MB"),
-        CuratedAlpineCliPkg(name: "ripgrep", version: "15.1.0-r0", desc: "高速正则全文搜索工具", riskTier: .l0ReadOnly, diskMB: "3.0 MB"),
-        CuratedAlpineCliPkg(name: "sqlite", version: "3.53.4-r0", desc: "本地 SQLite 数据库命令行", riskTier: .l0ReadOnly, diskMB: "1.9 MB"),
-        CuratedAlpineCliPkg(name: "curl", version: "8.23.0-r0", desc: "受控网络传输工具（需网络策略）", riskTier: .l2HighRiskSupplyChain, diskMB: "0.3 MB"),
-    ]
-
     private var alpineProvisionReady: Bool {
-        host.state == .ready && host.provisionerReadiness?.ready == true
+        alpineScopeLoaded && host.provisionerReadiness?.ready == true
+    }
+
+    private var alpinePackages: [LocalAgentHost.ProvisionerPackage] {
+        let items = host.provisionerReadiness?.sessionId == sessionId
+            ? host.provisionerReadiness?.packages ?? [] : []
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return items }
+        return items.filter {
+            $0.name.localizedStandardContains(term)
+                || $0.description.localizedStandardContains(term)
+                || $0.category.localizedStandardContains(term)
+        }
     }
 
     private var alpineReadinessSummary: String {
@@ -262,8 +265,12 @@ public struct PluginManagerView: View {
         guard let readiness = host.provisionerReadiness else {
             return "正在核验运行时 APK 目录…"
         }
+        guard readiness.sessionId == sessionId else {
+            return "正在读取当前作用域的装配状态…"
+        }
         if readiness.ready {
-            return "Alpine v3.23 aarch64 · 运行时目录已加载（\(readiness.packageCount) 包）· RSA + SHA-256"
+            let platform = [readiness.alpineRelease, readiness.architecture].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return "\(platform.isEmpty ? "运行时签名目录" : platform) · 已加载 \(readiness.packageCount) 包 · RSA + SHA-256"
         }
         return readiness.reason ?? "运行时 APK 目录未加载，暂不可装配"
     }
@@ -280,51 +287,72 @@ public struct PluginManagerView: View {
                         .foregroundStyle(.orange)
                 }
             }
-            ForEach(Self.curatedAlpinePackages) { pkg in
-                let badge = DSTheme3.riskBadge(for: pkg.riskTier)
+            if alpinePackages.isEmpty {
+                Text(host.provisionerReadiness?.sessionId == sessionId
+                     ? (searchText.isEmpty ? "签名目录没有可展示的包。" : "没有匹配的签名包。")
+                     : "正在读取运行时签名目录…")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(alpinePackages) { pkg in
+                let risk = ToolRiskTier(rawValue: pkg.riskTier) ?? .l2HighRiskSupplyChain
+                let badge = DSTheme3.riskBadge(for: risk)
+                let mounted = host.provisionerReadiness?.provisionedPackageNames.contains(pkg.name) == true
+                let pinned = pkg.installable && pkg.sha256Pinned && pkg.signerPinned
                 HStack(spacing: DSTheme3.s12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text("\(pkg.name) v\(pkg.version)")
+                            Text(pkg.version.isEmpty ? pkg.name : "\(pkg.name) v\(pkg.version)")
                                 .font(.subheadline.weight(.semibold))
                             Text(badge.prefix)
                                 .font(.caption2.monospaced().weight(.semibold))
                                 .foregroundStyle(badge.color)
                         }
-                        Text("\(pkg.desc) · \(pkg.diskMB)")
+                        Text([pkg.description.isEmpty ? nil : pkg.description,
+                              pkg.category.isEmpty ? nil : pkg.category,
+                              pkg.estimatedDiskMB > 0 ? String(format: "%.1f MB", pkg.estimatedDiskMB) : nil]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 4) {
-                            Image(systemName: alpineProvisionReady ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+                            Image(systemName: mounted ? "checkmark.circle.fill" : (pinned ? "checkmark.shield.fill" : "exclamationmark.shield.fill"))
                                 .font(.caption2)
-                                .foregroundStyle(alpineProvisionReady ? DSTheme3.activeTeal : .orange)
-                            Text(alpineProvisionReady ? "Alpine v3.23 aarch64 · RSA + SHA-256 已就绪" : alpineReadinessSummary)
+                                .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : .orange)
+                            Text(mounted ? "已装配到当前作用域" : (pinned ? "签名与摘要已钉定" : "包签名未完整，禁止装配"))
                                 .font(.caption2)
-                                .foregroundStyle(alpineProvisionReady ? DSTheme3.activeTeal : .secondary)
+                                .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : .orange)
                         }
                     }
                     Spacer(minLength: 8)
                     DSActionButton(
-                        "装配",
-                        variant: pkg.riskTier == .l2HighRiskSupplyChain ? .dangerL2 : .prominent,
+                        mounted ? "解除" : "装配",
+                        variant: mounted ? .ghost : (risk == .l2HighRiskSupplyChain ? .dangerL2 : .prominent),
                         isLoading: installingAlpineNames.contains(pkg.name)
                     ) {
                         installingAlpineNames.insert(pkg.name)
                         Task {
-                            let msg = await host.provisionSessionTool(sessionId: "main", name: pkg.name)
+                            let receipt: LocalAgentHost.SessionToolOperationReceipt
+                            if mounted {
+                                receipt = await host.unmountSessionToolReceipt(sessionId: sessionId, name: pkg.name, kind: "package")
+                            } else {
+                                receipt = await host.provisionSessionToolReceipt(sessionId: sessionId, name: pkg.name)
+                            }
                             installingAlpineNames.remove(pkg.name)
-                            alpineStatusNote = msg
+                            alpineStatusNote = receipt.message
+                            alpineStatusIsSuccess = receipt.succeeded
+                            await host.refreshProvisionerReadiness(sessionId: sessionId)
                         }
                     }
-                    .disabled(!alpineProvisionReady)
+                    .disabled(!alpineScopeLoaded || (!mounted && (!alpineProvisionReady || !pinned)))
                 }
                 .padding(.vertical, 4)
             }
         } header: {
-            Text("Alpine v3.23 aarch64 签名 CLI 目录（5 包）")
+            Text("运行时签名 CLI 目录（\(host.provisionerReadiness?.packageCount ?? 0) 包）· 作用域：\(sessionId == "main" ? "默认话题" : "当前话题")")
         } footer: {
             if let alpineStatusNote {
-                Text(alpineStatusNote).foregroundStyle(alpineStatusNote.hasPrefix("挂载失败") ? DSTheme.danger : DSTheme3.activeTeal)
+                Text(alpineStatusNote).foregroundStyle(alpineStatusIsSuccess == true ? DSTheme3.activeTeal : DSTheme.danger)
+            } else {
+                Text("目录由运行时签名清单提供。装配只影响此话题；解除仅释放此话题的引用，不会删除其他话题正在使用的共享包。")
             }
         }
     }

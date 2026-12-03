@@ -134,7 +134,7 @@ enum ToolCardPreviewSummary {
     }
 }
 
-private struct ToolElapsedLabel: View {
+struct ToolElapsedLabel: View {
     let startedAt: Date
     var body: some View {
         TimelineView(.periodic(from: startedAt, by: 1)) { context in
@@ -1000,7 +1000,8 @@ public struct StreamingTurnRow: View {
                             content: text,
                             presentationID: liveStream.presentationID(for: segment),
                             isComplete: isComplete,
-                            durationSeconds: durationSeconds
+                            durationSeconds: durationSeconds,
+                            isCurrentTurn: true
                         )
                     case .text(let rawText, let blocks, let tail, let isComplete):
                         let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
@@ -1020,8 +1021,9 @@ public struct StreamingTurnRow: View {
                         let items = callIds.compactMap { activitiesByID[$0] }
                         if !items.isEmpty {
                             ForEach(items) { activity in
-                                ChatTimelineCompactTool(
+                                ChatTimelineProcessTool(
                                     activity: activity, approval: nil,
+                                    sessionID: activity.sessionId, isCurrentTurn: true,
                                     onOpen: { onViewToolFull?(activity) },
                                     onOpenFile: activity.phase == "completed" ? onOpenFile.flatMap { open in
                                         activity.fileSummary.map { path in { open(path) } }

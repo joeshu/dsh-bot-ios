@@ -40,6 +40,26 @@ final class ChatPresentationContinuityTests: XCTestCase {
         XCTAssertNotEqual(first, stream.presentationID(for: stream.segments[0]))
     }
 
+    @MainActor
+    func testRawReasoningTransfersAnExplicitChoiceOnlyOnExactUniqueMatch() {
+        let store = ChatPresentationState()
+        let stream = StreamingTurnState()
+        stream.begin(sessionId: "s", turnId: "turn")
+        stream.appendReasoning("legacy thought")
+        stream.sealLastSegmentIfNeeded()
+        store.setExpanded(false, session: "s", item: stream.presentationID(for: stream.segments[0]))
+
+        let saved = ChatMessageItem(id: "legacy", sessionId: "s", role: "assistant",
+                                    content: "answer", reasoning: "legacy thought", sequence: 7)
+        store.adopt(stream: stream, message: saved)
+        XCTAssertEqual(store.expanded(session: "s", item: "legacy:thinking"), false)
+
+        let unrelated = ChatMessageItem(id: "other", sessionId: "s", role: "assistant",
+                                        content: "answer", reasoning: "legacy", sequence: 8)
+        store.adopt(stream: stream, message: unrelated)
+        XCTAssertNil(store.expanded(session: "s", item: "other:thinking"))
+    }
+
     func testRecoveryAndCancellationAreIndependentFromSegmentPersistence() {
         let summary = ChatExecutionSummary(streaming: true, phase: .generating, tools: [], recovering: true)
         XCTAssertEqual(summary.turn, .running)
@@ -67,7 +87,8 @@ final class ChatPresentationContinuityTests: XCTestCase {
         XCTAssertEqual(CapabilityCategory.category(for: "web_search"), .web)
         XCTAssertEqual(CapabilityCategory.category(for: "workspace_read"), .files)
         XCTAssertEqual(CapabilityCategory.category(for: "remote_mcp_call"), .other)
-        let declared = SessionToolItem(name: "example", description: "", deferred: true)
+        let declared = SessionToolItem(toolID: "example-id", name: "example", description: "",
+                                       deferred: true, source: "session-dynamic", removable: true)
         XCTAssertTrue(declared.deferred)
     }
 

@@ -39,8 +39,14 @@ extension SessionToolItem {
               let rows = response["tools"] as? [[String: Any]] else { throw ModelProviderError.invalidResponse }
         var seen = Set<String>()
         return rows.compactMap { row -> Self? in
-            guard let name = row["name"] as? String, !name.isEmpty, seen.insert(name).inserted else { return nil }
-            return Self(name: name, description: row["description"] as? String ?? "", deferred: row["deferred"] as? Bool ?? false)
+            guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+            let toolID = row["toolId"] as? String ?? name
+            guard seen.insert(toolID).inserted else { return nil }
+            return Self(toolID: toolID, name: name,
+                        description: row["description"] as? String ?? "",
+                        deferred: row["deferred"] as? Bool ?? false,
+                        source: row["source"] as? String ?? "session-dynamic",
+                        removable: row["removable"] as? Bool ?? false)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -179,7 +185,7 @@ struct CapabilityCenterView: View {
                             if plugin.enabled != plugin.desiredEnabled { Text("配置等待运行时应用").font(.footnote).foregroundStyle(DSTheme.warning) }
                         }
                     }
-                    NavigationLink("插件管理") { PluginManagerView(host: host) }
+                    NavigationLink("插件管理") { PluginManagerView(host: host, sessionId: sessionID ?? "main") }
                     NavigationLink("外部连接器") { ConnectorMarketplaceView(host: host) }
                     Text("插件启用与连接配置并不授予所有工具调用权限。")
                         .font(.footnote).foregroundStyle(.secondary)

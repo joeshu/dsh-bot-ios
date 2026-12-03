@@ -53,7 +53,7 @@ export function loadAlpineApkCatalog(candidateURLs = [
   }
 }
 
-export function getProvisionerReadiness({ runtime, apkCatalog, apkCatalogError } = {}) {
+export function getProvisionerReadiness({ runtime, apkCatalog, apkCatalogError, provisioner, sessionId } = {}) {
   const packages = Array.isArray(apkCatalog?.packages) ? apkCatalog.packages : []
   const apkCatalogLoaded = packages.length > 0
   const installEnabled = apkCatalog?.installEnabled === true
@@ -81,12 +81,18 @@ export function getProvisionerReadiness({ runtime, apkCatalog, apkCatalogError }
     packages: packages.map((pkg) => ({
       name: pkg.name,
       version: pkg.version ?? '',
+      description: pkg.description ?? '',
+      category: pkg.category ?? '',
       riskTier: pkg.riskTier ?? 'L2',
       estimatedDiskMB: pkg.estimatedDiskMB ?? 0,
       installable: pkg.installable === true,
       sha256Pinned: typeof pkg.sha256 === 'string' && SHA256_RE.test(pkg.sha256),
       signerPinned: typeof pkg.alpineRsaKeyId === 'string' && pkg.alpineRsaKeyId.trim().length > 0,
     })),
+    sessionId: typeof sessionId === 'string' ? sessionId : null,
+    provisionedPackages: typeof sessionId === 'string'
+      ? provisioner?.listProvisionedForSession?.(sessionId) ?? []
+      : [],
   }
 }
 

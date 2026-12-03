@@ -224,14 +224,24 @@ test('P1-2: IntentRouter & CapabilityProvisioner enforce fail-closed APK verific
   assert.equal(mounted1.status, 'mounted')
   assert.equal(mounted2.refCount, 2)
 
-  provisioner.releaseForSession(mounted1.pkgKey, 's1')
+  assert.ok(provisioner.listProvisionedForSession('s1').some((item) => item.name === 'jq'))
+  assert.ok(!provisioner.listProvisionedForSession('s2').some((item) => item.name === 'jq'))
+  const removedFromS1 = provisioner.unprovision({ name: 'jq', sessionId: 's1' })
+  assert.deepEqual([removedFromS1.status, removedFromS1.removed], ['unmounted', true])
+  assert.ok(!provisioner.listProvisionedForSession('s1').some((item) => item.name === 'jq'))
+  const absentFromS2 = provisioner.unprovision({ name: 'jq', sessionId: 's2' })
+  assert.deepEqual([absentFromS2.status, absentFromS2.removed], ['not-mounted', false])
+
+  const releasedS1 = provisioner.unprovision({ name: 'offline-jq', sessionId: 's1' })
+  assert.equal(releasedS1.refCount, 1)
   assert.equal(refTable.refCount(mounted1.pkgKey), 1)
   provisioner.releaseForSession(mounted1.pkgKey, 's2')
   assert.equal(refTable.refCount(mounted1.pkgKey), 0)
 
   const evicted = await provisioner.evictUnused({ force: true })
-  assert.equal(evicted.length, 1)
-  assert.equal(evicted[0].pkgKey, mounted1.pkgKey)
+  assert.equal(evicted.length, 2)
+  assert.ok(evicted.some((item) => item.pkgKey === mounted1.pkgKey))
+  assert.ok(evicted.some((item) => item.pkgKey === 'apk:jq@1.8.2-r0'))
 })
 
 test('P1-3: Three-tier risk classification & CapabilityLeaseStore enforce L0/L1/L2 rules', () => {

@@ -17,8 +17,8 @@ test('read-only tool inventory neither creates a session nor exposes another ses
   await a.mount({ toolId: 'test-dynamic', name: 'dynamic', deferLoading: true }, {})
   await b.mount({ toolId: 'other', name: 'other' }, {})
   assert.deepEqual(manager.listRegisteredTools('a'), [
-    { name: 'anchor', description: 'reference', deferred: false },
-    { name: 'dynamic', description: '', deferred: true },
+    { toolId: 'test-anchor', name: 'anchor', description: 'reference', deferred: false, source: 'session-dynamic', removable: false },
+    { toolId: 'test-dynamic', name: 'dynamic', description: '', deferred: true, source: 'session-dynamic', removable: true },
   ])
   await a.unmount('test-dynamic')
   assert.equal(manager.listRegisteredTools('a').length, 1)

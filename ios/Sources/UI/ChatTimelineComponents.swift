@@ -32,18 +32,19 @@ struct ChatTimelineRail<Content: View>: View {
     }
 }
 
-/// Expanded only by the reader; no summaries or timing are fabricated.
+/// The active turn opens by default; explicit reader choices remain scoped to this row.
 struct ChatThinkingDisclosure: View {
     let content: String
     var presentationID: String = ""
     var isComplete: Bool = true
     var durationSeconds: Int? = nil
+    var isCurrentTurn: Bool = false
     @Environment(\.chatPresentationSession) private var session
     @ObservedObject private var presentation = ChatPresentationState.shared
     @State private var localExpanded: Bool?
     private var expanded: Bool {
         presentation.expanded(session: session, item: presentationID)
-            ?? localExpanded ?? (readingMode == "detailed")
+            ?? localExpanded ?? (isCurrentTurn || readingMode == "detailed")
     }
     @AppStorage("dsbot.timeline.readingMode") private var readingMode = "standard"
 
@@ -91,6 +92,138 @@ struct ChatThinkingDisclosure: View {
             }
         }
         .background(DSTheme3.contentSecondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+/// Full current-turn process card. The event order and result remain visible in
+/// the transcript; the full audit payload stays available from the detail sheet.
+struct ChatTimelineProcessTool: View {
+    let activity: DSHToolActivity
+    let approval: String?
+    let sessionID: String
+    let isCurrentTurn: Bool
+    let onOpen: () -> Void
+    let onOpenFile: (() -> Void)?
+
+    @ObservedObject private var presentation = ChatPresentationState.shared
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var expanded: Bool {
+        presentation.expanded(session: sessionID, item: activity.id) ?? isCurrentTurn
+    }
+
+    private var tint: Color {
+        switch ChatToolExecutionState(phase: activity.phase) {
+        case .preparing, .awaitingApproval, .running: DSTheme.brand
+        case .succeeded: DSTheme.success
+        case .failed: DSTheme.danger
+        case .cancelled: DSTheme.warning
+        case .unknown: .secondary
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if activity.phase == "started" && !reduceMotion {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                } else {
+                    Image(systemName: ChatToolExecutionState(phase: activity.phase).icon)
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                }
+                Button(action: onOpen) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(activity.displayLabel).font(.subheadline.weight(.semibold))
+                        if let action = activity.actionSummary, !action.isEmpty {
+                            Text(action).font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(activity.phaseLabel).font(.caption.weight(.semibold)).foregroundStyle(tint)
+                    if activity.phase == "started" {
+                        ToolElapsedLabel(startedAt: activity.startedAt ?? activity.timestamp)
+                    } else if let duration = activity.formattedDuration {
+                        Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                Button {
+                    presentation.setExpanded(!expanded, session: sessionID, item: activity.id)
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "收起工具过程" : "展开工具过程")
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 52)
+
+            if let approval, !approval.isEmpty {
+                Label("审批：\(approval)", systemImage: "checkmark.shield")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 9) {
+                    if !activity.arguments.isEmpty {
+                        payloadSection("输入", value: activity.arguments, limit: 1_200)
+                    }
+                    if !activity.result.isEmpty {
+                        payloadSection(activity.phase == "started" ? "已收到的输出" : "结果", value: activity.result, limit: 2_400)
+                    } else if activity.phase == "started" {
+                        Label("等待工具结果", systemImage: "ellipsis")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if ChatToolExecutionState(phase: activity.phase) == .unknown {
+                        Label("结果回执未知", systemImage: "questionmark.circle")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 12) {
+                        Button(action: onOpen) {
+                            Label("完整记录", systemImage: "doc.text.magnifyingglass")
+                        }
+                        if let onOpenFile {
+                            Button(action: onOpenFile) { Label("打开文件", systemImage: "doc") }
+                        }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DSTheme.brand)
+                    .frame(minHeight: 44)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .background(DSTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tint.opacity(0.18), lineWidth: 0.8))
+    }
+
+    private func payloadSection(_ title: String, value: String, limit: Int) -> some View {
+        let bounded = String(value.prefix(limit + 1))
+        let truncated = bounded.count > limit
+        let preview = String(bounded.prefix(limit))
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(preview + (truncated ? "\n…预览已截断，完整内容见记录" : ""))
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(9)
+                .background(DSTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 9))
+        }
     }
 }
 

@@ -279,6 +279,19 @@ public final class LocalAgentHost: ObservableObject {
     @Published public private(set) var pluginStatus: String?
     @Published public private(set) var pluginInstallStage: String = ""
     @Published public private(set) var startupWaitingPlugins: [String] = []
+    public struct ProvisionerPackage: Identifiable, Equatable, Sendable {
+        public let name: String
+        public let version: String
+        public let description: String
+        public let category: String
+        public let riskTier: String
+        public let estimatedDiskMB: Double
+        public let installable: Bool
+        public let sha256Pinned: Bool
+        public let signerPinned: Bool
+        public var id: String { name }
+    }
+
     public struct ProvisionerReadiness: Equatable, Sendable {
         public let ready: Bool
         public let apkCatalogLoaded: Bool
@@ -286,6 +299,11 @@ public final class LocalAgentHost: ObservableObject {
         public let pluginManagerReady: Bool
         public let packageCount: Int
         public let reason: String?
+        public let alpineRelease: String?
+        public let architecture: String?
+        public let packages: [ProvisionerPackage]
+        public let sessionId: String?
+        public let provisionedPackageNames: Set<String>
     }
 
     public struct PendingProvisionApproval: Identifiable, Equatable, Sendable {
@@ -346,7 +364,7 @@ public final class LocalAgentHost: ObservableObject {
         return Array(NSOrderedSet(array: names)) as? [String] ?? names
     }
 
-    public func refreshProvisionerReadiness() async {
+    public func refreshProvisionerReadiness(sessionId: String? = nil) async {
         guard state == .ready, let rpcChannel = channel else {
             provisionerReadiness = ProvisionerReadiness(
                 ready: false,
@@ -354,23 +372,51 @@ public final class LocalAgentHost: ObservableObject {
                 installEnabled: false,
                 pluginManagerReady: false,
                 packageCount: 0,
-                reason: "引擎尚未就绪"
+                reason: "引擎尚未就绪",
+                alpineRelease: nil,
+                architecture: nil,
+                packages: [],
+                sessionId: sessionId,
+                provisionedPackageNames: []
             )
             return
         }
         do {
+            let target = sessionId ?? "main"
             let res = try await rpcChannel.request(
                 "session.tools.provisionStatus",
-                params: [:],
+                params: ["sessionId": target],
                 timeoutSeconds: 8
             )
+            let packages = (res["packages"] as? [[String: Any]] ?? []).compactMap { row -> ProvisionerPackage? in
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+                return ProvisionerPackage(
+                    name: name,
+                    version: row["version"] as? String ?? "",
+                    description: row["description"] as? String ?? "",
+                    category: row["category"] as? String ?? "",
+                    riskTier: row["riskTier"] as? String ?? "L2",
+                    estimatedDiskMB: row["estimatedDiskMB"] as? Double
+                        ?? (row["estimatedDiskMB"] as? Int).map { Double($0) } ?? 0,
+                    installable: row["installable"] as? Bool ?? false,
+                    sha256Pinned: row["sha256Pinned"] as? Bool ?? false,
+                    signerPinned: row["signerPinned"] as? Bool ?? false
+                )
+            }
+            let provisioned = (res["provisionedPackages"] as? [[String: Any]] ?? [])
+                .compactMap { $0["name"] as? String }
             provisionerReadiness = ProvisionerReadiness(
                 ready: res["ready"] as? Bool ?? false,
                 apkCatalogLoaded: res["apkCatalogLoaded"] as? Bool ?? false,
                 installEnabled: res["installEnabled"] as? Bool ?? false,
                 pluginManagerReady: res["pluginManagerReady"] as? Bool ?? false,
                 packageCount: res["packageCount"] as? Int ?? 0,
-                reason: res["reason"] as? String
+                reason: res["reason"] as? String,
+                alpineRelease: res["alpineRelease"] as? String,
+                architecture: res["architecture"] as? String,
+                packages: packages,
+                sessionId: res["sessionId"] as? String,
+                provisionedPackageNames: Set(provisioned)
             )
         } catch {
             provisionerReadiness = ProvisionerReadiness(
@@ -379,7 +425,12 @@ public final class LocalAgentHost: ObservableObject {
                 installEnabled: false,
                 pluginManagerReady: false,
                 packageCount: 0,
-                reason: "无法读取运行时 APK 目录状态"
+                reason: "无法读取运行时 APK 目录状态",
+                alpineRelease: nil,
+                architecture: nil,
+                packages: [],
+                sessionId: sessionId ?? "main",
+                provisionedPackageNames: []
             )
         }
     }
@@ -394,23 +445,36 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func provisionSessionTool(sessionId: String, name: String) async -> String {
-        guard let rpcChannel = channel else { return "运行时尚未就绪" }
+        await provisionSessionToolReceipt(sessionId: sessionId, name: name).message
+    }
+
+    public struct SessionToolOperationReceipt: Equatable, Sendable {
+        public let succeeded: Bool
+        public let message: String
+    }
+
+    public func provisionSessionToolReceipt(sessionId: String, name: String) async -> SessionToolOperationReceipt {
+        guard let rpcChannel = channel else { return .init(succeeded: false, message: "运行时尚未就绪") }
         do {
             let res = try await rpcChannel.request(
                 "session.tools.provision",
                 params: ["sessionId": sessionId, "name": name],
                 timeoutSeconds: 90
             )
+            guard res["sessionId"] as? String == sessionId,
+                  res["name"] as? String == name else {
+                return .init(succeeded: false, message: "装配回执与当前话题或包名不匹配")
+            }
             let status = res["status"] as? String ?? "unknown"
             if status == "mounted" {
-                return "已为当前会话热挂载 \(name)"
+                return .init(succeeded: true, message: "已为当前话题准备 \(name)")
             }
             if status == "denied" {
-                return "已取消：用户拒绝了高风险 L2 装配审批（\(name)）"
+                return .init(succeeded: false, message: "已取消：用户拒绝了高风险 L2 装配审批（\(name)）")
             }
-            return res["reason"] as? String ?? "挂载状态：\(status)"
+            return .init(succeeded: false, message: res["reason"] as? String ?? "装配未完成：\(status)")
         } catch {
-            return formatProvisionError(error, name: name)
+            return .init(succeeded: false, message: formatProvisionError(error, name: name))
         }
     }
 
@@ -726,13 +790,34 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func unmountSessionTool(sessionId: String, name: String) async -> String {
-        guard let rpcChannel = channel else { return "运行时尚未就绪" }
-        _ = try? await rpcChannel.request(
-            "session.tools.unmount",
-            params: ["sessionId": sessionId, "toolId": name],
-            timeoutSeconds: 8
-        )
-        return "已从当前会话卸载 \(name)"
+        await unmountSessionToolReceipt(sessionId: sessionId, name: name).message
+    }
+
+    public func unmountSessionToolReceipt(sessionId: String, name: String, kind: String? = nil) async -> SessionToolOperationReceipt {
+        guard let rpcChannel = channel else { return .init(succeeded: false, message: "运行时尚未就绪") }
+        do {
+            var params: [String: Any] = ["sessionId": sessionId, "toolId": name]
+            if let kind { params["kind"] = kind }
+            let res = try await rpcChannel.request(
+                "session.tools.unmount",
+                params: params,
+                timeoutSeconds: 8
+            )
+            guard res["ok"] as? Bool == true,
+                  res["sessionId"] as? String == sessionId,
+                  res["toolId"] as? String == name else {
+                return .init(succeeded: false, message: "卸载未收到当前话题的有效回执")
+            }
+            guard res["removed"] as? Bool == true else {
+                return .init(succeeded: false, message: "当前话题没有装配 \(name)")
+            }
+            if let kind, res["kind"] as? String != kind {
+                return .init(succeeded: false, message: "卸载回执类型与请求不匹配")
+            }
+            return .init(succeeded: true, message: "已从当前话题解除 \(name)")
+        } catch {
+            return .init(succeeded: false, message: "卸载失败：\(error.localizedDescription)")
+        }
     }
 
     public func respondToApprovalWithLease(id: String) async {

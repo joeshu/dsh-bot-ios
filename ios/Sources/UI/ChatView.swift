@@ -890,7 +890,7 @@ public struct ChatView: View {
             }
         case .pluginManager:
             NavigationStack {
-                PluginManagerView(host: host)
+                PluginManagerView(host: host, sessionId: activeSessionId)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             Button("完成") { activeSheet = nil }
@@ -1166,11 +1166,11 @@ public struct ChatView: View {
                                 installingChipIDs.insert(chip.id)
                                 actionStatus = "正在为当前会话安装 \(chip.toolName)…"
                                 Task {
-                                    let message = await host.provisionSessionTool(sessionId: activeSessionId, name: chip.toolName)
+                                    let receipt = await host.provisionSessionToolReceipt(sessionId: activeSessionId, name: chip.toolName)
                                     installingChipIDs.remove(chip.id)
-                                    actionStatus = message
-                                    let failed = message.contains("失败") || message.contains("取消") || message.contains("未就绪")
-                                    DSHaptics.notify(failed ? .error : .success)
+                                    actionStatus = receipt.message
+                                    await host.refreshProvisionerReadiness(sessionId: activeSessionId)
+                                    DSHaptics.notify(receipt.succeeded ? .success : .error)
                                 }
                             },
                             onDismiss: {
@@ -1728,20 +1728,51 @@ public struct ChatView: View {
                     .id(msg.id)
             case .tool(let activity):
                 ChatTimelineRail(number: timeline.stepNumbers[row.id]) {
-                    ChatTimelineCompactTool(
-                        activity: activity,
-                        approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
-                        onOpen: {
-                            guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
-                            activeSheet = .history(.tool(activity))
-                        },
-                        onOpenFile: timelineToolFileAction(for: activity)
-                    )
+                    if timeline.toolStepNumbers[activity.id] != nil {
+                        ChatTimelineProcessTool(
+                            activity: activity,
+                            approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
+                            sessionID: ownerSession,
+                            isCurrentTurn: true,
+                            onOpen: {
+                                guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                                activeSheet = .history(.tool(activity))
+                            },
+                            onOpenFile: timelineToolFileAction(for: activity)
+                        )
+                    } else {
+                        ChatTimelineCompactTool(
+                            activity: activity,
+                            approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
+                            onOpen: {
+                                guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                                activeSheet = .history(.tool(activity))
+                            },
+                            onOpenFile: timelineToolFileAction(for: activity)
+                        )
+                    }
                 }
                 .background { readerGeometry(id: row.id) }
                 .id(row.id)
             case .toolBurst(let burst):
-                DSHToolBurstCard(
+                if burst.contains(where: { timeline.toolStepNumbers[$0.id] != nil }) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(burst) { activity in
+                            ChatTimelineProcessTool(
+                                activity: activity,
+                                approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
+                                sessionID: ownerSession,
+                                isCurrentTurn: timeline.toolStepNumbers[activity.id] != nil,
+                                onOpen: {
+                                    guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                                    activeSheet = .history(.tool(activity))
+                                },
+                                onOpenFile: timelineToolFileAction(for: activity)
+                            )
+                        }
+                    }
+                } else {
+                    DSHToolBurstCard(
                     activities: burst,
                     onViewFull: { activity in
                         guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
@@ -1756,7 +1787,8 @@ public struct ChatView: View {
                             actionStatus = "未在工作区 files/ 找到文件：\(path)"
                         }
                     }
-                )
+                    )
+                }
                 .id(row.id)
             case .approval(let audit):
                 DSHApprovalAuditCard(audit: audit).id(audit.id)
@@ -2268,7 +2300,8 @@ public struct ChatView: View {
 
             if !msg.reasoning.isEmpty && msg.assistantSlices() == nil {
                 ChatTimelineRail(number: stepNumbers[msg.id + ":thinking"]) {
-                    ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking")
+                    ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking",
+                                           isCurrentTurn: stepNumbers[msg.id + ":thinking"] != nil)
                 }.background { readerGeometry(id: msg.id + ":thinking") }
                  .id(msg.id + ":thinking")
             }
@@ -2413,7 +2446,8 @@ public struct ChatView: View {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
-                            ChatThinkingDisclosure(content: part.value, presentationID: part.id)
+                            ChatThinkingDisclosure(content: part.value, presentationID: part.id,
+                                                   isCurrentTurn: stepNumbers[part.id] != nil)
                         }
                         .background { readerGeometry(id: part.id) }
                         .id(part.id)

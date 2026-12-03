@@ -214,6 +214,37 @@ test('F-IPC-3: fail-closed readiness, installEnabled=false blocking, and Swift h
   assert.equal(readinessReady.pluginManagerReady, true)
   assert.equal(readinessReady.packageCount, 5)
 
+  const scopedRuntime = { pluginManager: { install: async () => ({ installed: true }) } }
+  const scopedProvisioner = createProductionV4Provisioner({
+    runtime: scopedRuntime,
+    rpc: { request: async () => ({ installed: true, guestInstalled: true, sha256Verified: true }) },
+    catalogResult: { catalog: loaded.catalog, catalogPath: 'test', error: null },
+  }).provisioner
+  await scopedProvisioner.provision({ name: 'jq', sessionId: 'topic-a' })
+  const scopedStatus = getProvisionerReadiness({
+    runtime: scopedRuntime,
+    apkCatalog: loaded.catalog,
+    apkCatalogError: null,
+    provisioner: scopedProvisioner,
+    sessionId: 'topic-a',
+  })
+  assert.equal(scopedStatus.sessionId, 'topic-a')
+  assert.deepEqual(scopedStatus.provisionedPackages.map((item) => item.name), ['jq'])
+  const otherTopicStatus = getProvisionerReadiness({
+    runtime: scopedRuntime,
+    apkCatalog: loaded.catalog,
+    provisioner: scopedProvisioner,
+    sessionId: 'topic-b',
+  })
+  assert.deepEqual(otherTopicStatus.provisionedPackages, [])
+
+  const entrySource = readFileSync(path.join(REPO_ROOT, 'kernel/runtime/dsh-ios-entry.mjs'), 'utf8')
+  assert.match(entrySource, /v4Provisioner\?\.unprovision\(\{ name: toolId, sessionId \}\)/)
+  const hostSource = readFileSync(path.join(REPO_ROOT, 'ios/Sources/Runtime/LocalAgentHost.swift'), 'utf8')
+  assert.match(hostSource, /res\["removed"\] as\? Bool == true/)
+  assert.match(hostSource, /provisionedPackageNames: Set\(provisioned\)/)
+  assert.match(hostSource, /res\["sessionId"\] as\? String == sessionId/)
+
   // Swift source invariants: honest error formatter, real readiness gate, L2 approval alert, and balanced braces
   for (const rel of [
     'ios/Sources/Runtime/LocalAgentHost.swift',
@@ -234,6 +265,7 @@ test('F-IPC-3: fail-closed readiness, installEnabled=false blocking, and Swift h
   assert.match(hostSwift, /apkOverlayManager\.acquire\(/)
   assert.match(hostSwift, /插件管理器未挂载/)
   const pmSwift = readFileSync(path.join(REPO_ROOT, 'ios/Sources/UI/PluginManagerView.swift'), 'utf8')
-  assert.match(pmSwift, /refreshProvisionerReadiness\(\)/)
-  assert.match(pmSwift, /\.disabled\(!alpineProvisionReady\)/)
+  assert.match(pmSwift, /refreshProvisionerReadiness\(sessionId: sessionId\)/)
+  assert.match(pmSwift, /\.disabled\(!alpineScopeLoaded \|\|/)
+  assert.doesNotMatch(pmSwift, /curatedAlpinePackages/)
 })

@@ -2920,23 +2920,46 @@ rpc.handle('session.tools.provision', async (params = {}) => {
   requireV4Services()
   const sessionId = String(params.sessionId ?? '')
   const name = String(params.name ?? '')
-  return v4WorkspaceIsolator.withMutationLock(() => v4Provisioner.provision({ name, sessionId }))
+  return v4WorkspaceIsolator.withMutationLock(async () => ({
+    ...(await v4Provisioner.provision({ name, sessionId })),
+    sessionId,
+    name,
+  }))
 })
 
-rpc.handle('session.tools.provisionStatus', async () => {
+rpc.handle('session.tools.provisionStatus', async (params = {}) => {
+  const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
   return getProvisionerReadiness({
     runtime,
     apkCatalog: runtime.apkCatalog,
     apkCatalogError: runtime.apkCatalogError,
+    provisioner: v4Provisioner,
+    sessionId,
   })
 })
 
 rpc.handle('session.tools.unmount', async (params = {}) => {
   const sessionId = String(params.sessionId ?? '')
   const toolId = String(params.toolId ?? params.name ?? '')
-  const reg = sessionId ? v4Lifecycle.getOrCreate(sessionId) : null
-  const removed = reg ? await reg.unmount(toolId, 'user') : false
-  return { ok: true, sessionId, toolId, removed }
+  const kind = typeof params.kind === 'string' ? params.kind : null
+  if (!sessionId.trim() || sessionId.length > 300 || !toolId.trim() || toolId.length > 160
+      || (kind !== null && kind !== 'tool' && kind !== 'package')) {
+    throw new Error('Invalid session ID or tool/package name')
+  }
+  return v4WorkspaceIsolator.withMutationLock(async () => {
+    const reg = kind === 'package' ? null : v4Lifecycle.getOrCreate(sessionId)
+    const removedTool = reg ? await reg.unmount(toolId, 'user') : false
+    const receipt = removedTool || kind === 'tool' ? null : v4Provisioner?.unprovision({ name: toolId, sessionId })
+    const removed = removedTool || receipt?.removed === true
+    return {
+      ok: true,
+      sessionId,
+      toolId,
+      removed,
+      kind: removedTool ? 'tool' : (receipt?.removed ? 'package' : null),
+      refCount: receipt?.refCount ?? null,
+    }
+  })
 })
 
 rpc.handle('session.tools.archive', async (params = {}) => {

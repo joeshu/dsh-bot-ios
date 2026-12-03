@@ -16,9 +16,9 @@ test('render parser normalizes a copy while original response remains available'
   assert.match(cards, /UIPasteboard\.general\.string = rawText/)
 })
 
-test('live and durable tools share one compact component across completion', () => {
-  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?ForEach\(items\) \{ activity in\s*ChatTimelineCompactTool\(/)
-  assert.match(chat, /case \.tool\(let activity\):[\s\S]*?ChatTimelineCompactTool\(/)
+test('current live and durable tools share process cards while old history stays compact', () => {
+  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?ForEach\(items\) \{ activity in\s*ChatTimelineProcessTool\(/)
+  assert.match(chat, /timeline\.toolStepNumbers\[activity\.id\] != nil[\s\S]*?ChatTimelineProcessTool\([\s\S]*?ChatTimelineCompactTool\(/)
 
   const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('// MARK: - 3. Inline Approval Audit History Card'))
   assert.doesNotMatch(live, /items\.count == 1/)
