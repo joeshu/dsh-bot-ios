@@ -16,7 +16,7 @@ jobs:
   conversation:
     if: github.repository == 'joeshu/dsh-bot-ios'
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -47,8 +47,21 @@ jobs:
           npm --prefix kernel/runtime ci --ignore-scripts --omit=optional --no-audit --no-fund
           python3 scripts/prepare-dsh-runtime.py
           python3 scripts/prepare-python-runtime.py
+          python3 scripts/prepare-python-xcframework.py
           python3 scripts/prepare-node-mobile-ios.py
           python3 scripts/prepare-quickjs.py
+      - name: Install pinned iSH build prerequisites
+        run: brew install meson ninja llvm lld libarchive
+      - name: Build and verify the pinned iSH ARM64 runtime and persistent fakefs
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          echo "DSBOT_ISH_OUT_DIR=$RUNNER_TEMP/ish-arm64-ios" >> "$GITHUB_ENV"
+          DSBOT_ISH_OUT_DIR="$RUNNER_TEMP/ish-arm64-ios" \
+          DSBOT_ISH_BUILD_ROOT="$RUNNER_TEMP/ish-arm64-build" \
+            bash scripts/build-ish-arm64-ios.sh
+          python3 scripts/verify-ish-arm64-artifact.py "$RUNNER_TEMP/ish-arm64-ios"
+          cat "$RUNNER_TEMP/ish-arm64-ios/build-report.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Kernel and packaging regressions
         run: |
           set -euo pipefail
@@ -72,13 +85,40 @@ jobs:
             -only-testing:DSBotStandaloneTests/ChatTrajectoryProjectionTests \
             -only-testing:DSBotStandaloneTests/StreamingPresentationTests \
             -only-testing:DSBotStandaloneTests/LocalChatComponentTests \
-            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO
-      - name: Compile the device app without signing or publishing
+            -only-testing:DSBotStandaloneTests/NativeRuntimeTests \
+            -only-testing:DSBotStandaloneTests/NativePythonTrustTests \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            DSBOT_ISH_RUNTIME_ENABLED=1 \
+            DSBOT_ISH_SWIFT_CONDITIONS=DSBOT_ISH_RUNTIME_ENABLED \
+            DSBOT_ISH_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include" \
+            DSBOT_ISH_INTERNAL_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include/ish" \
+            DSBOT_ISH_LIBRARY_DIR="$RUNNER_TEMP/ish-arm64-ios/libraries/simulator" \
+            DSBOT_ISH_LINK_FLAGS="-lish_emu -lish -lfakefs -force_load $RUNNER_TEMP/ish-arm64-ios/libraries/simulator/libish_aot.a" \
+            DSBOT_ISH_ROOTFS_DIR="$RUNNER_TEMP/ish-arm64-ios/rootfs" \
+            DSBOT_PYTHON_NATIVE_ENABLED=1 \
+            DSBOT_PYTHON_SWIFT_CONDITIONS=DSBOT_PYTHON_NATIVE_ENABLED \
+            DSBOT_PYTHON_FRAMEWORK_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64_x86_64-simulator' \
+            DSBOT_PYTHON_INCLUDE_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64_x86_64-simulator/Python.framework/Headers' \
+            DSBOT_PYTHON_LINK_FLAGS='-framework Python -lbz2'
+      - name: Compile the full-runtime device app without signing or publishing
         working-directory: ios
         run: |
           xcodebuild build -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
             -configuration Debug -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            DSBOT_ISH_RUNTIME_ENABLED=1 \
+            DSBOT_ISH_SWIFT_CONDITIONS=DSBOT_ISH_RUNTIME_ENABLED \
+            DSBOT_ISH_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include" \
+            DSBOT_ISH_INTERNAL_INCLUDE_DIR="$RUNNER_TEMP/ish-arm64-ios/include/ish" \
+            DSBOT_ISH_LIBRARY_DIR="$RUNNER_TEMP/ish-arm64-ios/libraries/device" \
+            DSBOT_ISH_LINK_FLAGS="-lish_emu -lish -lfakefs -force_load $RUNNER_TEMP/ish-arm64-ios/libraries/device/libish_aot.a" \
+            DSBOT_ISH_ROOTFS_DIR="$RUNNER_TEMP/ish-arm64-ios/rootfs" \
+            DSBOT_PYTHON_NATIVE_ENABLED=1 \
+            DSBOT_PYTHON_SWIFT_CONDITIONS=DSBOT_PYTHON_NATIVE_ENABLED \
+            DSBOT_PYTHON_FRAMEWORK_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64' \
+            DSBOT_PYTHON_INCLUDE_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64/Python.framework/Headers' \
+            DSBOT_PYTHON_LINK_FLAGS='-framework Python -lbz2'
       - name: Export synthetic UI snapshots
         if: always()
         continue-on-error: true
@@ -96,5 +136,5 @@ jobs:
       - name: Record validation scope
         if: always()
         run: |
-          echo 'Conversation checks compile the app with the default runtime feature flags, run presentation tests, and compile the device target.' >> "$GITHUB_STEP_SUMMARY"
-          echo 'This workflow does not publish an IPA or replace full iSH/Python runtime integration, VoiceOver, device performance, or signed-device acceptance.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Conversation checks build pinned iSH and Python runtimes, run presentation and native runtime tests with both enabled, and compile the full-runtime device target.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This workflow does not publish an IPA or replace physical-device VoiceOver, performance, memory-pressure, or signed-device acceptance.' >> "$GITHUB_STEP_SUMMARY"
