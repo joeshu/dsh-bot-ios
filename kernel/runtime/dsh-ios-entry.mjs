@@ -2705,7 +2705,10 @@ rpc.handle('plugins.builtin.setEnabled', async ({ name, enabled } = {}) => {
 // undefined, silently disabling its DSH #10348 scope guard.
 async function wireV4Services() {
   if (v4Lifecycle) return
-  v4Lifecycle = new SessionLifecycleManager({ rootCtx: ctx })
+  v4Lifecycle = new SessionLifecycleManager({
+    rootCtx: ctx,
+    onReleaseRef: (packageRef, sessionId) => v4Provisioner?.releaseForSession(packageRef, sessionId),
+  })
   v4Hydrator = new LazyHydrator()
   v4ToolSearch = new ToolSearchEngine()
   v4IntentRouter = new IntentRouter()
