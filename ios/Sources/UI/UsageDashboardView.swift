@@ -42,6 +42,11 @@ public struct UsageDashboardView: View {
 
     public var body: some View {
         List {
+            Section("用量与预算") {
+                NavigationLink { ConnectorsAndUsageView(host: host) } label: {
+                    Label("详细用量与本机预算保护", systemImage: "slider.horizontal.3")
+                }
+            }
             if let budgetStatus, budgetStatus.status != "ok", let msg = budgetStatus.message {
                 Section {
                     HStack(spacing: DSTheme3.s8) {

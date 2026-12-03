@@ -115,7 +115,7 @@ struct ChatTrajectoryView: View {
                         } label: {
                             Text(item == .approvals && !audits.isEmpty ? "\(item.rawValue) (\(audits.count))" : item.rawValue)
                                 .font(.caption.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? .white : .primary)
+                                .foregroundStyle(selected ? DSTheme3.onAccent : .primary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(selected ? DSTheme.brand : DSTheme.surfaceSecondary)
@@ -476,11 +476,15 @@ struct ChatSessionConfigSheet: View {
             List {
                 Section("当前话题") {
                     LabeledContent("模型", value: selectedModel)
-                    Text("点会话页标题下方的模型，即可切换本话题使用的厂商和模型。")
+                    Text("点会话页顶部的模型按钮，即可切换本话题使用的厂商和模型。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Section("智能体默认设置 · 所有话题") {
+                    Text(host.isBotStreaming(liveBot.id)
+                        ? "此 Bot 仍有话题正在运行，默认配置暂不可修改。"
+                        : "这些选项修改此 Bot 的默认配置；已有话题的模型绑定保持独立。具体工具仍受运行时限制。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("执行模式", selection: Binding(
                         get: { liveBot.agentPreset },
                         set: { host.setAgentPreset(sessionId: liveBot.id, presetId: $0) }
@@ -516,6 +520,7 @@ struct ChatSessionConfigSheet: View {
                     }
                 }
 
+                if !liveBot.isPrivate {
                 Section("应用全局能力 · 所有智能体") {
                     Toggle(isOn: $host.subagentEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -540,6 +545,13 @@ struct ChatSessionConfigSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                }
+
+                } else {
+                    Section("应用全局能力") {
+                        Text("私密话题不在此修改共享工具配置。请返回应用设置管理全局能力。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
@@ -1243,7 +1255,7 @@ public struct SelectableMessageTextSheet: View {
                             systemImage: "checkmark.circle.fill"
                         )
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(DSTheme3.onAccent)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(selectedExcerpt.isEmpty ? DSTheme.brand.opacity(0.45) : DSTheme.brand)
@@ -1467,6 +1479,7 @@ struct BotThreadsSheet: View {
     let hasUnsentInput: Bool
     let onSelectThread: (BotThread) -> Void
     let onDeleteSession: (String) async -> Bool
+    var embedded = false
 
     @State private var newTitle = ""
     @State private var showingCreate = false
@@ -1501,13 +1514,13 @@ struct BotThreadsSheet: View {
             .navigationTitle("\(bot.name) 的话题")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .frame(minWidth: 44, minHeight: 44)
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("关闭话题列表").disabled(deletingID != nil)
                     }
-                    .accessibilityLabel("关闭话题列表")
-                    .disabled(deletingID != nil)
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
@@ -1518,7 +1531,7 @@ struct BotThreadsSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DSTheme3.onAccent)
                             .background(DSTheme.brand, in: Capsule())
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -1719,7 +1732,7 @@ struct BotThreadsSheet: View {
     private func openThread(_ thread: BotThread) {
         threadStore.selectThread(thread)
         onSelectThread(thread)
-        dismiss()
+        if !embedded { dismiss() }
     }
 
     private func createAndOpen() {

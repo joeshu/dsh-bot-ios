@@ -86,4 +86,14 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertEqual(ChatSessionMenu.palette("/", in: context(privateChat: true)).map(\.title),
                        ["模式与模型", "AI 功能"])
     }
+    func testNewDestinationsKeepScopeAndDoNotExpandPrivateWorkspaceAccess() {
+        XCTAssertNotNil(ChatSessionMenu.entry(.capabilities, in: context(privateChat: true)))
+        XCTAssertNil(ChatSessionMenu.entry(.tasks, in: context(privateChat: true)))
+        XCTAssertEqual(ChatSessionMenu.entry(.tasks, in: context())?.scope, "当前 Bot")
+        XCTAssertEqual(ChatSessionMenu.entry(.search, in: context())?.scope, "当前话题")
+        XCTAssertNotNil(ChatSessionMenu.entry(.model, in: context(busy: true))?.disabledReason)
+        XCTAssertNil(ChatSessionMenu.entry(.model, in: context())?.disabledReason)
+        XCTAssertEqual(ChatSessionMenu.entry(.editBot, in: context())?.scope, "此 Bot 默认")
+    }
+
 }

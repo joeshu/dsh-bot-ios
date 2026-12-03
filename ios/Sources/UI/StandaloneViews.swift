@@ -20,6 +20,7 @@ private struct PulseOpenTarget: Identifiable {
 public struct MainTabView: View {
     @ObservedObject var host: LocalAgentHost
     @State private var selectedTab: AppTab = .conversations
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dismissedPulseTurnId: String?
     @State private var pulseOpenTarget: PulseOpenTarget?
 
@@ -102,7 +103,8 @@ public struct MainTabView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: showPulseBar)
+        .tint(DSTheme3.brandAdaptive)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showPulseBar)
         .onChange(of: host.activeTurnId) { _ in
             dismissedPulseTurnId = nil
         }
@@ -230,6 +232,7 @@ private struct GlobalBotPulseBar: View {
 
 public struct ToolsHubTabView: View {
     @ObservedObject var host: LocalAgentHost
+    @ObservedObject private var recents = WorkbenchRecentDestinations.shared
     @ObservedObject private var memoryGovernor = MemoryGovernor.shared
     @ObservedObject private var budgetGovernor = CostBudgetGovernor.shared
     @State private var showAgentBrowser = false
@@ -242,6 +245,22 @@ public struct ToolsHubTabView: View {
     public var body: some View {
         NavigationStack {
             List {
+                if !recents.items.isEmpty {
+                    Section {
+                        ForEach(recents.items) { item in
+                            NavigationLink { WorkbenchDestinationView(host: host, destination: item) } label: {
+                                Text(item.title)
+                            }
+                        }
+                        Button("清除最近使用") { recents.clear() }
+                            .frame(minHeight: 44).foregroundStyle(.secondary)
+                    } header: { Text("最近使用") }
+                }
+                Section("能力与工作区") {
+                    NavigationLink { WorkbenchDestinationView(host: host, destination: .capabilities) } label: {
+                        Label("能力中心", systemImage: "square.grid.2x2")
+                    }
+                }
                 // Hero Section: Embedded DSH Web Workbench + Built-in Agent Browser
                 Section {
                     NavigationLink {
@@ -283,14 +302,14 @@ public struct ToolsHubTabView: View {
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "macwindow.on.rectangle")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(DSTheme3.onAccent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text("打开 DSH Web 工作台")
                                         .font(.headline)
                                         .foregroundStyle(.primary)
-                                    DSStatusBadge("Loopback", color: DSTheme.brand)
+                                    DSStatusBadge("本机", color: DSTheme.brand)
                                 }
                                 Text("内嵌官方 Web UI、会话 ZIP/Markdown 导出与社区 dsh-client-ui-* 插件")
                                     .font(.caption)
@@ -323,7 +342,7 @@ public struct ToolsHubTabView: View {
                                     Text("内置受控浏览器")
                                         .font(.headline)
                                         .foregroundStyle(.primary)
-                                    DSStatusBadge("browser_*", color: .cyan)
+                                    DSStatusBadge("可接管", color: .cyan)
                                 }
                                 Text("独立 WKWebView 沙盒，供智能体检索、填表、截图 OCR 与人工接管登录")
                                     .font(.caption)
@@ -359,14 +378,14 @@ public struct ToolsHubTabView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
                 .listRowBackground(Color.clear)
 
-                Section("开发者沙盒工具（桌面级适配）") {
+                Section("开发工作台") {
                     NavigationLink {
-                        TerminalWorkspaceView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .terminal)
                     } label: {
                         toolRow(
                             icon: "apple.terminal.fill",
                             color: DSTheme3.brandAdaptive,
-                            title: "多标签全屏 iSH 终端工作区",
+                            title: "终端工作区",
                             subtitle: "多会话并行标签、深浅高对比主题、命令历史收藏与文件一键跳转"
                         )
                     }
@@ -376,13 +395,13 @@ public struct ToolsHubTabView: View {
                         toolRow(
                             icon: "terminal.fill",
                             color: .teal,
-                            title: "ARM64 Linux Shell / PTY",
+                            title: "终端说明与设置",
                             subtitle: "交互式 Alpine Linux 客体终端；每个终端隔离运行，退出后清理临时目录"
                         )
                     }
 
                     NavigationLink {
-                        GitWorktreeTrackerView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .git)
                     } label: {
                         toolRow(
                             icon: "arrow.triangle.branch",
@@ -393,25 +412,25 @@ public struct ToolsHubTabView: View {
                     }
                 }
 
-                Section("任务与沙盒执行") {
+                Section("任务与自动化") {
                     NavigationLink {
-                        JobsBotPickerView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .jobs)
                     } label: {
                         toolRow(
                             icon: "hourglass",
                             color: .purple,
-                            title: "后台任务 (DSH Jobs)",
+                            title: "运行任务",
                             subtitle: "按 Bot 查看离线 Python/NumPy 计算任务、流式输出与取消控制"
                         )
                     }
 
                     NavigationLink {
-                        ScheduleBotPickerView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .schedules)
                     } label: {
                         toolRow(
                             icon: "calendar.badge.clock",
                             color: .orange,
-                            title: "定时任务 (DSH Schedule)",
+                            title: "定时任务",
                             subtitle: "按 Bot 查看、编辑 RRULE 规则、暂停恢复与投递回执"
                         )
                     }
@@ -428,9 +447,9 @@ public struct ToolsHubTabView: View {
                     }
                 }
 
-                Section("知识、文件与技能资产") {
+                Section("文件与知识") {
                     NavigationLink {
-                        MemoryVaultView(host: host, botId: "main", allowsSwitchingBot: true)
+                        WorkbenchDestinationView(host: host, destination: .memory)
                     } label: {
                         toolRow(
                             icon: "brain.head.profile",
@@ -441,7 +460,7 @@ public struct ToolsHubTabView: View {
                     }
 
                     NavigationLink {
-                        WorkspaceFilesView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .files)
                     } label: {
                         toolRow(
                             icon: "folder.fill",
@@ -452,7 +471,7 @@ public struct ToolsHubTabView: View {
                     }
 
                     NavigationLink {
-                        SkillsManagerView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .skills)
                     } label: {
                         toolRow(
                             icon: "wand.and.stars",
@@ -463,9 +482,9 @@ public struct ToolsHubTabView: View {
                     }
                 }
 
-                Section("外部连接器生态") {
+                Section("工具与连接") {
                     NavigationLink {
-                        ConnectorMarketplaceView(host: host)
+                        WorkbenchDestinationView(host: host, destination: .connections)
                     } label: {
                         toolRow(
                             icon: "puzzlepiece.extension.fill",
@@ -477,7 +496,7 @@ public struct ToolsHubTabView: View {
                 }
 
                 Section("DSH Agent 模式与审批说明") {
-                    Label("任意会话中途均可无损热切换 5 种模式与 3 档审批", systemImage: "slider.horizontal.3")
+                    Label("运行模式与审批在 Bot 默认配置中管理；生成期间部分设置不可切换", systemImage: "slider.horizontal.3")
                         .font(.subheadline.weight(.medium))
                     Text("• 标准模式：工作区读写/补丁/搜索、Skill、计划、提问、待办、Schedule 与 Jobs。\n• 创造模式：额外挂载只读 Cordis API 检查器，适合插件研发。\n• PTC 开发模式：在离线 Pyodide Worker 中运行经源码审批的 Python/NumPy 程序并编排受控工具。\n• 轻量模式：仅只读文件与轻量对话，节省上下文与开销。\n• 红队演练模式：已安装并授权 dsh-purge-safe 后按三档审批可控挂载。")
                         .font(.caption)

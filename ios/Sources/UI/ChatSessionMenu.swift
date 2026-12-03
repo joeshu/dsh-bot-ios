@@ -1,7 +1,7 @@
 import Foundation
 
 enum ChatSessionAction: String, CaseIterable {
-    case model, topics, branches, sideChat, settings, tools, files, browser, workbench, plugins
+    case search, capabilities, tasks, model, topics, branches, sideChat, settings, tools, files, browser, workbench, plugins
     case schedules, rules, skills, goal, profile, editBot, diagnostics, statistics, compact, export, rewind, clear, lock
     case attachFile, attachPhoto, attachClipboard, quote, plan, showCommands, summarize
 }
@@ -29,6 +29,16 @@ enum ChatSessionMenu {
         let subtitle: String?
         let enabled: Bool
         let command: String?
+        var disabledReason: String? = nil
+        var scope: String {
+            switch action {
+            case .settings, .editBot, .profile, .goal: return "此 Bot 默认"
+            case .plugins, .browser, .workbench, .files, .skills, .rules: return "共享工作区"
+            case .attachFile, .attachPhoto, .attachClipboard, .quote, .plan: return "当前消息"
+            case .tasks, .schedules: return "当前 Bot"
+            default: return "当前话题"
+            }
+        }
         var id: ChatSessionAction { action }
         var destructive: Bool { action == .clear || action == .rewind }
     }
@@ -97,12 +107,12 @@ enum ChatSessionMenu {
     }
 
     static func toolbar(in context: Context) -> [Group] {
-        let common: [ChatSessionAction] = [.settings, .tools, .sideChat, .files]
+        let common: [ChatSessionAction] = [.settings, .tools, .sideChat]
         return groups([
-            ("常用", nil, common),
-            ("工作区", "folder", [.browser, .workbench, .plugins, .schedules]),
+            ("本话题", nil, common),
+            ("工作区", "folder", [.capabilities, .tasks, .files, .browser, .workbench, .plugins, .schedules, .skills, .rules]),
             ("智能体", "person.text.rectangle", context.isGroup ? [.profile, .editBot, .goal] : [.profile, .editBot]),
-            ("记录与诊断", "doc.text", [.statistics, .diagnostics, .branches, .export, .compact, .lock]),
+            ("记录与管理", "doc.text", [.search, .statistics, .diagnostics, .branches, .export, .compact, .lock]),
             ("更改历史", "exclamationmark.circle", [.rewind, .clear]),
         ], in: context)
     }
@@ -123,7 +133,7 @@ enum ChatSessionMenu {
 
     static func entry(_ action: ChatSessionAction, in context: Context) -> Entry? {
         switch action {
-        case .branches, .files, .browser, .workbench, .plugins, .schedules, .rules, .skills, .attachFile, .quote, .attachPhoto, .attachClipboard:
+        case .tasks, .branches, .files, .browser, .workbench, .plugins, .schedules, .rules, .skills, .attachFile, .quote, .attachPhoto, .attachClipboard:
             if context.isPrivate { return nil }
         case .lock:
             if !context.isPrivate { return nil }
@@ -137,6 +147,9 @@ enum ChatSessionMenu {
 
         let spec: (String, String, String?, String?, Bool)
         switch action {
+        case .search: spec = ("查找本话题", "magnifyingglass", "仅查找已加载记录", nil, context.hasHistory)
+        case .capabilities: spec = ("能力中心", "square.grid.2x2", "按类别查看工具登记、配置与授权方式", nil, true)
+        case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
         case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", "/model", !context.sessionBusy)
         case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)
         case .branches: spec = ("对话分支记录", "arrow.triangle.branch", "只读查看已登记的分支", nil, true)
@@ -172,6 +185,13 @@ enum ChatSessionMenu {
                                  context.hasHistory && !context.sessionBusy && !context.hasDraft)
         case .showCommands: spec = ("浏览会话指令", "command", "在输入框显示 / 指令列表", nil, !context.hasDraft)
         }
-        return Entry(action: action, title: spec.0, icon: spec.1, subtitle: spec.2, enabled: spec.4, command: spec.3)
+        let reason: String?
+        if spec.4 { reason = nil }
+        else if action == .editBot && context.botBusy { reason = "此 Bot 仍有话题运行，请等待结束" }
+        else if context.sessionBusy { reason = "当前话题正在运行或处理历史变更" }
+        else if context.hasDraft && [.skills, .summarize, .rewind, .showCommands, .goal].contains(action) { reason = "请先发送或清空当前草稿" }
+        else { reason = "当前话题尚无此操作所需的记录" }
+        return Entry(action: action, title: spec.0, icon: spec.1, subtitle: spec.2,
+                     enabled: spec.4, command: spec.3, disabledReason: reason)
     }
 }

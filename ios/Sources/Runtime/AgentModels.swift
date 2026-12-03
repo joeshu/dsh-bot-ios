@@ -812,6 +812,10 @@ public final class StreamingTurnState: ObservableObject {
         liveToolSummary = nil
     }
 
+    public func presentationID(for segment: StreamingSegment) -> String {
+        "\(turnId ?? "unbound"):\(segment.id)"
+    }
+
     private func makeSegmentId(_ prefix: String) -> String {
         nextSegmentCounter += 1
         return "\(prefix)_\(nextSegmentCounter)"

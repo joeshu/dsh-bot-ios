@@ -14,7 +14,7 @@ public enum BotProfileTab: String, CaseIterable, Identifiable {
         case .work: return "概览"
         case .memory: return "记忆"
         case .files: return "文件"
-        case .routines: return "定时"
+        case .routines: return "任务"
         case .settings: return "设置"
         }
     }
@@ -34,6 +34,7 @@ public struct BotProfileSheet: View {
     @State private var showEditSettings = false
     @State private var showDiagnostics = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     public init(bot: BotProfile, host: LocalAgentHost, sessionId: String? = nil) {
         self.bot = bot
@@ -67,14 +68,13 @@ public struct BotProfileSheet: View {
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("档案分页", selection: selectedTab) {
-                    ForEach(BotProfileTab.allCases) { tab in
-                        Text(tab.title).tag(tab)
+                Group {
+                    if dynamicType.isAccessibilitySize {
+                        profilePicker.pickerStyle(.menu)
+                    } else {
+                        profilePicker.pickerStyle(.segmented)
                     }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                }.padding(.horizontal, 16).padding(.vertical, 10)
 
                 tabBody
             }
@@ -91,6 +91,12 @@ public struct BotProfileSheet: View {
             .sheet(isPresented: $showDiagnostics) {
                 SessionDiagnosticsSheet(host: host, bot: liveBot)
             }
+        }
+    }
+
+    private var profilePicker: some View {
+        Picker("档案分页", selection: selectedTab) {
+            ForEach(BotProfileTab.allCases) { tab in Text(tab.title).tag(tab) }
         }
     }
 
@@ -191,14 +197,16 @@ public struct BotProfileSheet: View {
 
             Section {
                 if liveBot.isPrivate {
-                    Label("私密会话不会自动写入共享目录；打开下方工作区将浏览全局共享 files/。", systemImage: "lock.shield")
+                    Label("私密会话不在此开放共享工作区入口。请返回工作台管理共享资源。", systemImage: "lock.shield")
                         .font(.caption)
                         .foregroundStyle(DSTheme.warning)
                 }
-                NavigationLink {
-                    WorkspaceFilesView(host: host)
-                } label: {
-                    Label("打开全局共享工作区 (files/)", systemImage: "folder.fill")
+                if !liveBot.isPrivate {
+                    NavigationLink {
+                        WorkspaceFilesView(host: host)
+                    } label: {
+                        Label("打开共享工作区", systemImage: "folder.fill")
+                    }
                 }
             } header: {
                 Text("共享工作区全部文件（跨会话共享）")
@@ -232,7 +240,7 @@ public struct BotProfileSheet: View {
 
     private var settingsTab: some View {
         List {
-            Section("模式与审批策略（支持热切换）") {
+            Section("此 Bot 默认模式与审批") {
                 Picker("DSH Agent 模式", selection: Binding(
                     get: { liveBot.agentPreset },
                     set: { host.setAgentPreset(sessionId: liveBot.id, presetId: $0) }

@@ -1,0 +1,85 @@
+name: iOS Chat Design Checks
+
+on:
+  push:
+    branches: [codex/bot-conversation-design]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-chat-design-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conversation:
+    if: github.repository == 'joeshu/dsh-bot-ios'
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned build tools
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.9.0
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          XCODEGEN="$(find "$RUNNER_TEMP" -type f -path '*/bin/xcodegen' -print -quit)"
+          test -n "$XCODEGEN"
+          dirname "$XCODEGEN" >> "$GITHUB_PATH"
+          xcodebuild -version
+      - name: Prepare verified runtime resources
+        run: |
+          set -euo pipefail
+          npm --prefix kernel/runtime ci --ignore-scripts --omit=optional --no-audit --no-fund
+          python3 scripts/prepare-dsh-runtime.py
+          python3 scripts/prepare-python-runtime.py
+          python3 scripts/prepare-node-mobile-ios.py
+          python3 scripts/prepare-quickjs.py
+      - name: Kernel and packaging regressions
+        run: |
+          set -euo pipefail
+          npm --prefix kernel test
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+      - name: Compile and test conversation presentation on iOS Simulator
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          SIM_ID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"]; print(next(d["udid"] for _,items in sorted(devices.items(),reverse=True) for d in items if d["name"].startswith("iPhone")))')"
+          xcodebuild test -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
+            -destination "platform=iOS Simulator,id=$SIM_ID,arch=arm64" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ChatDesignTests.xcresult" \
+            -only-testing:DSBotStandaloneTests/ChatPresentationContinuityTests \
+            -only-testing:DSBotStandaloneTests/ChatPresentationProjectionTests \
+            -only-testing:DSBotStandaloneTests/ChatSessionMenuTests \
+            -only-testing:DSBotStandaloneTests/ChatStreamLedgerTests \
+            -only-testing:DSBotStandaloneTests/ChatTimelineOrderingTests \
+            -only-testing:DSBotStandaloneTests/ChatTrajectoryProjectionTests \
+            -only-testing:DSBotStandaloneTests/StreamingPresentationTests \
+            -only-testing:DSBotStandaloneTests/LocalChatComponentTests \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO
+      - name: Compile the device app without signing or publishing
+        working-directory: ios
+        run: |
+          xcodebuild build -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO
+      - name: Record validation scope
+        if: always()
+        run: |
+          echo 'Conversation checks compile the app with the default runtime feature flags, run presentation tests, and compile the device target.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'This workflow does not publish an IPA or replace full iSH/Python runtime integration, VoiceOver, device performance, or signed-device acceptance.' >> "$GITHUB_STEP_SUMMARY"

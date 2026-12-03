@@ -79,7 +79,7 @@ public struct MemoryVaultView: View {
                                 } label: {
                                     HStack(spacing: 6) {
                                         Circle()
-                                            .fill(selected ? .white : DSTheme.botAvatarColor(bot))
+                                            .fill(selected ? DSTheme3.onAccent : DSTheme.botAvatarColor(bot))
                                             .frame(width: 8, height: 8)
                                         Text(bot.name)
                                             .font(.caption.weight(selected ? .semibold : .medium))
@@ -87,7 +87,7 @@ public struct MemoryVaultView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(selected ? DSTheme.brand : DSTheme.surfaceSecondary)
-                                    .foregroundStyle(selected ? .white : .primary)
+                                    .foregroundStyle(selected ? DSTheme3.onAccent : .primary)
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)

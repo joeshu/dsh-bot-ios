@@ -6299,7 +6299,11 @@ public final class LocalAgentHost: ObservableObject {
                     ctx.committedReasoningBytes = ctx.streamState.reasoningByteCount
                     ctx.durability.record(sequence: sequence, content: ctx.committedContentBytes,
                                           reasoning: ctx.committedReasoningBytes)
-                    if let committedMessage { self.upsertChronologicalMessage(committedMessage) }
+                    if let committedMessage {
+                        ctx.streamState.sealLastSegmentIfNeeded()
+                        ChatPresentationState.shared.adopt(stream: ctx.streamState, message: committedMessage)
+                        self.upsertChronologicalMessage(committedMessage)
+                    }
                     ctx.streamState.retireCommittedPresentation()
                     if !self.chronologicalStreamingSessions.contains(sessionId) {
                         self.chronologicalStreamingSessions.insert(sessionId)

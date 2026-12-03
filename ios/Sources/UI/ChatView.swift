@@ -60,14 +60,24 @@ private final class ChatPublicReadingPositions {
     static let shared = ChatPublicReadingPositions()
     private var ids: [String: String] = [:]
     private var recent: [String] = []
+    private var tops: [String: CGFloat] = [:]
 
     func anchor(for session: String) -> String? { ids[session] }
 
-    func remember(_ anchor: String?, for session: String) {
+    func top(for session: String, anchor: String) -> CGFloat? {
+        ids[session] == anchor ? tops[session] : nil
+    }
+
+    func remember(_ anchor: String?, for session: String, top: CGFloat? = nil) {
+        tops[session] = anchor == nil ? nil : top
         recent.removeAll { $0 == session }
         ids[session] = anchor
         if anchor != nil { recent.append(session) }
-        if recent.count > 32 { ids.removeValue(forKey: recent.removeFirst()) }
+        if recent.count > 32 {
+            let old = recent.removeFirst()
+            ids.removeValue(forKey: old)
+            tops.removeValue(forKey: old)
+        }
     }
 }
 
@@ -87,7 +97,10 @@ private enum ChatActiveSheet: Identifiable {
     case pluginManager
     case webWorkbench
     case sessionConfig
+    case topicSearch
     case tools
+    case capabilities
+    case tasks
     case branches
     case statistics
     case pendingDecision
@@ -113,7 +126,10 @@ private enum ChatActiveSheet: Identifiable {
         case .pluginManager: return "pluginManager"
         case .webWorkbench: return "webWorkbench"
         case .sessionConfig: return "sessionConfig"
+        case .topicSearch: return "topicSearch"
         case .tools: return "tools"
+        case .capabilities: return "capabilities"
+        case .tasks: return "tasks"
         case .branches: return "branches"
         case .statistics: return "statistics"
         case .pendingDecision: return "pendingDecision"
@@ -180,6 +196,12 @@ public struct ChatView: View {
     @State private var input = ""
     @State private var selectedModel: String
     @State private var showsTrajectory = false
+    @State private var trajectoryShowsTools = false
+    @State private var showsInspector = false
+    @State private var showsTopicSidebar = false
+    @State private var conversationWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var trajectoryFullTool: DSHToolActivity?
     @State private var selectedTimelineStepID: String?
     @State private var newProgressWhileReading = false
@@ -202,6 +224,8 @@ public struct ChatView: View {
     @State private var pendingHeadingTarget: DSMarkdownHeadingAnchor?
     @State private var lastTailScrollTime: TimeInterval = -.infinity
     @State private var scrollViewportHeight: CGFloat = 0
+    @StateObject private var scrollPosition = ChatScrollPositionController()
+    @State private var offsetRestoration: (session: String, anchor: String, top: CGFloat)?
     #if DEBUG
     @StateObject private var viewportDiagnostics = ChatViewportDiagnostics()
     #endif
@@ -242,7 +266,6 @@ public struct ChatView: View {
     #endif
     @StateObject private var speechInput = SpeechInputController()
     @State private var actionStatus = ""
-    @State private var expandStreamingReasoning = true
     @State private var pendingSearchMessageID: String?
     @State private var didApplyInitialAddress = false
     @State private var currentThreadId: String
@@ -266,7 +289,6 @@ public struct ChatView: View {
         _currentThreadId = State(initialValue: resolvedThread)
         _pendingSearchMessageID = State(initialValue: targetMessageID)
         _selectedModel = State(initialValue: host.sessionBoundRoutes[initialSessionId]?.model ?? host.modelSelection(bot.model))
-        _expandStreamingReasoning = State(initialValue: !host.collapseThinkingByDefault)
     }
 
     private var liveBot: BotProfile {
@@ -313,6 +335,7 @@ public struct ChatView: View {
             }
         }
         .environment(\.isPrivateSession, liveBot.isPrivate)
+        .environment(\.chatPresentationSession, activeSessionId)
         .overlay {
             if isPrivateSnapshotShielded && !isLocked {
                 ZStack {
@@ -356,6 +379,7 @@ public struct ChatView: View {
             selectedTimelineStepID = nil
             previewAttachment = nil
             selectableCopyMessage = nil
+            offsetRestoration = nil
             #if canImport(PencilKit) && canImport(UIKit)
             markupAttachment = nil
             #endif
@@ -397,10 +421,29 @@ public struct ChatView: View {
             if !isLocked {
                 ToolbarItem(placement: .principal) { sessionNavigationHeader }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { dispatchSessionAction(.topics) } label: {
-                        Image(systemName: "square.stack")
+                    Button { dispatchSessionAction(.model) } label: {
+                        Image(systemName: "cpu").frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel("切换或新建话题")
+                    .disabled(menuContext.sessionBusy)
+                    .accessibilityLabel("切换本话题模型")
+                    .accessibilityValue(selectedModel)
+                    .accessibilityHint(menuContext.sessionBusy ? "本话题运行期间不可切换" : "仅更改本话题的厂商和模型")
+                }
+                if horizontalSize == .regular && conversationWidth >= 900 && !dynamicType.isAccessibilitySize {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showsTopicSidebar.toggle()
+                            if showsTopicSidebar && conversationWidth < 1180 { showsInspector = false }
+                        } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }
+                        .accessibilityLabel(showsTopicSidebar ? "收起话题侧栏" : "展开话题侧栏")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showsInspector.toggle()
+                            if showsInspector && conversationWidth < 1180 { showsTopicSidebar = false }
+                        } label: { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
+                            .accessibilityLabel(showsInspector ? "收起过程侧栏" : "展开过程侧栏")
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -513,43 +556,28 @@ public struct ChatView: View {
     }
 
     private var sessionNavigationHeader: some View {
-        VStack(spacing: 2) {
-            Button { dispatchSessionAction(.topics) } label: {
+        Button { dispatchSessionAction(.topics) } label: {
+            VStack(spacing: 2) {
                 HStack(spacing: 4) {
                     if liveBot.isPrivate {
                         Image(systemName: "lock.fill").font(.caption2).foregroundStyle(DSTheme.warning)
                             .accessibilityHidden(true)
                     }
                     Text(activeThread.isDefault ? liveBot.name : activeThread.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("切换或新建话题")
-            .accessibilityValue(activeThread.title)
-
-            Button { dispatchSessionAction(.model) } label: {
-                HStack(spacing: 4) {
-                    Text(selectedModel.isEmpty ? "选择模型" : selectedModel)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Text("·").accessibilityHidden(true)
-                    Text(liveBot.permissionModeLabel).font(.caption).fixedSize()
-                    Image(systemName: "chevron.down").font(.caption2).accessibilityHidden(true)
+                if !dynamicType.isAccessibilitySize {
+                    Text("\(selectedModel.isEmpty ? "选择模型" : selectedModel) · \(liveBot.permissionModeLabel)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(host.isSessionStreaming(activeSessionId))
-            .accessibilityLabel("切换本话题模型")
-            .accessibilityValue("\(selectedModel)，\(liveBot.permissionModeLabel)")
+            .frame(minHeight: 44).contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("切换或新建话题")
+        .accessibilityValue(activeThread.title)
     }
 
     @ViewBuilder
@@ -576,7 +604,7 @@ public struct ChatView: View {
                 Label(item.title, systemImage: item.icon)
             }
             .disabled(!item.enabled)
-            .accessibilityHint(item.subtitle ?? "")
+            .accessibilityHint(item.disabledReason ?? item.subtitle ?? item.scope)
         }
     }
 
@@ -598,7 +626,10 @@ public struct ChatView: View {
         case .branches: activeSheet = .branches
         case .sideChat: activeSheet = .sideChat
         case .settings: activeSheet = .sessionConfig
+        case .search: activeSheet = .topicSearch
         case .tools: activeSheet = .tools
+        case .capabilities: activeSheet = .capabilities
+        case .tasks: activeSheet = .tasks
         case .files: activeSheet = .workspaceFiles
         case .browser: activeSheet = .agentBrowser
         case .plugins: activeSheet = .pluginManager
@@ -809,9 +840,7 @@ public struct ChatView: View {
                     currentThreadId = thread.id
                     threadStore.selectThread(thread)
                 },
-                onDeleteSession: { sessionId in
-                    await host.clearSession(sessionId)
-                }
+                onDeleteSession: { sessionId in await clearThreadSession(sessionId) }
             )
         case .sideChat:
             SideChatSheet(host: host, model: selectedModel, botId: liveBot.id,
@@ -864,6 +893,21 @@ public struct ChatView: View {
             DSHWebUIView(host: host, initialSessionId: liveBot.isPrivate ? nil : "ios:\(activeSessionId)")
         case .sessionConfig:
             ChatSessionConfigSheet(host: host, bot: liveBot, selectedModel: selectedModel)
+        case .topicSearch:
+            let target = activeSessionId
+            NavigationStack {
+                ChatTopicSearchView(messages: sessionMessages) { messageID in
+                    guard activeSessionId == target, !isLocked else { return }
+                    pendingSearchMessageID = messageID
+                    activeSheet = nil
+                }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
+            }
+        case .capabilities:
+            NavigationStack { CapabilityCenterView(host: host, sessionID: activeSessionId, bot: liveBot)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } } }
+        case .tasks:
+            NavigationStack { SessionTaskCenterView(host: host, bot: liveBot)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } } }
         case .tools:
             SessionToolsDrawerView(host: host, sessionId: activeSessionId)
         case .branches:
@@ -982,10 +1026,12 @@ public struct ChatView: View {
     private func lockPrivateConversation() {
         isPrivateUnlocked = false
         clearComposerForNewContext()
+        ChatPresentationState.shared.remove(session: activeSessionId)
         showsTrajectory = false
         trajectoryFullTool = nil
         selectedTimelineStepID = nil
         for thread in threadStore.threads(for: liveBot.id, includeArchived: true) {
+            ChatPresentationState.shared.remove(session: thread.sessionId)
             ChatPublicReadingPositions.shared.remember(nil, for: thread.sessionId)
             host.discardSessionHistoryCache(thread.sessionId)
             if host.isSessionStreaming(thread.sessionId) {
@@ -1067,9 +1113,8 @@ public struct ChatView: View {
                         .buttonStyle(.plain)
                     }
                     conversationReadingPill(proxy: proxy)
-                    conversationScrollView(proxy: proxy, timeline: timeline)
-                        .id(activeSessionId)
-                        .overlay(alignment: .bottomTrailing) { jumpToLatestRow(proxy: proxy) }
+                    conversationScrollRegion(proxy: proxy, timeline: timeline)
+
                     if !composerFocused && (!timeline.steps.isEmpty || !timeline.sessionActivities.isEmpty
                                            || !timeline.sessionAudits.isEmpty || host.retryRequests[activeSessionId] != nil) {
                         let position = followsLiveOutput ? timeline.steps.count :
@@ -1123,7 +1168,55 @@ public struct ChatView: View {
         }
     }
 
+    private func clearThreadSession(_ session: String) async -> Bool {
+        guard historyChangeInFlight.insert(session).inserted else { return false }
+        defer { historyChangeInFlight.remove(session) }
+        return await host.clearSession(session)
+    }
+
+    private func conversationScrollRegion(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                if horizontalSize == .regular && geometry.size.width >= 900 && showsTopicSidebar && !dynamicType.isAccessibilitySize {
+                    BotThreadsSheet(bot: liveBot, threadStore: threadStore, hasUnsentInput: menuContext.hasDraft,
+                        onSelectThread: { thread in
+                            currentThreadId = thread.id
+                            threadStore.selectThread(thread)
+                        }, onDeleteSession: { session in await clearThreadSession(session) }, embedded: true)
+                        .frame(width: 280)
+                    Divider()
+                }
+                conversationScrollView(proxy: proxy, timeline: timeline)
+                    .id(activeSessionId).frame(maxWidth: .infinity)
+                    .overlay(alignment: .bottomTrailing) { jumpToLatestRow(proxy: proxy) }
+                if horizontalSize == .regular && geometry.size.width >= 900 && showsInspector
+                    && (!showsTopicSidebar || geometry.size.width >= 1180) && !dynamicType.isAccessibilitySize {
+                    Divider()
+                    VStack(spacing: 0) {
+                        HStack {
+                            Text("本话题过程").font(.headline)
+                            Spacer()
+                            Button { showsInspector = false } label: {
+                                Image(systemName: "xmark").frame(width: 44, height: 44)
+                            }.accessibilityLabel("关闭过程侧栏")
+                        }.padding(.horizontal)
+                        ChatProcessTimelineView(snapshot: timeline) { entry in
+                            selectedTimelineStepID = entry.id
+                            locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
+                        }
+                    }.frame(width: 320).background(DSTheme3.contentSurface)
+                }
+            }
+            .onAppear { conversationWidth = geometry.size.width }
+            .onChange(of: geometry.size.width) { width in
+                if conversationWidth != width { conversationWidth = width }
+                if width < 1180 && showsTopicSidebar && showsInspector { showsInspector = false }
+            }
+        }
+    }
+
     private func locateTimelineRow(_ target: String, partID: String? = nil, using proxy: ScrollViewProxy) {
+        offsetRestoration = nil
         pendingTailScroll?.cancel()
         pendingTailScroll = nil
         pendingFollowResume?.cancel()
@@ -1177,6 +1270,18 @@ public struct ChatView: View {
                         .frame(minHeight: 44)
                 }
             }
+            Picker("记录视图", selection: $trajectoryShowsTools) {
+                Text("完整过程").tag(false)
+                Text("工具与审批").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal)
+            if !trajectoryShowsTools {
+                ChatProcessTimelineView(snapshot: timeline) { entry in
+                    guard activeSessionId == session, !isLocked else { return }
+                    showsTrajectory = false
+                    selectedTimelineStepID = entry.id
+                    locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
+                }
+            } else {
             ChatTrajectoryView(
                 activities: timeline.sessionActivities, audits: timeline.sessionAudits,
                 turnCount: timeline.turnCount, stepNumbers: timeline.toolStepNumbers, retry: retry,
@@ -1196,6 +1301,7 @@ public struct ChatView: View {
                     locateTimelineRow(row, using: proxy)
                 }
             )
+            }
             if let continuation {
                 Button {
                     guard activeSessionId == session, !isLocked, host.retryRequests[session] == nil else { return }
@@ -1235,6 +1341,7 @@ public struct ChatView: View {
                     }
             }
             .padding()
+            .background(ChatScrollPositionProbe(controller: scrollPosition))
         }
         .environment(\.openURL, OpenURLAction { url in
             let scheme = (url.scheme ?? "").lowercased()
@@ -1273,11 +1380,16 @@ public struct ChatView: View {
             bottomDistance = value
         }
         .onPreferenceChange(ChatVisibleMessage.self) { candidate in
-            guard activeSessionId == targetId, !followsLiveOutput,
-                  !restoringReaderPosition, pendingReaderMessageID == nil, !liveBot.isPrivate,
-                  let first = candidate?.id, first != visibleReaderMessageID else { return }
-            visibleReaderMessageID = first
-            ChatPublicReadingPositions.shared.remember(first, for: targetId)
+            guard activeSessionId == targetId, !followsLiveOutput, !liveBot.isPrivate,
+                  let candidate else { return }
+            if let restore = offsetRestoration, restore.session == targetId, restore.anchor == candidate.id {
+                offsetRestoration = nil
+                scrollPosition.correct(by: candidate.top - restore.top)
+                return
+            }
+            guard !restoringReaderPosition, pendingReaderMessageID == nil else { return }
+            visibleReaderMessageID = candidate.id
+            ChatPublicReadingPositions.shared.remember(candidate.id, for: targetId, top: candidate.top)
         }
         .initialChatAnchor(searching: pendingSearchMessageID != nil
             || (!liveBot.isPrivate && ChatPublicReadingPositions.shared.anchor(for: targetId) != nil))
@@ -1301,6 +1413,7 @@ public struct ChatView: View {
                 }
                 .onChanged { value in
                     if abs(value.translation.height) > 12, abs(value.translation.height) > abs(value.translation.width) {
+                        offsetRestoration = nil
                         pendingFollowResume?.cancel()
                         pendingFollowResume = nil
                         cancelHeadingScroll()
@@ -1339,6 +1452,10 @@ public struct ChatView: View {
                 }
             }
         }
+        .onChange(of: pendingSearchMessageID) { _ in
+            guard activeSessionId == targetId else { return }
+            _ = scrollToSearchResult(using: proxy)
+        }
         .onChange(of: sessionMessages.last?.id) { _ in
             guard activeSessionId == targetId else { return }
             activeSectionTitle = ""
@@ -1371,7 +1488,10 @@ public struct ChatView: View {
             }
         }
         .onChange(of: followsLiveOutput) { follows in
-            if follows { newProgressWhileReading = false }
+            if follows {
+                newProgressWhileReading = false
+                offsetRestoration = nil
+            }
             if follows, activeSessionId == targetId, !liveBot.isPrivate {
                 pendingReaderMessageID = nil
                 visibleReaderMessageID = nil
@@ -1462,8 +1582,14 @@ public struct ChatView: View {
         if anchor.hasPrefix("tool-") {
             return host.dshToolActivities.contains { $0.sessionId == activeSessionId && "tool-\($0.id)" == anchor }
         }
-        let entry = ChatParagraphReader.parentMessage(of: anchor) ?? anchor
+        let entry = readerParentMessage(for: anchor) ?? anchor
         return sessionMessages.contains { $0.id == entry }
+    }
+
+    private func readerParentMessage(for anchor: String) -> String? {
+        ChatParagraphReader.parentMessage(of: anchor) ?? sessionMessages.first {
+            anchor == $0.id + ":thinking" || anchor.hasPrefix($0.id + ":part:")
+        }?.id
     }
 
     @discardableResult
@@ -1486,12 +1612,15 @@ public struct ChatView: View {
 
     @MainActor
     private func placeReaderAnchor(_ anchor: String, in session: String, using proxy: ScrollViewProxy) async {
-        if let parent = ChatParagraphReader.parentMessage(of: anchor) {
+        if let parent = readerParentMessage(for: anchor) {
             proxy.scrollTo(parent, anchor: .top)
             // Materialize the lazy parent before requesting a nested paragraph.
             try? await Task.sleep(nanoseconds: 45_000_000)
         }
         guard !Task.isCancelled, activeSessionId == session, !followsLiveOutput, !isLocked else { return }
+        if !liveBot.isPrivate, let top = ChatPublicReadingPositions.shared.top(for: session, anchor: anchor) {
+            offsetRestoration = (session, anchor, top)
+        }
         proxy.scrollTo(anchor, anchor: .top)
     }
 
@@ -1555,6 +1684,7 @@ public struct ChatView: View {
 
     @ViewBuilder
     private func conversationTranscriptSection(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
+        let ownerSession = activeSessionId
         ForEach(timeline.rows) { row in
             switch row {
             case .message(let msg):
@@ -1574,7 +1704,10 @@ public struct ChatView: View {
                     ChatTimelineCompactTool(
                         activity: activity,
                         approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
-                        onOpen: { activeSheet = .history(.tool(activity)) },
+                        onOpen: {
+                            guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                            activeSheet = .history(.tool(activity))
+                        },
                         onOpenFile: timelineToolFileAction(for: activity)
                     )
                 }
@@ -1583,8 +1716,12 @@ public struct ChatView: View {
             case .toolBurst(let burst):
                 DSHToolBurstCard(
                     activities: burst,
-                    onViewFull: { activity in activeSheet = .history(.tool(activity)) },
+                    onViewFull: { activity in
+                        guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                        activeSheet = .history(.tool(activity))
+                    },
                     onOpenFile: { path in
+                        guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
                         let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
                         if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
                             previewAttachment = resolved
@@ -1604,12 +1741,15 @@ public struct ChatView: View {
             StreamingTurnRow(
                 botName: liveBot.name,
                 liveStream: live,
-                collapseThinkingByDefault: host.collapseThinkingByDefault,
                 activeTurnActivities: timeline.liveActivities,
                 showsOnlyPendingText: host.chronologicalStreamingSessions.contains(activeSessionId),
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
-                onViewToolFull: { activity in activeSheet = .history(.tool(activity)) },
+                onViewToolFull: { activity in
+                    guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                    activeSheet = .history(.tool(activity))
+                },
                 onOpenFile: { path in
+                    guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
                     let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
                     if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
                         previewAttachment = resolved
@@ -1618,6 +1758,7 @@ public struct ChatView: View {
                     }
                 }
             ) {
+                guard activeSessionId == ownerSession else { return }
                 scrollToBottomIfFollowing(proxy: proxy)
             }
         }
@@ -1660,7 +1801,8 @@ public struct ChatView: View {
                         DSHUserQuestionCard(request: request) { answers in
                             Task { await host.respondToDSHQuestion(id: request.id, answers: answers) }
                         }
-                        .disabled(host.inFlightRequestIDs.contains(request.id))
+                        .disabled(host.inFlightRequestIDs.contains(request.id)
+                            || (host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling))
                         .id(request.id)
                     } else {
                         Label("本话题没有待处理请求", systemImage: "checkmark.circle")
@@ -1692,7 +1834,8 @@ public struct ChatView: View {
                 Task { await host.respondToApprovalWithLease(id: approval.id) }
             }
         )
-        .disabled(host.inFlightRequestIDs.contains(approval.id))
+        .disabled(host.inFlightRequestIDs.contains(approval.id)
+            || (host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling))
     }
 
     @ViewBuilder
@@ -1712,7 +1855,9 @@ public struct ChatView: View {
         let questionCount = host.pendingDSHQuestions.lazy.filter { $0.sessionId == sessionId }.count
         let running = host.isSessionStreaming(sessionId)
         let feedback = host.retryFeedbackBySession[sessionId]
-        if approvalCount > 0 || questionCount > 0 {
+        if running && host.liveStream(for: sessionId).phase == .cancelling {
+            flowStatusRow("正在停止，等待运行时确认…", icon: "stop.circle", tint: Color.secondary)
+        } else if approvalCount > 0 || questionCount > 0 {
             flowStatusRow(
                 approvalCount > 0 ? "等待审批 · \(approvalCount) 项" : "等待你回答 · \(questionCount) 项",
                 icon: approvalCount > 0 ? "hand.raised" : "questionmark.bubble", tint: DSTheme.warning,
@@ -1732,7 +1877,8 @@ public struct ChatView: View {
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
         } else if running {
-            LiveChatFlowRow(stream: host.liveStream(for: sessionId), feedback: feedback)
+            LiveChatFlowRow(stream: host.liveStream(for: sessionId), feedback: feedback,
+                activities: host.dshToolActivities.filter { $0.sessionId == sessionId && $0.turnId == host.liveStream(for: sessionId).turnId })
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
@@ -1747,6 +1893,9 @@ public struct ChatView: View {
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
         } else if host.lastCancelledSessionId == sessionId {
             flowStatusRow("已停止生成", icon: "stop.circle", tint: Color.secondary)
+        } else if let last = sessionMessages.last, last.role == "assistant",
+                  last.sequence != nil, last.incomplete != true, last.historyPreview != true {
+            flowStatusRow("本轮已完成", icon: "checkmark.circle", tint: DSTheme3.activeTeal)
         }
     }
 
@@ -1926,7 +2075,7 @@ public struct ChatView: View {
             guard activeSessionId == session, !isLocked else { return }
             defer { restoringReaderPosition = false }
             guard !followsLiveOutput else { return }
-            withAnimation(.easeInOut(duration: 0.25)) {
+            withAnimation(reduceScrollMotion ? nil : .easeInOut(duration: 0.25)) {
                 proxy.scrollTo(messageID, anchor: .center)
             }
         }
@@ -1960,8 +2109,13 @@ public struct ChatView: View {
             ]
         } else if bot.isPrivate {
             return [
-                ("lock.doc.fill", DSTheme.warning, "帮我整理一份私密备忘并存入常驻记忆"),
+                ("lock.doc.fill", DSTheme.warning, "帮我整理当前私密对话中的备忘要点"),
                 ("text.quote", DSTheme.brand, "总结这段敏感文本的要点"),
+            ]
+        } else if liveBot.agentPreset == "minimal" {
+            return [
+                ("text.quote", DSTheme.brand, "总结这段文字的主要结论"),
+                ("doc.text", .secondary, "阅读文件并解释内容")
             ]
         } else if liveBot.agentPreset == "ptc-python" {
             return [
@@ -1980,7 +2134,7 @@ public struct ChatView: View {
             ]
         }
         return [
-            ("chart.bar.doc.horizontal", .purple, "用 Node 24 沙盒分析数据并生成 SVG 图表"),
+            ("chart.bar.doc.horizontal", .purple, "用 Python 分析数据并整理统计结果"),
             ("terminal", .teal, "用 Python 或 Alpine 终端检查工作区 files/ 文件"),
             ("sparkles", DSTheme.brand, "帮我拟一份清晰的行动计划与时间表"),
         ]
@@ -2016,9 +2170,10 @@ public struct ChatView: View {
             VStack(spacing: 8) {
                 ForEach(starterPrompts, id: \.text) { item in
                     Button {
-                        followsLiveOutput = true
+                        guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        input = item.text
+                        composerFocused = true
                         DSHaptics.impact(.light)
-                        Task { await host.sendMessage(sessionId: activeSessionId, text: item.text, model: selectedModel) }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: item.icon)
@@ -2059,25 +2214,13 @@ public struct ChatView: View {
                             showsIdentity: Bool, showsReplyActions: Bool) -> some View {
         let isUser = msg.role == "user"
         VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: 6) {
-            if isUser || showsIdentity {
+            if isUser {
                 HStack(spacing: 6) {
-                    if !isUser {
-                        Circle()
-                            .fill(DSTheme.brand.gradient)
-                            .frame(width: 18, height: 18)
-                            .overlay(
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(.white)
-                            )
-                    }
-                    Text(isUser ? "你" : liveBot.name)
-                        .font(typography.metaCaptionFont.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    Text(msg.timestamp.formatted(date: .omitted, time: .shortened))
-                        .font(typography.metaCaptionFont)
-                        .foregroundStyle(.tertiary)
-                }
+                    Text("你").font(typography.metaCaptionFont.weight(.semibold))
+                    Text(msg.timestamp.formatted(date: .omitted, time: .shortened)).font(typography.metaCaptionFont)
+                }.foregroundStyle(.secondary)
+            } else if showsIdentity {
+                ChatAssistantIdentity(name: liveBot.name, timestamp: msg.timestamp)
             }
 
             if msg.incomplete == true && msg.retried != true {
@@ -2098,8 +2241,9 @@ public struct ChatView: View {
 
             if !msg.reasoning.isEmpty && msg.assistantSlices() == nil {
                 ChatTimelineRail(number: stepNumbers[msg.id + ":thinking"]) {
-                    ChatThinkingDisclosure(content: msg.reasoning)
-                }
+                    ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking")
+                }.background { readerGeometry(id: msg.id + ":thinking") }
+                 .id(msg.id + ":thinking")
             }
 
             if msg.historyPreview == true {
@@ -2185,8 +2329,8 @@ public struct ChatView: View {
                         }
                     }
                 }
-                .padding(.horizontal, host.useBubbleLayout ? 14 : 4)
-                .padding(.vertical, host.useBubbleLayout ? 11 : 4)
+                .padding(.horizontal, isUser ? (host.useBubbleLayout ? 14 : 4) : 0)
+                .padding(.vertical, isUser ? (host.useBubbleLayout ? 11 : 4) : 0)
                 .background(
                     host.useBubbleLayout && isUser ? DSTheme.brand.opacity(0.14) : Color.clear
                 )
@@ -2242,8 +2386,9 @@ public struct ChatView: View {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
-                            ChatThinkingDisclosure(content: part.value)
+                            ChatThinkingDisclosure(content: part.value, presentationID: part.id)
                         }
+                        .background { readerGeometry(id: part.id) }
                         .id(part.id)
                     } else {
                         let visible = DSChatControlText.assistantDisplay(part.value)
@@ -2780,7 +2925,7 @@ public struct ChatView: View {
                         } label: {
                             Image(systemName: command == nil ? "arrow.up" : "return")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(canSend ? .white : .secondary)
+                                .foregroundStyle(canSend ? DSTheme3.onAccent : .secondary)
                                 .frame(width: 30, height: 30)
                                 .background(
                                     Circle()
@@ -2947,6 +3092,7 @@ public struct ChatView: View {
 private struct LiveChatFlowRow: View {
     @ObservedObject var stream: StreamingTurnState
     let feedback: LocalAgentHost.StepRetryFeedback?
+    let activities: [DSHToolActivity]
 
     var body: some View {
         Label(title, systemImage: stream.phase.icon)
@@ -2962,6 +3108,9 @@ private struct LiveChatFlowRow: View {
     private var title: String {
         if case .cancelling = stream.phase { return "正在停止…" }
         if feedback == .expired { return "原步骤已失效，等待本轮结束" }
+        let summary = ChatExecutionSummary(streaming: true, phase: stream.phase, tools: activities)
+        if summary.runningTools > 0 { return "正在执行工具 · \(summary.runningTools) 项运行中" }
+        if summary.unknownTools > 0 { return "工具结果待确认 · \(summary.unknownTools) 项" }
         switch stream.phase {
         case .connecting: return feedback == .accepted ? "重试已接续，等待模型…" : "正在连接…"
         case .thinking: return feedback == .accepted ? "重试已接续，正在思考" : "正在思考"

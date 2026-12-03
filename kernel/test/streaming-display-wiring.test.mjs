@@ -16,8 +16,10 @@ test('render parser normalizes a copy while original response remains available'
   assert.match(cards, /UIPasteboard\.general\.string = rawText/)
 })
 
-test('one live group renders calls and results without changing card type after the first tool', () => {
-  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?if !items\.isEmpty \{\s*DSHToolBurstCard\([\s\S]*?compactLive: true/)
+test('live and durable tools share one compact component across completion', () => {
+  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?ForEach\(items\) \{ activity in\s*ChatTimelineCompactTool\(/)
+  assert.match(chat, /case \.tool\(let activity\):[\s\S]*?ChatTimelineCompactTool\(/)
+
   const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('// MARK: - 3. Inline Approval Audit History Card'))
   assert.doesNotMatch(live, /items\.count == 1/)
   assert.match(live, /activeTurnActivities\.map \{ \$0\.id \+ ":" \+ \$0\.phase \}/)

@@ -85,9 +85,9 @@ public struct TerminalWorkspaceView: View {
                                 } label: {
                                     Text("\(tab.title)")
                                         .font(.caption.weight(tab.id == activeTabId ? .bold : .medium))
-                                        .foregroundStyle(tab.id == activeTabId ? .white : .primary)
+                                        .foregroundStyle(tab.id == activeTabId ? DSTheme3.onAccent : .primary)
                                         .padding(.horizontal, 10)
-                                        .frame(height: 30)
+                                        .frame(minHeight: 44)
                                         .background(tab.id == activeTabId ? DSTheme3.brandAdaptive : Color.clear, in: Capsule())
                                 }
                                 if tabs.count > 1 {

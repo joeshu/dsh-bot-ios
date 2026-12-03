@@ -66,7 +66,7 @@ public struct IntentRecommendationBar: View {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 44, height: 44)
             }
             .dsLiquidGlass(in: Circle())
             .accessibilityLabel("收起工具推荐")
@@ -108,7 +108,7 @@ public struct SessionToolsDrawerView: View {
                     }
                     if isLoading { ProgressView("正在读取当前话题登记…") }
                     if failed {
-                        Text("未能读取登记，请确认引擎已就绪。").foregroundStyle(.secondary)
+                        Text(tools == nil ? "未能读取登记，请确认引擎已就绪。" : "刷新失败，下面保留上次读取的登记。").foregroundStyle(.secondary)
                         Button("重新读取") { refresh += 1 }
                     }
                 } footer: {
@@ -147,21 +147,10 @@ public struct SessionToolsDrawerView: View {
     @MainActor private func loadInventory() async {
         isLoading = true
         failed = false
-        tools = nil
         do {
-            guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-            let response = try await rpc.request("session.tools.inventory", params: ["sessionId": sessionId], timeoutSeconds: 8)
-            try Task.checkCancellation()
-            guard response["sessionId"] as? String == sessionId,
-                  let rows = response["tools"] as? [[String: Any]] else {
-                throw ModelProviderError.invalidResponse
-            }
-            var seen = Set<String>()
-            tools = rows.compactMap { row in
-                guard let name = row["name"] as? String, !name.isEmpty, seen.insert(name).inserted else { return nil }
-                return SessionToolItem(name: name, description: row["description"] as? String ?? "",
-                                       deferred: row["deferred"] as? Bool ?? false)
-            }
+            let loaded = try await SessionToolItem.load(host: host, sessionID: sessionId)
+            guard !Task.isCancelled else { return }
+            tools = loaded
             isLoading = false
         } catch {
             if !Task.isCancelled {
