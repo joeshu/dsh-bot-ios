@@ -94,6 +94,10 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertNotNil(ChatSessionMenu.entry(.model, in: context(busy: true))?.disabledReason)
         XCTAssertNil(ChatSessionMenu.entry(.model, in: context())?.disabledReason)
         XCTAssertEqual(ChatSessionMenu.entry(.editBot, in: context())?.scope, "此 Bot 默认")
+        XCTAssertEqual(ChatSessionMenu.entry(.search, in: context(hasHistory: false))?.enabled, true,
+                       "Public topic search must be able to find unloaded history")
+        XCTAssertEqual(ChatSessionMenu.entry(.search, in: context(privateChat: true, hasHistory: false))?.enabled, false,
+                       "Private search stays limited to loaded local messages")
     }
 
 }

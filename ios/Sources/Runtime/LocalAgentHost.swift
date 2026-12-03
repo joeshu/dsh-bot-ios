@@ -858,29 +858,21 @@ public final class LocalAgentHost: ObservableObject {
               let totalCostUsd = totals["costUsd"] as? Double, totalTokens >= 0, totalCostUsd.isFinite, totalCostUsd >= 0 else {
             return ([], 0, 0, nil, false)
         }
-        let rows = rawRows.map { r in
-            LedgerUsageBucket(
-                bucket: r["bucket"] as? String ?? "-",
-                calls: r["calls"] as? Int ?? 0,
-                inputTokens: r["inputTokens"] as? Int ?? 0,
-                cacheReadTokens: r["cacheReadTokens"] as? Int ?? 0,
-                outputTokens: r["outputTokens"] as? Int ?? 0,
-                totalTokens: r["totalTokens"] as? Int ?? 0,
-                costUsd: r["costUsd"] as? Double ?? 0
-            )
+        let rows = rawRows.compactMap { r -> LedgerUsageBucket? in
+            guard let bucket = r["bucket"] as? String,
+                  let calls = Self.nonnegativeUsageCount(r["calls"]),
+                  let inputTokens = Self.nonnegativeUsageCount(r["inputTokens"]),
+                  let cacheReadTokens = Self.nonnegativeUsageCount(r["cacheReadTokens"]),
+                  let outputTokens = Self.nonnegativeUsageCount(r["outputTokens"]),
+                  let tokens = Self.nonnegativeUsageCount(r["totalTokens"]),
+                  let costUsd = Self.nonnegativeUsageAmount(r["costUsd"]) else { return nil }
+            return LedgerUsageBucket(bucket: bucket, calls: calls, inputTokens: inputTokens,
+                                     cacheReadTokens: cacheReadTokens, outputTokens: outputTokens,
+                                     totalTokens: tokens, costUsd: costUsd)
         }
+        guard rows.count == rawRows.count else { return ([], 0, 0, nil, false) }
         let budgetRes = try? await channel.request("usage.budget.get", params: [:], timeoutSeconds: 8)
-        let budget = budgetRes.map { b in
-            LedgerBudgetSnapshot(
-                status: b["status"] as? String ?? "ok",
-                dailySpendUsd: b["dailySpendUsd"] as? Double ?? 0,
-                monthlySpendUsd: b["monthlySpendUsd"] as? Double ?? 0,
-                dailyBudgetUsd: b["dailyBudgetUsd"] as? Double ?? 0,
-                monthlyBudgetUsd: b["monthlyBudgetUsd"] as? Double ?? 0,
-                blockOnExceed: b["blockOnExceed"] as? Bool ?? false,
-                message: b["message"] as? String
-            )
-        }
+        let budget = budgetRes.flatMap(Self.decodeUsageBudget)
         guard generation == runtimeGeneration else { return ([], 0, 0, nil, false) }
         return (rows, totalTokens, totalCostUsd, budget, true)
     }
@@ -894,15 +886,29 @@ public final class LocalAgentHost: ObservableObject {
             timeoutSeconds: 8
         ),
         generation == runtimeGeneration, let b = res["status"] as? [String: Any] else { return nil }
-        return LedgerBudgetSnapshot(
-            status: b["status"] as? String ?? "ok",
-            dailySpendUsd: b["dailySpendUsd"] as? Double ?? 0,
-            monthlySpendUsd: b["monthlySpendUsd"] as? Double ?? 0,
-            dailyBudgetUsd: b["dailyBudgetUsd"] as? Double ?? dailyUsd,
-            monthlyBudgetUsd: b["monthlyBudgetUsd"] as? Double ?? monthlyUsd,
-            blockOnExceed: b["blockOnExceed"] as? Bool ?? blockOnExceed,
-            message: b["message"] as? String
-        )
+        return Self.decodeUsageBudget(b)
+    }
+
+    private static func nonnegativeUsageCount(_ value: Any?) -> Int? {
+        guard let count = value as? Int, count >= 0 else { return nil }
+        return count
+    }
+
+    private static func nonnegativeUsageAmount(_ value: Any?) -> Double? {
+        guard let amount = value as? Double, amount.isFinite, amount >= 0 else { return nil }
+        return amount
+    }
+
+    private static func decodeUsageBudget(_ fields: [String: Any]) -> LedgerBudgetSnapshot? {
+        guard let status = fields["status"] as? String, ["ok", "warn", "block"].contains(status),
+              let dailySpend = nonnegativeUsageAmount(fields["dailySpendUsd"]),
+              let monthlySpend = nonnegativeUsageAmount(fields["monthlySpendUsd"]),
+              let dailyBudget = nonnegativeUsageAmount(fields["dailyBudgetUsd"]),
+              let monthlyBudget = nonnegativeUsageAmount(fields["monthlyBudgetUsd"]),
+              let blockOnExceed = fields["blockOnExceed"] as? Bool else { return nil }
+        return LedgerBudgetSnapshot(status: status, dailySpendUsd: dailySpend, monthlySpendUsd: monthlySpend,
+                                    dailyBudgetUsd: dailyBudget, monthlyBudgetUsd: monthlyBudget,
+                                    blockOnExceed: blockOnExceed, message: fields["message"] as? String)
     }
 
     public func listLLMProviders() async -> [LLMProviderRecord] {
@@ -4400,6 +4406,39 @@ public final class LocalAgentHost: ObservableObject {
             let response = try await rpc.request("session.history.page", params: request, timeoutSeconds: 15)
             try Task.checkCancellation()
             guard self.historyEpochs[id] == epoch, self.runtimeGeneration == generation else { return }
+            self.mergeHistoryPage(response, sessionId: id)
+        }
+        historyLoads[id] = task
+        try await task.value
+    }
+
+    public func loadSessionHistory(around sequence: Int, sessionId rawId: String) async throws {
+        guard sequence >= 0, let address = resolveAddress(rawId),
+              bot(for: address)?.isPrivate == false else {
+            throw IPCFrameError.channelClosed
+        }
+        let id = address.canonicalSessionId
+        if let pending = historyLoads[id] { try await pending.value }
+        guard let rpc = rpc() else { throw IPCFrameError.channelClosed }
+        let epoch = UUID()
+        let generation = runtimeGeneration
+        historyEpochs[id] = epoch
+        loadingHistoryIDs.insert(id)
+        let task = Task { @MainActor in
+            defer {
+                if self.historyEpochs[id] == epoch {
+                    self.historyLoads.removeValue(forKey: id)
+                    self.loadingHistoryIDs.remove(id)
+                }
+            }
+            let response = try await rpc.request(
+                "session.history.page", params: ["sessionId": id, "aroundSeq": sequence], timeoutSeconds: 15
+            )
+            try Task.checkCancellation()
+            guard self.historyEpochs[id] == epoch, self.runtimeGeneration == generation,
+                  Self.decodeHistoryMessages(response, sessionId: id).contains(where: { $0.sequence == sequence }) else {
+                throw IPCFrameError.invalidJSON
+            }
             self.mergeHistoryPage(response, sessionId: id)
         }
         historyLoads[id] = task

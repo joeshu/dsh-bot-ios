@@ -9,7 +9,8 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
     private func capture(_ content: AnyView, name: String, width: CGFloat,
                          appearance: ColorScheme, typeSize: DynamicTypeSize) async throws {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
-            throw XCTSkip("A window scene is required for native layout capture")
+            XCTFail("A window scene is required for native layout capture")
+            return
         }
         let previous = scene.windows.first(where: \.isKeyWindow)
         let root = content
@@ -71,7 +72,8 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
     @MainActor
     func testRootPagesRenderWithNativeNavigation() async throws {
         let host = LocalAgentHost()
-        let bot = try XCTUnwrap(host.bots.first(where: { !$0.isPrivate }))
+        let bot = BotProfile(id: "layout-bot", name: "布局样例 Bot", roleLabel: "助手")
+        host.bots = [bot]
         let pages: [(String, AnyView)] = [
             ("conversations", AnyView(UnifiedConversationsTabView(host: host))),
             ("workbench", AnyView(ToolsHubTabView(host: host))),
@@ -85,6 +87,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         for (name, page) in pages {
             try await capture(page, name: name + "-390-light", width: 390, appearance: .light, typeSize: .large)
             try await capture(page, name: name + "-390-dark-AX5", width: 390, appearance: .dark, typeSize: .accessibility5)
+            try await capture(page, name: name + "-1180-ipad", width: 1180, appearance: .light, typeSize: .large)
         }
     }
 }

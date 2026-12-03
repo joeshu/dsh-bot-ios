@@ -4484,28 +4484,40 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
   }
 })
 
-rpc.handle('session.history.page', async ({ sessionId, beforeSeq } = {}) => {
+rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = {}) => {
   if (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 0)) {
     throw new TypeError('Invalid session history cursor')
+  }
+  if (aroundSeq !== undefined && (!Number.isSafeInteger(aroundSeq) || aroundSeq < 0 || beforeSeq !== undefined)) {
+    throw new TypeError('Invalid session history anchor')
   }
   const id = nativeHistorySessionId(sessionId)
   await runtime.persistence.flushSession(id)
   const summary = await runtime.persistence.stat(id)
-  const end = Math.min(beforeSeq ?? Infinity, summary?.eventCount ?? 0)
+  const end = aroundSeq === undefined
+    ? Math.min(beforeSeq ?? Infinity, summary?.eventCount ?? 0)
+    : Math.min(summary?.eventCount ?? 0, aroundSeq + 1 + Math.min(150, (summary?.eventCount ?? 0) - aroundSeq - 1))
   if (!summary || end <= 0) return { messages: [], toolActivities: [], hasMore: false }
+  if (aroundSeq !== undefined && aroundSeq >= summary.eventCount) throw new RangeError('History anchor is outside the session')
   const handle = await runtime.persistence.open(id, 'read')
   try {
-    let start = end
+    let start = aroundSeq === undefined ? end : Math.max(0, aroundSeq - 150)
     let events = []
     let visibleMessages = []
     const minVisible = 15
     const maxScan = 500
-    while (start > 0 && visibleMessages.length < minVisible && (end - start) < maxScan) {
-      const nextStart = Math.max(0, start - 50)
-      const chunk = await handle.read(nextStart, start - nextStart)
-      events = [...chunk.events, ...events]
-      start = nextStart
-      visibleMessages = [...eventMessages(chunk.events, sessionId), ...visibleMessages]
+    if (aroundSeq !== undefined) {
+      const chunk = await handle.read(start, end - start)
+      events = chunk.events
+      visibleMessages = eventMessages(events, sessionId)
+    } else {
+      while (start > 0 && visibleMessages.length < minVisible && (end - start) < maxScan) {
+        const nextStart = Math.max(0, start - 50)
+        const chunk = await handle.read(nextStart, start - nextStart)
+        events = [...chunk.events, ...events]
+        start = nextStart
+        visibleMessages = [...eventMessages(chunk.events, sessionId), ...visibleMessages]
+      }
     }
     // Reconstruct retried steps across chunk boundaries; a bounded look-ahead only
     // enriches this page, never adds newer rows or changes its cursor.

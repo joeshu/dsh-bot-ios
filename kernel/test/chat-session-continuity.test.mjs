@@ -4,6 +4,8 @@ import test from 'node:test'
 
 const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
 const host = readFileSync(new URL('../../ios/Sources/Runtime/LocalAgentHost.swift', import.meta.url), 'utf8')
+const search = readFileSync(new URL('../../ios/Sources/UI/SessionSearchView.swift', import.meta.url), 'utf8')
+const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
 
 function section(source, start, end) {
   const begin = source.indexOf(start)
@@ -41,6 +43,20 @@ test('history renders before model-route lookup and does not yank a reader on ol
   assert.match(chat, /if older \{ followsLiveOutput = false \}/)
   assert.match(chat, /followsLiveOutput = true\n\s*Task \{\n\s*defer .*\n\s*guard await host\.sendMessage\(sessionId: sessionId, text: payload/)
   assert.match(host, /if let pending = historyLoads\[id\] \{\n\s*try await pending\.value/)
+})
+
+test('search deep links load a bounded public-history window around the exact result', () => {
+  const loader = section(host, 'public func loadSessionHistory(around sequence:', 'private func invalidateChatRepair(')
+  assert.match(loader, /bot\(for: address\)\?\.isPrivate == false/)
+  assert.match(loader, /"aroundSeq": sequence/)
+  assert.match(loader, /contains\(where: \{ \$0\.sequence == sequence \}\)/)
+  assert.match(search, /targetSequence: sequence/)
+  assert.match(search, /return address\.botID == bot\.id/)
+  assert.match(chat, /loadInitialHistoryTarget\(sequence, sessionId: sessionId\)/)
+  const page = section(entry, "rpc.handle('session.history.page'", "rpc.handle('schedule.list'")
+  assert.match(page, /aroundSeq !== undefined/)
+  assert.match(page, /Math\.max\(0, aroundSeq - 150\)/)
+  assert.match(page, /Math\.min\(150,/)
 })
 
 test('retry distinguishes acknowledged, expired and unconfirmed without regenerating history', () => {

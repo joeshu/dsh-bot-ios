@@ -192,6 +192,7 @@ public struct ChatView: View {
     @ObservedObject private var threadStore = BotThreadStore.shared
     @ObservedObject private var typography = DSTypographySettings.shared
     private let searchResultMessageID: String?
+    private let initialTargetSequence: Int?
     private let initialAddress: SessionAddress?
     @State private var input = ""
     @State private var selectedModel: String
@@ -268,15 +269,18 @@ public struct ChatView: View {
     @State private var actionStatus = ""
     @State private var pendingSearchMessageID: String?
     @State private var didApplyInitialAddress = false
+    @State private var didLoadInitialTarget = false
     @State private var currentThreadId: String
     @State private var composerGeneration = UUID()
     @Environment(\.scenePhase) private var chatScenePhase
 
     @MainActor
-    public init(bot: BotProfile, host: LocalAgentHost, targetMessageID: String? = nil, initialAddress: SessionAddress? = nil) {
+    public init(bot: BotProfile, host: LocalAgentHost, targetMessageID: String? = nil,
+                targetSequence: Int? = nil, initialAddress: SessionAddress? = nil) {
         self.bot = bot
         self.host = host
         self.searchResultMessageID = targetMessageID
+        self.initialTargetSequence = targetSequence
         self.initialAddress = initialAddress
         let resolvedThread = (initialAddress?.botID == bot.id ? initialAddress?.threadID : nil)
             ?? BotThreadStore.shared.activeThread(for: bot.id).id
@@ -356,7 +360,11 @@ public struct ChatView: View {
         .task(id: "\(isLocked)-\(activeSessionId)") {
             if !isLocked {
                 let sessionId = activeSessionId
-                await loadHistory()
+                if let sequence = initialTargetSequence, !didLoadInitialTarget, !liveBot.isPrivate {
+                    await loadInitialHistoryTarget(sequence, sessionId: sessionId)
+                } else {
+                    await loadHistory()
+                }
                 guard !Task.isCancelled, activeSessionId == sessionId, !isLocked else { return }
                 let route = await host.resolveSessionModelRoute(sessionId: sessionId, requireExplicit: true)
                 guard !Task.isCancelled, activeSessionId == sessionId else { return }
@@ -1008,6 +1016,20 @@ public struct ChatView: View {
         }
     }
 
+    @MainActor
+    private func loadInitialHistoryTarget(_ sequence: Int, sessionId: String) async {
+        guard !liveBot.isPrivate, activeSessionId == sessionId else { return }
+        didLoadInitialTarget = true
+        do {
+            try await host.loadSessionHistory(around: sequence, sessionId: sessionId)
+            if activeSessionId == sessionId { historyError = nil }
+        } catch {
+            guard !Task.isCancelled, activeSessionId == sessionId else { return }
+            didLoadInitialTarget = false
+            historyError = "无法定位这条历史消息，请返回上下文后重试。"
+        }
+    }
+
     private func clearComposerForNewContext() {
         // Unsent inputs are view-local; a delayed picker or send callback must
         // not restore them into a later composer after switching or leaving.
@@ -1649,7 +1671,12 @@ public struct ChatView: View {
                 message: historyError,
                 actionTitle: "重试"
             ) {
-                Task { await loadHistory(older: host.hasOlderHistory(activeSessionId), using: proxy) }
+                if let sequence = initialTargetSequence, !didLoadInitialTarget {
+                    let session = activeSessionId
+                    Task { await loadInitialHistoryTarget(sequence, sessionId: session) }
+                } else {
+                    Task { await loadHistory(older: host.hasOlderHistory(activeSessionId), using: proxy) }
+                }
             }
         } else if host.hasOlderHistory(activeSessionId) {
             HStack {
