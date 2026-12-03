@@ -1771,25 +1771,26 @@ public struct ChatView: View {
                             )
                         }
                     }
+                    .id(row.id)
                 } else {
                     DSHToolBurstCard(
-                    activities: burst,
-                    onViewFull: { activity in
-                        guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
-                        activeSheet = .history(.tool(activity))
-                    },
-                    onOpenFile: { path in
-                        guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
-                        let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-                        if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
-                            previewAttachment = resolved
-                        } else {
-                            actionStatus = "未在工作区 files/ 找到文件：\(path)"
+                        activities: burst,
+                        onViewFull: { activity in
+                            guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                            activeSheet = .history(.tool(activity))
+                        },
+                        onOpenFile: { path in
+                            guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
+                            let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+                            if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
+                                previewAttachment = resolved
+                            } else {
+                                actionStatus = "未在工作区 files/ 找到文件：\(path)"
+                            }
                         }
-                    }
                     )
+                    .id(row.id)
                 }
-                .id(row.id)
             case .approval(let audit):
                 DSHApprovalAuditCard(audit: audit).id(audit.id)
             }

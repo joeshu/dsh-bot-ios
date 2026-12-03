@@ -215,7 +215,7 @@ struct ChatTimelineProcessTool: View {
         let bounded = String(value.prefix(limit + 1))
         let truncated = bounded.count > limit
         let preview = String(bounded.prefix(limit))
-        VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             Text(preview + (truncated ? "\n…预览已截断，完整内容见记录" : ""))
                 .font(.caption.monospaced())
