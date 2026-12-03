@@ -47,10 +47,13 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
 
     @MainActor
     func testChronologicalComponentsAtSmallWidthAndAccessibilitySizes() async throws {
-        let tool = DSHToolActivity(id: "layout-tool", callId: "call", sessionId: "layout", turnId: "turn",
+        let tool = DSHToolActivity(id: "layout-process-tool", callId: "call-process", sessionId: "layout", turnId: "turn-live",
             toolName: "workspace_read", phase: "completed", arguments: "{\"path\":\"files/需求与验收标准.md\"}",
-            result: "fixture", fileSummary: "files/需求与验收标准.md", timestamp: .distantPast, sequence: 2,
+            result: "## 验收条件\n- 思考、工具与回复按时间顺序显示\n- 工具结果保留在原步骤", fileSummary: "files/需求与验收标准.md", timestamp: .distantPast, sequence: 2,
             durationMs: 125)
+        let olderTool = DSHToolActivity(id: "layout-compact-tool", callId: "call-older", sessionId: "layout", turnId: "turn-older",
+            toolName: "workspace_list", phase: "completed", arguments: "{\"path\":\"files/\"}",
+            result: "3 files", timestamp: .distantPast, sequence: 1, durationMs: 42)
         for appearance in [ColorScheme.light, .dark] {
             for size in [DynamicTypeSize.large, .accessibility5] {
                 let suffix = "\(appearance == .dark ? "dark" : "light")-\(size == .accessibility5 ? "AX5" : "standard")"
@@ -58,7 +61,17 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
                     VStack(alignment: .leading, spacing: 16) {
                         ChatAssistantIdentity(name: "DS Bot", timestamp: nil)
                         ChatThinkingDisclosure(content: "先阅读需求，然后核查交付范围与验收条件。", presentationID: suffix)
-                        ChatTimelineCompactTool(activity: tool, approval: nil, onOpen: {}, onOpenFile: nil)
+                        ChatTimelineRail(number: 2) {
+                            ChatTimelineProcessTool(
+                                activity: tool,
+                                approval: "本轮授权",
+                                sessionID: "layout-" + suffix,
+                                isCurrentTurn: true,
+                                onOpen: {},
+                                onOpenFile: {}
+                            )
+                        }
+                        ChatTimelineCompactTool(activity: olderTool, approval: nil, onOpen: {}, onOpenFile: nil)
                         DSMarkdownText("已整理需求范围。\n\n接下来将核查依赖与验收条件。")
                         ChatThinkingDisclosure(content: "根据文件补充遗漏条件。", presentationID: suffix + "-second")
                         DSActionButton("查看本轮完整过程", icon: "list.number", variant: .prominent) {}
