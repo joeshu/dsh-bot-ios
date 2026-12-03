@@ -1,0 +1,87 @@
+import XCTest
+import SwiftUI
+import UIKit
+@testable import DSBotStandalone
+
+/// Native layout evidence uses synthetic content and no model/network requests.
+final class ChatLayoutSnapshotsTests: XCTestCase {
+    @MainActor
+    private func capture(_ content: AnyView, name: String, width: CGFloat,
+                         appearance: ColorScheme, typeSize: DynamicTypeSize) async throws {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("A window scene is required for native layout capture")
+        }
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let root = content
+            .environment(\.colorScheme, appearance)
+            .environment(\.dynamicTypeSize, typeSize)
+            .environment(\.horizontalSizeClass, width >= 900 ? .regular : .compact)
+        let controller = UIHostingController(rootView: root)
+        let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = appearance == .dark ? .dark : .light
+        window.rootViewController = controller
+        window.frame = CGRect(x: 0, y: 0, width: width, height: 900)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        controller.view.frame = window.bounds
+        try await Task.sleep(nanoseconds: 150_000_000)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        let fit = controller.sizeThatFits(in: CGSize(width: width, height: 10_000))
+        XCTAssertTrue(fit.width.isFinite && fit.height.isFinite)
+        XCTAssertLessThanOrEqual(fit.width, width + 1, name)
+        let image = UIGraphicsImageRenderer(bounds: controller.view.bounds).image { context in
+            controller.view.layer.render(in: context.cgContext)
+        }
+        XCTAssertGreaterThan(image.size.height, 44)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    func testChronologicalComponentsAtSmallWidthAndAccessibilitySizes() async throws {
+        let tool = DSHToolActivity(id: "layout-tool", callId: "call", sessionId: "layout", turnId: "turn",
+            toolName: "workspace_read", phase: "completed", arguments: "{\"path\":\"files/需求与验收标准.md\"}",
+            result: "fixture", fileSummary: "files/需求与验收标准.md", timestamp: .distantPast, sequence: 2,
+            durationMs: 125)
+        for appearance in [ColorScheme.light, .dark] {
+            for size in [DynamicTypeSize.large, .accessibility5] {
+                let suffix = "\(appearance == .dark ? "dark" : "light")-\(size == .accessibility5 ? "AX5" : "standard")"
+                let content = AnyView(ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        ChatAssistantIdentity(name: "DS Bot", timestamp: nil)
+                        ChatThinkingDisclosure(content: "先阅读需求，然后核查交付范围与验收条件。", presentationID: suffix)
+                        ChatTimelineCompactTool(activity: tool, approval: nil, onOpen: {}, onOpenFile: nil)
+                        DSMarkdownText("已整理需求范围。\n\n接下来将核查依赖与验收条件。")
+                        ChatThinkingDisclosure(content: "根据文件补充遗漏条件。", presentationID: suffix + "-second")
+                        DSActionButton("查看本轮完整过程", icon: "list.number", variant: .prominent) {}
+                    }.padding(16)
+                }.environment(\.chatPresentationSession, "layout-" + suffix))
+                try await capture(content, name: "timeline-320-" + suffix, width: 320, appearance: appearance, typeSize: size)
+            }
+        }
+    }
+
+    @MainActor
+    func testRootPagesRenderWithNativeNavigation() async throws {
+        let host = LocalAgentHost()
+        let bot = try XCTUnwrap(host.bots.first(where: { !$0.isPrivate }))
+        let pages: [(String, AnyView)] = [
+            ("conversations", AnyView(UnifiedConversationsTabView(host: host))),
+            ("workbench", AnyView(ToolsHubTabView(host: host))),
+            ("settings", AnyView(SettingsAndExploreTabView(host: host))),
+            ("capabilities", AnyView(NavigationStack { CapabilityCenterView(host: host) })),
+            ("chat-empty", AnyView(NavigationStack { ChatView(bot: bot, host: host) })),
+        ]
+        for (name, page) in pages {
+            try await capture(page, name: name + "-390-light", width: 390, appearance: .light, typeSize: .large)
+            try await capture(page, name: name + "-390-dark-AX5", width: 390, appearance: .dark, typeSize: .accessibility5)
+        }
+    }
+}

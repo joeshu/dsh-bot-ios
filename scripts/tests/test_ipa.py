@@ -262,6 +262,8 @@ class IPARegressionTests(unittest.TestCase):
             archive.writestr(base + "DSHRuntime/ipc-protocol.mjs", b"// protocol")
             archive.writestr(base + "DSHRuntime/chat-tool-outcome.mjs", b"// live and history outcome projection")
             archive.writestr(base + "DSHRuntime/chat-stream-relay.mjs", b"// ordered stream relay")
+            archive.writestr(base + "DSHRuntime/native-topic-search.mjs", b"// scoped topic search")
+            archive.writestr(base + "DSHRuntime/capability-catalog.mjs", b"// capability catalog")
             archive.writestr(base + "DSHRuntime/session-tool-registry.mjs", b"// session-tool-registry.mjs")
             archive.writestr(base + "DSHRuntime/lazy-hydrator.mjs", b"// lazy-hydrator.mjs")
             archive.writestr(base + "DSHRuntime/tool-search.mjs", b"// tool-search.mjs")
@@ -374,6 +376,19 @@ class IPARegressionTests(unittest.TestCase):
                 }))
             if extra:
                 archive.writestr(base + extra, b"unexpected")
+
+    def test_rejects_missing_conversation_runtime_modules(self):
+        for module in ["native-topic-search.mjs", "capability-catalog.mjs"]:
+            with self.subTest(module=module):
+                self.make_ipa()
+                with ZipFile(self.path) as archive:
+                    entries = [(item, archive.read(item.filename)) for item in archive.infolist()
+                               if not item.filename.endswith("DSHRuntime/" + module)]
+                with ZipFile(self.path, "w") as archive:
+                    for item, data in entries:
+                        archive.writestr(item, data)
+                with self.assertRaisesRegex(ValueError, "Missing embedded runtime component"):
+                    ipa.inspect(self.path)
 
     def test_feed_matches_verified_archive(self):
         self.make_ipa()

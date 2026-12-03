@@ -35,6 +35,7 @@ import { assembleAssistantStream, createUserMessage } from '@deepseek-ai/dsh-llm
 import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from './ipc-protocol.mjs'
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
+import { capabilityCatalogPage } from './capability-catalog.mjs'
 import { ChatToolCalls, chatToolID, chatToolOutcome } from './chat-tool-outcome.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
@@ -3245,6 +3246,29 @@ rpc.handle('session.tools.inventory', async ({ sessionId } = {}) => {
     throw new Error('Invalid session ID')
   }
   return { sessionId, tools: v4Lifecycle.listRegisteredTools(sessionId) }
+})
+
+rpc.handle('capabilities.catalog', async ({ sessionId, cursor, query = '' } = {}) => {
+  requireV4Services()
+  const id = sessionId === undefined ? undefined : nativeHistorySessionId(sessionId)
+  const privateScope = sessionId !== undefined && isPrivateBotOrThread(sessionId)
+  const agent = id === undefined ? undefined : runtime.activeAgents.get(id)?.agent ?? ctx?.agents?.get?.(id)
+  const sessionDefinitions = typeof agent?.ctx?.tools?.definitions === 'function' ? agent.ctx.tools.definitions() : []
+  const globalDefinitions = privateScope || typeof ctx?.tools?.definitions !== 'function' ? [] : ctx.tools.definitions()
+  const factories = []
+  if (!privateScope) {
+    for (const [factory, names] of [
+      [mountIOSPythonTool, ['python_exec']], [mountIOSPythonJobTool, ['python_job_start']],
+      [mountIOSPythonPkgTool, ['python_pkg']], [mountIOSNodeTools, ['node_exec', 'node_job_start']],
+      [mountIOSTerminalJobTool, ['terminal_job_start']],
+      [mountIOSScheduleTools, ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_history', 'schedule_edit']],
+      [ctx?.agentPresets?.mount, DEVELOPER_TOOL_NAMES],
+    ]) {
+      if (typeof factory === 'function') factories.push(...names.map(name => ({ name })))
+    }
+  }
+  const dynamicTools = sessionId === undefined ? [] : v4Lifecycle?.listRegisteredTools(sessionId) ?? []
+  return { sessionId: sessionId ?? null, ...capabilityCatalogPage({ globalDefinitions, sessionDefinitions, dynamicTools, factories, cursor, query }) }
 })
 
 rpc.handle('session.tools.stats', async () => {

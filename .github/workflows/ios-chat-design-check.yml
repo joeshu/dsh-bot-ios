@@ -64,6 +64,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID,arch=arm64" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ChatDesignTests.xcresult" \
             -only-testing:DSBotStandaloneTests/ChatPresentationContinuityTests \
+            -only-testing:DSBotStandaloneTests/ChatLayoutSnapshotsTests \
             -only-testing:DSBotStandaloneTests/ChatPresentationProjectionTests \
             -only-testing:DSBotStandaloneTests/ChatSessionMenuTests \
             -only-testing:DSBotStandaloneTests/ChatStreamLedgerTests \
@@ -78,6 +79,20 @@ jobs:
           xcodebuild build -project DSBotStandalone.xcodeproj -scheme DSBotStandalone \
             -configuration Debug -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO
+      - name: Export synthetic UI snapshots
+        if: always()
+        continue-on-error: true
+        run: |
+          if test -d "$RUNNER_TEMP/ChatDesignTests.xcresult"; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ChatDesignTests.xcresult" --output-path "$RUNNER_TEMP/chat-design-snapshots"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat-design-snapshots
+          path: ${{ runner.temp }}/chat-design-snapshots
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Record validation scope
         if: always()
         run: |
