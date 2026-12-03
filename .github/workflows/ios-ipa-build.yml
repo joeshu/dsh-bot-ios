@@ -23,7 +23,7 @@ permissions:
 # builds keep their own run ID and may still proceed independently.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.event.inputs.build_security_runtime == 'true' && 'security-node-24.22.3' || (github.event_name == 'workflow_dispatch' && github.run_id || github.ref) }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: false
 
 jobs:
   build-security-slice:
@@ -87,12 +87,17 @@ jobs:
     if: always() && github.repository == 'joeshu/dsh-bot-ios' && github.ref == 'refs/heads/main' && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 90
+    # Writes only for staging an unpublished release, with checkout credentials disabled.
+    permissions:
+      contents: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       DSBOT_REPOSITORY: ${{ github.repository }}
       DSBOT_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
@@ -265,6 +270,13 @@ jobs:
             ${{ runner.temp }}/ish-arm64-ios/rootfs/base-packages.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Stage owner-only IPA release draft
+        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[stage owner draft]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
+        run: python3 scripts/stage-ios-owner-draft.py "$DSBOT_OUT_DIR"
 
   verify-native-python-route-c:
     if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.verify_native_python
