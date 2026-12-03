@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stamp the exact unsigned IPA after the private native CI gates succeed."""
+"""Stamp the exact unsigned IPA after the native CI gates succeed."""
 from __future__ import annotations
 
 import argparse

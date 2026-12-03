@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       build_security_runtime:
-        description: Build the full NodeMobile 24.22.3 runtime from source (parallel slices)
+        description: Private build only - compile NodeMobile 24.22.3 from source
         type: boolean
         default: false
       verify_native_python:
-        description: Download BeeWare Python.xcframework and compile-verify Route C (DSBOT_PYTHON_NATIVE_ENABLED=1)
+        description: Private build only - compile-verify native Python
         type: boolean
         default: false
 
@@ -62,7 +62,7 @@ jobs:
           compression-level: 0
 
   kernel-tests:
-    if: github.event.repository.private == true
+    if: github.repository == 'joeshu/dsh-bot-ios' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,7 +84,7 @@ jobs:
 
   candidate:
     needs: [kernel-tests, build-security-slice]
-    if: always() && github.event.repository.private == true && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
+    if: always() && github.repository == 'joeshu/dsh-bot-ios' && github.ref == 'refs/heads/main' && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -128,19 +128,19 @@ jobs:
           cp "$RUNNER_TEMP/ish-arm64-ios/build-report.md" "$RUNNER_TEMP/ish-build-report.md"
           cat "$RUNNER_TEMP/ish-build-report.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Download device NodeMobile 24.22.3 slice
-        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
         uses: actions/download-artifact@v4
         with:
           name: nodemobile-24.22.3-arm64
           path: ${{ runner.temp }}/slices
       - name: Download simulator NodeMobile 24.22.3 slice
-        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
         uses: actions/download-artifact@v4
         with:
           name: nodemobile-24.22.3-arm64-simulator
           path: ${{ runner.temp }}/slices
       - name: Assemble NodeMobile 24.22.3 XCFramework
-        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/nodejs-mobile-ios-24.22.3-dsbot.zip"
@@ -153,7 +153,7 @@ jobs:
           echo "DSBOT_SECURITY_NODE_ARCHIVE=$archive" >> "$GITHUB_ENV"
           echo "DSBOT_SECURITY_NODE_SHA256=$sha" >> "$GITHUB_ENV"
       - name: Upload assembled NodeMobile 24.22.3 XCFramework artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
+        if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
         uses: actions/upload-artifact@v4
         with:
           name: nodemobile-24.22.3-xcframework
@@ -193,6 +193,7 @@ jobs:
       - name: Smoke test DeepSeek search approval and privacy boundaries
         run: python3 scripts/smoke-dsh-web-search.py
       - uses: actions/upload-artifact@v4
+        if: github.event.repository.private == true
         with:
           name: dsbot-ish-arm64-source-and-build
           path: ${{ runner.temp }}/ish-arm64-ios/
@@ -228,7 +229,7 @@ jobs:
             DSBOT_PYTHON_INCLUDE_DIR='$(SRCROOT)/Vendor/Python.xcframework/ios-arm64_x86_64-simulator/Python.framework/Headers' \
             DSBOT_PYTHON_LINK_FLAGS='-framework Python -lbz2'
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && github.event.repository.private == true
         with:
           name: ios-test-results
           path: ${{ runner.temp }}/DSBotTests.xcresult
@@ -238,8 +239,8 @@ jobs:
         env:
           DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
         run: python3 scripts/write-ios-candidate-evidence.py "$DSBOT_OUT_DIR"
-      - name: Upload candidate after iOS Simulator succeeds
-        if: success()
+      - name: Upload private candidate after iOS Simulator succeeds
+        if: success() && github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
           name: dsbot-native-ios-candidate
@@ -251,6 +252,19 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+
+      # The runner builds the real IPA, but the public job only uploads verification
+      # and package inventory until redistribution of the bundled rootfs is cleared.
+      - name: Upload public verification (no binaries)
+        if: success() && github.event.repository.private == false
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsbot-ios-build-verification
+          path: |
+            ${{ runner.temp }}/dsbot-candidate/candidate-verification.json
+            ${{ runner.temp }}/ish-arm64-ios/rootfs/base-packages.json
+          if-no-files-found: error
+          retention-days: 30
 
   verify-native-python-route-c:
     if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.verify_native_python
