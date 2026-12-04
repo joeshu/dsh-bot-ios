@@ -90,6 +90,7 @@ jobs:
     # A main-branch, fully verified build may publish an unsigned prerelease.
     permissions:
       contents: write
+      actions: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       DSBOT_REPOSITORY: ${{ github.repository }}
@@ -121,7 +122,18 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests
       - name: Install pinned iSH build prerequisites
         run: brew install meson ninja llvm lld libarchive
-      - name: Build and verify the pinned iSH ARM64 runtime and persistent fakefs
+      # The iSH output is fully determined by the pinned sources lock file, the
+      # build/packaging scripts and the Xcode version, so it is cached like the
+      # NodeMobile slices: rebuild only when one of those inputs changes. The
+      # verify step still runs on a cache hit, so a restored build is checked.
+      - name: Restore cached iSH ARM64 runtime
+        id: ish-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ish-arm64-ios
+          key: dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
+      - name: Build the pinned iSH ARM64 runtime and persistent fakefs
+        if: steps.ish-cache.outputs.cache-hit != 'true'
         timeout-minutes: 60
         run: |
           set -euo pipefail
@@ -129,9 +141,19 @@ jobs:
           DSBOT_ISH_OUT_DIR="$RUNNER_TEMP/ish-arm64-ios" \
           DSBOT_ISH_BUILD_ROOT="$RUNNER_TEMP/ish-arm64-build" \
             bash scripts/build-ish-arm64-ios.sh
+      - name: Verify the iSH ARM64 runtime
+        run: |
+          set -euo pipefail
+          echo "DSBOT_ISH_OUT_DIR=$RUNNER_TEMP/ish-arm64-ios" >> "$GITHUB_ENV"
           python3 scripts/verify-ish-arm64-artifact.py "$RUNNER_TEMP/ish-arm64-ios"
           cp "$RUNNER_TEMP/ish-arm64-ios/build-report.md" "$RUNNER_TEMP/ish-build-report.md"
           cat "$RUNNER_TEMP/ish-build-report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Cache built iSH ARM64 runtime
+        if: steps.ish-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ish-arm64-ios
+          key: ${{ steps.ish-cache.outputs.cache-primary-key }}
       - name: Download device NodeMobile 24.22.3 slice
         if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
         uses: actions/download-artifact@v4
