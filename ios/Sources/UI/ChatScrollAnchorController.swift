@@ -91,7 +91,7 @@ extension ChatView {
         }
     }
 
-
+    @ViewBuilder
     func jumpToLatestRow(proxy: ScrollViewProxy) -> some View {
         if !followsLiveOutput && (!sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId)) {
             Button {
