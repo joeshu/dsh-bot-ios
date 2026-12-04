@@ -1362,7 +1362,7 @@ public struct ChatView: View {
                             Circle().fill(DS.Color.statusRunning).frame(width: 5, height: 5)
                             StreamingTurnTelemetry(
                                 startedAt: stream.startedAt,
-                                firstResponseMs: stream.firstResponseMs,
+                                firstResponseMs: stream.firstTokenMs,
                                 outputBytes: stream.contentByteCount,
                                 reasoningBytes: stream.reasoningByteCount,
                                 bytesPerSecond: stream.bytesPerSecond

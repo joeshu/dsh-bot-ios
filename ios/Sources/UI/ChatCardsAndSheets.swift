@@ -1038,7 +1038,7 @@ public struct StreamingTurnRow: View {
             if !items.isEmpty {
                 ChatParallelToolClusterView(
                     activities: items,
-                    sessionID: liveStream.sessionId,
+                    sessionID: liveStream.sessionId ?? "",
                     isCurrentTurn: true,
                     onOpen: { activity in onViewToolFull?(activity) },
                     onOpenFile: onOpenFile
