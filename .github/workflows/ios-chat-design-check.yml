@@ -57,12 +57,19 @@ jobs:
       # build/packaging scripts and the Xcode version, so it is cached like the
       # NodeMobile slices: rebuild only when one of those inputs changes. The
       # verify step still runs on a cache hit, so a restored build is checked.
+      # The cache must also cover the Alpine minirootfs source dir: the IPA
+      # packaging step reads source-manifest.json and the minirootfs tarball
+      # from it, and both are produced by the build step that is skipped on
+      # a cache hit. Key v2: the v1 entry was saved without that dir, so a
+      # path-only change would keep restoring the incomplete entry.
       - name: Restore cached iSH ARM64 runtime
         id: ish-cache
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/ish-arm64-ios
-          key: dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
+          path: |
+            ${{ runner.temp }}/ish-arm64-ios
+            ${{ runner.temp }}/ish-arm64-build/alpine-minirootfs-source
+          key: dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-v2-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
       - name: Build the pinned iSH ARM64 runtime and persistent fakefs
         if: steps.ish-cache.outputs.cache-hit != 'true'
         timeout-minutes: 60
@@ -82,7 +89,9 @@ jobs:
         if: steps.ish-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/ish-arm64-ios
+          path: |
+            ${{ runner.temp }}/ish-arm64-ios
+            ${{ runner.temp }}/ish-arm64-build/alpine-minirootfs-source
           key: ${{ steps.ish-cache.outputs.cache-primary-key }}
       - name: Kernel and packaging regressions
         run: |
