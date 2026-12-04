@@ -30,7 +30,8 @@ test('received response recovery and app-internal commands are not composer draf
   const continuation = chat.slice(chat.indexOf('private func fillContinuationPrompt'), chat.indexOf('private var starterPrompts'))
   assert.match(continuation, /guard input\.trimmingCharacters/)
   assert.doesNotMatch(continuation, /sendMessage\(/)
-  assert.match(chat, /ChatSessionMenu\.palette\(input,/)
+  assert.match(chat, /ChatSessionMenu\.spotlightQueryToken\(input\)/)
+  assert.match(chat, /ChatSessionMenu\.spotlightGroups\(/)
   const summary = chat.split('case .summarize:')[1].split('case .showCommands:')[0]
   assert.match(summary, /input = ChatSessionMenu\.summaryPrompt/)
   assert.doesNotMatch(summary, /sendMessage|enqueueMessage/)

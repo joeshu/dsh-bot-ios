@@ -17,7 +17,7 @@ test('render parser normalizes a copy while original response remains available'
 })
 
 test('current live and durable tools share process cards while old history stays compact', () => {
-  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?ForEach\(items\) \{ activity in\s*ChatTimelineProcessTool\(/)
+  assert.match(cards, /case \.toolGroup\(let callIds\):[\s\S]*?ChatParallelToolClusterView\(/)
   assert.match(chat, /timeline\.toolStepNumbers\[activity\.id\] != nil[\s\S]*?ChatTimelineProcessTool\([\s\S]*?ChatTimelineCompactTool\(/)
 
   const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('// MARK: - 3. Inline Approval Audit History Card'))

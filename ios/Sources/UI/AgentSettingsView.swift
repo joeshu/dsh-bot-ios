@@ -289,11 +289,6 @@ public struct SettingsAndExploreTabView: View {
                             badgeColor: snap.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning
                         )
                     }
-                    NavigationLink {
-                        ExperimentalFeaturesView(host: host)
-                    } label: {
-                        Label("实验性功能与 DevTools", systemImage: "flask.fill")
-                    }
                 }
             }
             .listStyle(.insetGrouped)
