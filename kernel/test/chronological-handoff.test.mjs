@@ -19,7 +19,7 @@ test('clipped history retains the recorded text/thinking order and counts Unicod
 
 test('once committed, the live step promotes exactly once and the end receipt cannot replace it with a shorter preview', () => {
   const host = read('Runtime/LocalAgentHost.swift')
-  const ui = read('UI/ChatView.swift')
+  const ui = ['UI/ChatView.swift', 'UI/ChatHistoryCoordinator.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
   assert.match(host, /case "chat.stepCommitted":[\s\S]*?sequence > ctx\.latestPresentationSequence/)
   assert.match(host, /ctx\.streamState\.retireCommittedPresentation\(\)[\s\S]*?chronologicalStreamingSessions\.insert/)
   assert.match(host, /item\.historyPreview == true, var existing = messagesBySession/)
@@ -29,7 +29,7 @@ test('once committed, the live step promotes exactly once and the end receipt ca
 })
 
 test('trajectory numbers before filtering and the reader uses tool and paragraph anchors', () => {
-  const ui = read('UI/ChatView.swift')
+  const ui = ['UI/ChatView.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
   const trajectory = read('UI/ChatSessionTrajectoryAndPlugins.swift')
   const numbering = read('UI/ChatTrajectoryProjection.swift')
   assert.match(trajectory, /ChatTrajectoryProjection\.steps\(activities, numbers: stepNumbers\)\.filter/)

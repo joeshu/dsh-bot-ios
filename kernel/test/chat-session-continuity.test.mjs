@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
+const chat = ['ChatView.swift', 'ChatCockpitHeaderView.swift', 'ChatComposerBarView.swift', 'ChatHistoryCoordinator.swift', 'ChatScrollAnchorController.swift'].map(f => readFileSync(new URL(`../../ios/Sources/UI/${f}`, import.meta.url), 'utf8')).join('\n')
 const host = readFileSync(new URL('../../ios/Sources/Runtime/LocalAgentHost.swift', import.meta.url), 'utf8')
 const search = readFileSync(new URL('../../ios/Sources/UI/SessionSearchView.swift', import.meta.url), 'utf8')
 const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
@@ -27,10 +27,12 @@ test('chat status only opens approval and question details when the current topi
   assert.doesNotMatch(answer.split('} catch {')[1], /pendingDSHQuestions\.removeAll/)
   const pending = section(chat, 'private var conversationPendingSection:', 'private var chatFlowStatus:')
   assert.doesNotMatch(pending, /pendingApprovals|DSHPendingApprovalCard|DSHUserQuestionCard/)
-  const status = section(chat, 'private var chatFlowStatus:', 'private func scrollToSearchResult(')
-  assert.match(status, /if approvalCount > 0 \|\| questionCount > 0/)
-  assert.match(status, /Handled directly by BottomApprovalDockView above composer/)
-  assert.match(chat, /onOpenFullSheet: \{ activeSheet = \.pendingDecision \}/)
+  const status = section(chat, 'private var chatFlowStatus:', 'private func flowStatusRow(')
+  assert.match(status, /if approvalCount > 0 \|\| questionCount > 0[\s\S]*?EmptyView\(\)/)
+  const dock = section(chat, 'BottomApprovalDockView(', 'chatFlowStatus')
+  assert.match(dock, /approvals: sessionApprovals/)
+  assert.match(dock, /questions: sessionQuestions/)
+  assert.match(dock, /onOpenFullSheet: \{ activeSheet = \.pendingDecision \}/)
   const settle = section(host, 'private func settleApproval(', 'private func closeApproval(')
   assert.match(settle, /guard let found = receipt\["found"\] as\? Bool.*\n\s*closeApproval\(id\)/)
   assert.doesNotMatch(settle.split('} catch {')[1], /closeApproval|pendingApprovals\.append/)
@@ -75,8 +77,8 @@ test('retry distinguishes acknowledged, expired and unconfirmed without regenera
 })
 
 test('queue action is visible text and live performance counters moved to details', () => {
-  const stream = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
-  const stats = section(chat, 'private var sessionStatisticsView:', 'private func attachMarkedImage')
+  const stream = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
+  const stats = section(chat, 'private var sessionStatisticsView:', 'func attachMarkedImage')
   assert.match(chat, /Label\("排队发送", systemImage:/)
   assert.match(chat, /let position = .*queuedRows\.firstIndex/)
   assert.match(stats, /LiveChatMetricsRow/)
@@ -84,7 +86,7 @@ test('queue action is visible text and live performance counters moved to detail
 })
 
 test('rejected submissions preserve the captured composer or queued item', () => {
-  const send = section(chat, 'let payload = outgoingMessageText(text)', 'private func attachMarkedImage')
+  const send = section(chat, 'let payload = outgoingMessageText(text)', 'func attachMarkedImage')
   assert.match(send, /let sessionId = activeSessionId/)
   assert.ok(send.indexOf('guard await host.sendMessage') < send.indexOf('input = ""'))
   assert.match(send, /attachmentsBySession\[sessionId\]\?\.removeAll/)

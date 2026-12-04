@@ -61,7 +61,7 @@ test('3. Shared LoopbackWebSession broker (O1/O2/O4 fixes + S:-1 handling + P1-6
 })
 
 test('4. ChatView mic button is temporarily removed while SpeechInputController and Info.plist keys remain intact', () => {
-  const chat = readRepoFile('ios/Sources/UI/ChatView.swift')
+  const chat = readRepoFile('ios/Sources/UI/ChatView.swift') + '\n' + readRepoFile('ios/Sources/UI/ChatComposerBarView.swift')
   const bridge = readRepoFile('ios/Sources/Bridge/DeviceCapabilitiesBridge.swift')
   const plist = readRepoFile('ios/Resources/Info.plist')
 
@@ -98,6 +98,14 @@ test('6. AppSelfCheckEngine fixes plugin/redteam detection scopes and all patche
     'ios/Sources/Runtime/ImageGen.swift',
     'ios/Sources/Bridge/AgentBrowserController.swift',
     'ios/Sources/UI/ChatView.swift',
+    'ios/Sources/UI/ChatCockpitHeaderView.swift',
+    'ios/Sources/UI/ChatComposerBarView.swift',
+    'ios/Sources/UI/ChatHistoryCoordinator.swift',
+    'ios/Sources/UI/ChatScrollAnchorController.swift',
+    'ios/Sources/UI/ChatCardsAndSheets.swift',
+    'ios/Sources/UI/ChatStreamingViews.swift',
+    'ios/Sources/UI/ChatApprovalDockViews.swift',
+    'ios/Sources/UI/BotManagementSheets.swift',
     'ios/Sources/Runtime/ARM64GuestPTYCommandRunner.swift',
     'ios/Sources/Runtime/AppSelfCheckEngine.swift',
   ]

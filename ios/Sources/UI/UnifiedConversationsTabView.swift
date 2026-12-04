@@ -196,6 +196,10 @@ public struct UnifiedConversationsTabView: View {
         }
     }
 
+    private var usesSplitView: Bool {
+        horizontalSize == .regular && !dynamicType.isAccessibilitySize
+    }
+
     private var splitActiveBot: BotProfile? {
         if let id = splitSelectedBotId, let found = host.bots.first(where: { $0.id == id }) {
             return found
@@ -286,6 +290,10 @@ public struct UnifiedConversationsTabView: View {
                     Button("删除", role: .destructive) {
                         if let target = pendingDeleteBot {
                             pendingDeleteBot = nil
+                            if splitSelectedBotId == target.id || splitSelectedAddress?.botID == target.id {
+                                splitSelectedBotId = nil
+                                splitSelectedAddress = nil
+                            }
                             host.deleteBot(id: target.id)
                         }
                     }
@@ -583,9 +591,31 @@ public struct UnifiedConversationsTabView: View {
         let thread = topic.thread
         let pending = host.pendingApprovals.filter { $0.sessionId == thread.sessionId }.count
             + host.pendingDSHQuestions.filter { $0.sessionId == thread.sessionId }.count
-        return NavigationLink {
-            ChatView(bot: bot, host: host, initialAddress: thread.address)
-        } label: {
+        let isSelectedInSplit = usesSplitView && splitActiveBot?.id == bot.id
+            && (splitSelectedAddress?.canonicalSessionId ?? threadStore.activeSessionId(for: bot.id)) == thread.sessionId
+        return Group {
+            if usesSplitView {
+                Button {
+                    splitSelectedBotId = bot.id
+                    splitSelectedAddress = thread.address
+                    threadStore.selectThread(thread)
+                    DSHaptics.impact(.light)
+                } label: {
+                    recentTopicRowLabel(topic: topic, bot: bot, thread: thread, pending: pending)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(isSelectedInSplit ? DS.Color.accentSoft : nil)
+            } else {
+                NavigationLink {
+                    ChatView(bot: bot, host: host, initialAddress: thread.address)
+                } label: {
+                    recentTopicRowLabel(topic: topic, bot: bot, thread: thread, pending: pending)
+                }
+            }
+        }
+    }
+
+    private func recentTopicRowLabel(topic: RecentTopic, bot: BotProfile, thread: BotThread, pending: Int) -> some View {
             HStack(spacing: 12) {
                 DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 44)
                 VStack(alignment: .leading, spacing: 5) {
@@ -611,7 +641,6 @@ public struct UnifiedConversationsTabView: View {
                     }
                 }
             }.padding(.vertical, 4)
-        }
         .contextMenu {
             Button { activeSheet = .threads(bot) } label: { Label("管理此 Bot 的话题", systemImage: "square.stack") }
             if !bot.isPrivate {
@@ -630,9 +659,93 @@ public struct UnifiedConversationsTabView: View {
         let activeAddr = threadStore.activeAddress(for: bot.id)
         let activeTitle = threadStore.threadTitle(for: activeAddr)
 
-        NavigationLink {
-            ChatView(bot: bot, host: host)
-        } label: {
+        let isSelectedInSplit = usesSplitView && splitActiveBot?.id == bot.id
+        Group {
+            if usesSplitView {
+                Button {
+                    splitSelectedBotId = bot.id
+                    splitSelectedAddress = nil
+                    DSHaptics.impact(.light)
+                } label: {
+                    botConversationRowLabel(bot: bot, isBotStreaming: isBotStreaming, botPending: botPending, threads: threads, activeTitle: activeTitle)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(isSelectedInSplit ? DS.Color.accentSoft : nil)
+            } else {
+                NavigationLink {
+                    ChatView(bot: bot, host: host)
+                } label: {
+                    botConversationRowLabel(bot: bot, isBotStreaming: isBotStreaming, botPending: botPending, threads: threads, activeTitle: activeTitle)
+                }
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: !bot.isPrivate) {
+            if !bot.isPrivate {
+                Button {
+                    let thread = threadStore.createThread(for: bot.id)
+                    activeSheet = .threadChat(bot, thread.address)
+                    DSHaptics.impact(.light)
+                } label: {
+                    Label("新话题", systemImage: "plus.bubble")
+                }
+                .tint(DS.Color.accent)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if !bot.isMain {
+                Button("删除", role: .destructive) {
+                    pendingDeleteBot = bot
+                    showDeleteConfirm = true
+                }
+            }
+            if !bot.isPrivate {
+                Button("编辑") {
+                    activeSheet = .edit(bot)
+                }
+                .tint(DS.Color.accent)
+                Button("话题") {
+                    activeSheet = .threads(bot)
+                }
+                .tint(.indigo)
+            }
+        }
+        .contextMenu {
+            if !bot.isPrivate {
+                Button {
+                    activeSheet = .profile(bot)
+                } label: {
+                    Label("查看档案与服务商", systemImage: "person.text.rectangle")
+                }
+                Button {
+                    activeSheet = .threads(bot)
+                } label: {
+                    Label("管理子话题（\(threads.count)）", systemImage: "text.bubble")
+                }
+                Button {
+                    let thread = threadStore.createThread(for: bot.id)
+                    activeSheet = .threadChat(bot, thread.address)
+                } label: {
+                    Label("新建子话题", systemImage: "plus.bubble")
+                }
+                Button {
+                    activeSheet = .edit(bot)
+                } label: {
+                    Label("编辑智能体", systemImage: "slider.horizontal.3")
+                }
+            }
+            if !bot.isMain {
+                if !bot.isPrivate { Divider() }
+                Button(role: .destructive) {
+                    pendingDeleteBot = bot
+                    showDeleteConfirm = true
+                } label: {
+                    Label("删除智能体", systemImage: "trash")
+                }
+            }
+        }
+    }
+
+    private func botConversationRowLabel(bot: BotProfile, isBotStreaming: Bool, botPending: Int, threads: [BotThread], activeTitle: String?) -> some View {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
                     DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 46)
@@ -721,71 +834,6 @@ public struct UnifiedConversationsTabView: View {
                 }
             }
             .padding(.vertical, 3)
-        }
-        .swipeActions(edge: .leading, allowsFullSwipe: !bot.isPrivate) {
-            if !bot.isPrivate {
-                Button {
-                    let thread = threadStore.createThread(for: bot.id)
-                    activeSheet = .threadChat(bot, thread.address)
-                    DSHaptics.impact(.light)
-                } label: {
-                    Label("新话题", systemImage: "plus.bubble")
-                }
-                .tint(DS.Color.accent)
-            }
-        }
-        .swipeActions(edge: .trailing) {
-            if !bot.isMain {
-                Button("删除", role: .destructive) {
-                    pendingDeleteBot = bot
-                    showDeleteConfirm = true
-                }
-            }
-            if !bot.isPrivate {
-                Button("编辑") {
-                    activeSheet = .edit(bot)
-                }
-                .tint(DS.Color.accent)
-                Button("话题") {
-                    activeSheet = .threads(bot)
-                }
-                .tint(.indigo)
-            }
-        }
-        .contextMenu {
-            if !bot.isPrivate {
-                Button {
-                    activeSheet = .profile(bot)
-                } label: {
-                    Label("查看档案与服务商", systemImage: "person.text.rectangle")
-                }
-                Button {
-                    activeSheet = .threads(bot)
-                } label: {
-                    Label("管理子话题（\(threads.count)）", systemImage: "text.bubble")
-                }
-                Button {
-                    let thread = threadStore.createThread(for: bot.id)
-                    activeSheet = .threadChat(bot, thread.address)
-                } label: {
-                    Label("新建子话题", systemImage: "plus.bubble")
-                }
-                Button {
-                    activeSheet = .edit(bot)
-                } label: {
-                    Label("编辑智能体", systemImage: "slider.horizontal.3")
-                }
-            }
-            if !bot.isMain {
-                if !bot.isPrivate { Divider() }
-                Button(role: .destructive) {
-                    pendingDeleteBot = bot
-                    showDeleteConfirm = true
-                } label: {
-                    Label("删除智能体", systemImage: "trash")
-                }
-            }
-        }
     }
 
     private func presentConversationImporter() {

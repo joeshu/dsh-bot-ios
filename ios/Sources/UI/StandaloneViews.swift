@@ -398,7 +398,7 @@ public struct ToolsHubTabView: View {
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "person.3.sequence.fill")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(DS.Color.onAccent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -460,7 +460,7 @@ public struct ToolsHubTabView: View {
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "safari.fill")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(DS.Color.onAccent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -658,7 +658,7 @@ public struct ToolsHubTabView: View {
         VStack(alignment: .leading, spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(DS.Color.onAccent)
                 .frame(width: 32, height: 32)
                 .background(tint.gradient, in: RoundedRectangle(cornerRadius: DS.Radius.xs + 2, style: .continuous))
             Text(title)

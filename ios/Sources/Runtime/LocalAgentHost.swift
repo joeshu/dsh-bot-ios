@@ -3701,7 +3701,7 @@ public final class LocalAgentHost: ObservableObject {
             await registerUINotifications(on: rpc)
             await registerRuntimeBridge(on: rpc)
             transport.launch()
-            try await waitForRuntimeReady(timeoutSeconds: 60)
+            try await waitForRuntimeReady(timeoutSeconds: 120)
             await syncPrivateSessionAccess(on: rpc)
             let readiness = try await rpc.request("agent.info", timeoutSeconds: 10)
             guard try EmbeddedRuntimeManifest.load().matches(readiness) else { throw IPCFrameError.invalidJSON }
@@ -5077,28 +5077,27 @@ public final class LocalAgentHost: ObservableObject {
                    || plugins.contains("dsbot-ios-sqlite-session-persistence")) else { throw IPCFrameError.invalidJSON }
             let safeMode = params["safeMode"] as? Bool == true
             let bootError = params["bootError"] as? String ?? ""
-            let shouldResyncSettings = await MainActor.run {
-                self?.state == .ready && self?.runtimeRestartInProgress == false
-            }
-            if safeMode || shouldResyncSettings {
-                await MainActor.run { self?.effectiveWebSearchSendOriginalQuestion = false }
-            }
             let webUIPort = (params["webUI"] as? [String: Any])?["port"] as? Int
-            await MainActor.run {
+            // Reply immediately on the IPC actor so MainActor UI saturation (e.g. cold
+            // split-view layout or snapshot rendering) cannot stall Node's runtime.ready
+            // handshake into a fatal timeout; apply all host state on MainActor asynchronously.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let shouldResyncSettings = self.state == .ready && !self.runtimeRestartInProgress
+                if safeMode || shouldResyncSettings {
+                    self.effectiveWebSearchSendOriginalQuestion = false
+                }
                 if let webUIPort, webUIPort > 0 {
                     AgentBrowserController.shared.allowedSelfInspectionPort = webUIPort
                 }
-                self?.updatePluginRecovery(safeMode, bootError: bootError)
-                self?.invalidateLoopbackWebSession()
-                self?.runtimeGeneration = UUID()
-                self?.startupWaitingPlugins = []
-                self?.resolveRuntimeReadiness()
-                if safeMode { self?.runtimeRecovering = false }
-            }
-            if shouldResyncSettings && !safeMode {
-                let generation = await MainActor.run { self?.runtimeGeneration }
-                Task { @MainActor [weak self] in
-                    guard let self, self.runtimeGeneration == generation else { return }
+                self.updatePluginRecovery(safeMode, bootError: bootError)
+                self.invalidateLoopbackWebSession()
+                self.runtimeGeneration = UUID()
+                self.startupWaitingPlugins = []
+                self.resolveRuntimeReadiness()
+                if safeMode { self.runtimeRecovering = false }
+                if shouldResyncSettings && !safeMode {
+                    let generation = self.runtimeGeneration
                     let privateAccessSynced = await self.syncPrivateSessionAccess(on: rpc)
                     guard self.runtimeGeneration == generation else { return }
                     guard privateAccessSynced else {

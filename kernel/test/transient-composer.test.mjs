@@ -4,7 +4,7 @@ import test from 'node:test'
 
 const file = (path) => new URL('../../ios/Sources/' + path, import.meta.url)
 const read = (path) => readFileSync(file(path), 'utf8')
-const chat = read('UI/ChatView.swift')
+const chat = ['UI/ChatView.swift', 'UI/ChatCockpitHeaderView.swift', 'UI/ChatComposerBarView.swift', 'UI/ChatHistoryCoordinator.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
 const host = read('Runtime/LocalAgentHost.swift')
 const settings = read('Runtime/AppSettings.swift')
 
@@ -18,7 +18,7 @@ test('composer text is not saved as a draft or read from an earlier view', () =>
 })
 
 test('negative send receipt preserves the active input and delayed callbacks cannot clear another composer', () => {
-  const send = chat.slice(chat.indexOf('let payload = outgoingMessageText(text)'), chat.indexOf('private func attachMarkedImage'))
+  const send = chat.slice(chat.indexOf('let payload = outgoingMessageText(text)'), chat.indexOf('func attachMarkedImage'))
   const failed = send.slice(send.indexOf('guard await host.sendMessage'), send.indexOf('guard activeSessionId == sessionId, composerGeneration'))
   assert.match(failed, /消息未提交/)
   assert.doesNotMatch(failed, /input = ""/)
@@ -27,7 +27,7 @@ test('negative send receipt preserves the active input and delayed callbacks can
 
 test('received response recovery and app-internal commands are not composer drafts or OS shortcuts', () => {
   assert.match(host, /InterruptedTurnCheckpointStore\.write/)
-  const continuation = chat.slice(chat.indexOf('private func fillContinuationPrompt'), chat.indexOf('private var starterPrompts'))
+  const continuation = chat.slice(chat.indexOf('func fillContinuationPrompt'), chat.indexOf('func runCompactCommand'))
   assert.match(continuation, /guard input\.trimmingCharacters/)
   assert.doesNotMatch(continuation, /sendMessage\(/)
   assert.match(chat, /ChatSessionMenu\.spotlightQueryToken\(input\)/)
