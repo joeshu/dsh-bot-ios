@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// DesignSystem 4.0: Zero left gutter in the main chat stream.
 /// Preserves the signature and passes step number via environment for expanded detail badges
@@ -29,7 +32,15 @@ struct ChatTimelineRail<Content: View>: View {
 /// DesignSystem 4.0 Precision Thinking Disclosure.
 /// - Live: borderless 1.5 pt left indigo accent bar + cleaned 2-line subtitle preview.
 /// - Settled: ultra-slim 26 pt visual row (44 pt hit target) with bottom collapse for > 2,000 chars.
-struct ChatThinkingDisclosure: View {
+struct ChatThinkingDisclosure: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.content == rhs.content
+            && lhs.presentationID == rhs.presentationID
+            && lhs.isComplete == rhs.isComplete
+            && lhs.durationSeconds == rhs.durationSeconds
+            && lhs.isCurrentTurn == rhs.isCurrentTurn
+    }
+
     let content: String
     var presentationID: String = ""
     var isComplete: Bool = true
@@ -42,6 +53,7 @@ struct ChatThinkingDisclosure: View {
     @State private var localExpanded: Bool?
     @State private var pulseOpacity: Double = 1.0
     @AppStorage("dsbot.timeline.readingMode") private var readingMode = "standard"
+    @State private var showFullThinking = false
 
     private var expanded: Bool {
         if let explicit = presentation.expanded(session: session, item: presentationID) {
@@ -52,7 +64,7 @@ struct ChatThinkingDisclosure: View {
         }
         // Long thinking (> 180 chars) stays collapsed to 2-line cleaned preview unless user or detailed mode opens it.
         if readingMode == "detailed" { return true }
-        return !isComplete && content.count <= 180
+        return !isComplete && content.utf8.count <= 540 && content.count <= 180
     }
 
     private static let countFormatter: NumberFormatter = {
@@ -144,35 +156,76 @@ struct ChatThinkingDisclosure: View {
                 }
 
                 if expanded {
-                    Text(content)
-                        .font(DS.Font.thinkingBody)
-                        .lineSpacing(2.5)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
-                        .padding(.bottom, 4)
+                    let isUltraLong = content.utf8.count > 12_000 && !showFullThinking
+                    let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + String(content.suffix(6_000))) : content
+                    VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                        Text(displayThinking)
+                            .font(DS.Font.thinkingBody)
+                            .lineSpacing(2.5)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
 
-                    if content.count > 2_000 {
-                        Button {
-                            withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                                localExpanded = false
+                        if isUltraLong {
+                            Button {
+                                showFullThinking = true
+                                DSHaptics.impact(.soft)
+                            } label: {
+                                Label("展开全部思考（\(formattedCount)）", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .dsFont(.navMeta)
+                                    .foregroundStyle(DS.Color.accent)
+                                    .padding(.vertical, 2)
                             }
-                            presentation.setExpanded(false, session: session, item: presentationID)
-                            DSHaptics.impact(.soft)
-                        } label: {
-                            Label("收起思考", systemImage: "chevron.up")
-                                .dsFont(.navMeta)
-                                .foregroundStyle(DS.Color.inkTertiary)
-                                .frame(minHeight: DS.Space.minTap)
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+
+                        if content.utf8.count > 2_000 {
+                            Button {
+                                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                                    localExpanded = false
+                                }
+                                presentation.setExpanded(false, session: session, item: presentationID)
+                                DSHaptics.impact(.soft)
+                            } label: {
+                                Label("收起思考", systemImage: "chevron.up")
+                                    .dsFont(.navMeta)
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                                    .frame(minHeight: DS.Space.minTap)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 1)
+        .animation(reduceMotion ? nil : DS.Motion.expand, value: expanded)
+        .contextMenu {
+            Button {
+                let next = !expanded
+                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                    localExpanded = next
+                }
+                presentation.setExpanded(next, session: session, item: presentationID)
+                DSHaptics.impact(.soft)
+            } label: {
+                Label(expanded ? "收起思考" : "展开思考", systemImage: expanded ? "chevron.up" : "chevron.down")
+            }
+            #if canImport(UIKit)
+            if !content.isEmpty {
+                Button {
+                    UIPasteboard.general.string = content
+                    DSHaptics.notify(.success)
+                } label: {
+                    Label("复制思考内容", systemImage: "doc.on.doc")
+                }
+            }
+            #endif
+        }
         .onAppear {
             guard !isComplete && !reduceMotion else { return }
             withAnimation(DS.Motion.pulse) {
@@ -195,6 +248,7 @@ struct ChatTimelineProcessTool: View {
     let onOpenFile: (() -> Void)?
 
     @ObservedObject private var presentation = ChatPresentationState.shared
+    @State private var showRawArguments = false
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatStepNumber) private var stepNumber
@@ -259,7 +313,7 @@ struct ChatTimelineProcessTool: View {
             }
         }
         .background(
-            showsCardSurface ? DS.Color.surface : Color.clear,
+            showsCardSurface ? DS.Color.surfaceElevated : Color.clear,
             in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
         )
         .overlay {
@@ -272,6 +326,50 @@ struct ChatTimelineProcessTool: View {
                         lineWidth: DS.Border.hairline
                     )
             }
+        }
+        .dsElevation(showsCardSurface ? .card : .flat)
+        .animation(reduceMotion ? nil : DS.Motion.micro, value: execState)
+        .contextMenu {
+            Button {
+                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                    presentation.setExpanded(!expanded, session: sessionID, item: activity.id)
+                }
+                DSHaptics.impact(.soft)
+            } label: {
+                Label(expanded ? "收起工具详情" : "展开工具详情", systemImage: expanded ? "chevron.up" : "chevron.down")
+            }
+            Button {
+                DSHaptics.impact(.soft)
+                onOpen()
+            } label: {
+                Label("查看完整记录", systemImage: "doc.text.magnifyingglass")
+            }
+            if let onOpenFile {
+                Button {
+                    DSHaptics.impact(.soft)
+                    onOpenFile()
+                } label: {
+                    Label("打开相关文件", systemImage: "doc.text")
+                }
+            }
+            #if canImport(UIKit)
+            if !activity.result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    UIPasteboard.general.string = SecretRedactor.redactCommonTokens(activity.result)
+                    DSHaptics.notify(.success)
+                } label: {
+                    Label("复制输出摘要", systemImage: "doc.on.doc")
+                }
+            }
+            if !activity.arguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    UIPasteboard.general.string = SecretRedactor.redactCommonTokens(activity.arguments)
+                    DSHaptics.notify(.success)
+                } label: {
+                    Label("复制调用参数", systemImage: "curlybraces")
+                }
+            }
+            #endif
         }
     }
 
@@ -388,12 +486,55 @@ struct ChatTimelineProcessTool: View {
 
     @ViewBuilder
     private var expandedBody: some View {
+        let intent = ToolIntentPresenter.present(activity)
         VStack(alignment: .leading, spacing: DS.Space.xs) {
+            if execState == .failed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
+                HStack(alignment: .top, spacing: DS.Space.xs) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Color.statusDanger)
+                    Text(reason)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.statusDanger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.Color.statusDanger.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                        .strokeBorder(DS.Color.statusDanger.opacity(0.24), lineWidth: DS.Border.hairline)
+                )
+            }
             if let diff = ToolIntentPresenter.microDiff(for: activity) {
                 microDiffView(diff)
             }
             if !activity.arguments.isEmpty {
-                payloadSection("输入", value: activity.arguments, limit: 1_200)
+                if showRawArguments {
+                    payloadSection("原始参数", value: activity.arguments, limit: 1_200)
+                }
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                        showRawArguments.toggle()
+                    }
+                } label: {
+                    HStack(spacing: DS.Space.xxs) {
+                        Image(systemName: showRawArguments ? "chevron.up" : "curlybraces")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(showRawArguments ? "收起原始参数" : "查看原始参数（\(activity.arguments.utf8.count) B）")
+                            .dsFont(.metaMono)
+                    }
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .padding(.horizontal, DS.Space.xs)
+                    .padding(.vertical, 4)
+                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                            .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                    )
+                }
+                .buttonStyle(.plain)
             }
             if !activity.result.isEmpty {
                 payloadSection(execState == .running ? "已收到的输出" : "结果", value: activity.result, limit: 2_400)
@@ -587,7 +728,13 @@ struct ChatTimelineCompactTool: View {
 }
 
 /// P1: Parallel tool micro-cluster & PTC nested branch presentation.
-struct ChatParallelToolClusterView: View {
+struct ChatParallelToolClusterView: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.activities == rhs.activities
+            && lhs.sessionID == rhs.sessionID
+            && lhs.isCurrentTurn == rhs.isCurrentTurn
+    }
+
     let activities: [DSHToolActivity]
     let sessionID: String
     let isCurrentTurn: Bool
@@ -678,6 +825,7 @@ struct ChatParallelToolClusterView: View {
                         }
                     }
                 }
+                .animation(nil, value: activities)
             }
         }
         .onChange(of: runningCount) { count in
@@ -840,7 +988,7 @@ struct ChatAssistantIdentity: View {
     let name: String
     let timestamp: Date?
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: DS.Space.xs) {
             Image(systemName: "sparkles")
                 .dsFont(.navMeta)
                 .foregroundStyle(DS.Color.accent)

@@ -329,7 +329,7 @@ function apply(context) {
       const result = await rpc.request('native.tool.execute', {
         name: 'web_fetch', args: { url }, botId: turn.botId, sessionId: turn.botId,
         turnId: turn.turnId, isGroup: turn.isGroup,
-      }, 90_000, signal)
+      }, 90_000 + 10 * 60 * 1000, signal)
       try {
         return JSON.parse(result.output)
       } catch {
@@ -374,7 +374,7 @@ function apply(context) {
         }
       }
     }
-    const rpcTimeoutMs = name === 'terminal_exec' ? 210_000 : 120_000
+    const rpcTimeoutMs = (name === 'terminal_exec' ? 210_000 : 120_000) + 10 * 60 * 1000
     const result = await rpc.request('native.tool.execute', {
       name,
       args,

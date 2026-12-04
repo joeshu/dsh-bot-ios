@@ -85,14 +85,14 @@ extension ChatView {
         VStack(alignment: .leading, spacing: DS.Space.sm) {
             HStack {
                 Text("本话题快捷开关")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .dsFont(.navTitle)
                     .foregroundStyle(DS.Color.inkPrimary)
                 Spacer()
                 DSPresetBadge(presetId: liveBot.agentPreset, label: host.agentPresetName(liveBot.agentPreset))
             }
             Divider()
             VStack(alignment: .leading, spacing: DS.Space.xs) {
-                Text("当前模型").font(.system(size: 11, weight: .semibold)).foregroundStyle(DS.Color.inkTertiary)
+                Text("当前模型").dsFont(.captionSemibold).foregroundStyle(DS.Color.inkTertiary)
                 Button {
                     showsQuickCockpitPopover = false
                     dispatchSessionAction(.model)
@@ -100,11 +100,11 @@ extension ChatView {
                     HStack {
                         Image(systemName: "cpu").font(.system(size: 12)).foregroundStyle(DS.Color.accent)
                         Text(selectedModel.isEmpty ? "选择模型" : selectedModel)
-                            .font(.system(size: 13, weight: .medium))
+                            .dsFont(.intentTitle)
                             .foregroundStyle(DS.Color.inkPrimary)
                             .lineLimit(1)
                         Spacer()
-                        Text("切换").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(DS.Color.accent)
+                        Text("切换").dsFont(.captionSemibold).foregroundStyle(DS.Color.accent)
                     }
                     .padding(.horizontal, DS.Space.sm)
                     .frame(minHeight: 38)
@@ -114,7 +114,7 @@ extension ChatView {
                 .disabled(menuContext.sessionBusy)
             }
             VStack(alignment: .leading, spacing: DS.Space.xs) {
-                Text("审批与沙盒档位").font(.system(size: 11, weight: .semibold)).foregroundStyle(DS.Color.inkTertiary)
+                Text("审批与沙盒档位").dsFont(.captionSemibold).foregroundStyle(DS.Color.inkTertiary)
                 let modes: [(String, String)] = [("ask", "标准审批"), ("autoReview", "沙盒免打扰"), ("readOnly", "只读保护")]
                 HStack(spacing: DS.Space.xs) {
                     ForEach(modes, id: \.0) { mode in
@@ -124,7 +124,7 @@ extension ChatView {
                             DSHaptics.impact(.light)
                         } label: {
                             Text(mode.1)
-                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                .dsFont(selected ? .captionSemibold : .navMeta)
                                 .foregroundStyle(selected ? DS.Color.onAccent : DS.Color.inkSecondary)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 32)
@@ -139,7 +139,7 @@ extension ChatView {
                 dispatchSessionAction(.settings)
             } label: {
                 Text("完整模式与审批设置…")
-                    .font(.system(size: 12, weight: .medium))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.accent)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }

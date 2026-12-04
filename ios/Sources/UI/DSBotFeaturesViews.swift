@@ -58,13 +58,13 @@ public struct LongReplyReadingPill: View {
             Button { showOutline = true } label: {
                 HStack(spacing: 6) {
                     Text(currentSection.isEmpty ? "长回复大纲" : currentSection)
-                        .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
-                        .foregroundStyle(.primary)
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(DS.Color.inkPrimary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text("\(headings.count) 节")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .dsFont(.microBadge)
+                        .foregroundStyle(DS.Color.inkSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(DS.Color.surface)

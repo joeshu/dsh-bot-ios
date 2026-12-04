@@ -531,7 +531,7 @@ public final class AppSelfCheckStore: ObservableObject {
             title: "插件与内置钉版",
             status: warnings.isEmpty ? .pass : .warn,
             evidence: notes.joined(separator: " · "),
-            fixHint: warnings.isEmpty ? "" : "在「插件生态与红队演练宿主」核对插件状态：\(warnings.joined(separator: "；"))。",
+            fixHint: warnings.isEmpty ? "" : "在「插件与红队宿主」核对插件状态：\(warnings.joined(separator: "；"))。",
             durationMs: elapsedMs(since: start)
         ))
     }

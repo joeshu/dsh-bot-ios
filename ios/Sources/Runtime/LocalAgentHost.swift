@@ -2176,9 +2176,10 @@ public final class LocalAgentHost: ObservableObject {
 
     public func setPermissionMode(sessionId: String, mode: String) {
         let rootId = resolveAddress(sessionId)?.botID ?? sessionId
-        guard !isBotStreaming(rootId),
-              ["ask", "autoReview", "readOnly"].contains(mode),
+        guard ["ask", "autoReview", "readOnly"].contains(mode),
               let index = bots.firstIndex(where: { $0.id == rootId }) else { return }
+        // Switching to readOnly still requires an idle bot; ask <-> autoReview can toggle live mid-turn.
+        if mode == "readOnly" && isBotStreaming(rootId) { return }
         guard bots[index].permissionMode != mode else { return }
         bots[index].permissionMode = mode
         if mode == "readOnly", bots[index].agentPreset == "redteam" {
@@ -2186,6 +2187,18 @@ public final class LocalAgentHost: ObservableObject {
         }
         persistWorkspace()
         DSHaptics.impact(.light)
+        let targetSessionId = sessionId
+        Task { [weak self] in
+            guard let self else { return }
+            _ = try? await self.channel?.request(
+                "session.permissionMode.set",
+                params: ["sessionId": targetSessionId, "permissionMode": mode],
+                timeoutSeconds: 5
+            )
+            if mode == "autoReview" {
+                await self.autoSettlePendingApprovalsForAutoReview(sessionId: targetSessionId)
+            }
+        }
     }
 
     public func setReasoningEffort(sessionId: String, effort: String) {
@@ -3901,6 +3914,11 @@ public final class LocalAgentHost: ObservableObject {
             return
         }
         ctx.sentCancellation = true
+        ctx.pendingReasoningBuffer = ""
+        ctx.pendingContentBuffer = ""
+        ctx.flushScheduled = false
+        ctx.streamFlushEpoch &+= 1
+        ctx.streamState.sealLastSegmentIfNeeded()
         retryRequests.removeValue(forKey: targetSessionId)
         retryFeedbackBySession.removeValue(forKey: targetSessionId)
         ctx.streamState.phase = .cancelling
@@ -6092,8 +6110,10 @@ public final class LocalAgentHost: ObservableObject {
 
     private func scheduleStreamFlushIfNeeded(for sessionId: String) {
         guard let ctx = activeTurnsBySession[sessionId], !ctx.flushScheduled else { return }
-        // Zero-delay flush for the very first token so streaming starts immediately
-        if ctx.streamState.content.isEmpty && ctx.streamState.reasoning.isEmpty {
+        // Zero-delay flush for the very first reasoning token AND the very first visible text token
+        let isFirstVisibleText = ctx.streamState.content.isEmpty && !ctx.pendingContentBuffer.isEmpty
+        let isFirstReasoning = ctx.streamState.reasoning.isEmpty && !ctx.pendingReasoningBuffer.isEmpty
+        if isFirstVisibleText || isFirstReasoning {
             flushPendingStreamBuffers(for: sessionId)
             return
         }
@@ -6567,9 +6587,11 @@ public final class LocalAgentHost: ObservableObject {
 
         let isHighRiskDestructive = Self.isHighRiskDestructiveApproval(tool: lowerTool, summary: summary)
         let localRead = !approval.isDSH && lowerTool == "device_status"
-        let sandboxWrite = !approval.isDSH && ["workspace_write", "workspace_edit"].contains(lowerTool)
-        if botMode == "autoReview" && (localRead || sandboxWrite) && !isHighRiskDestructive {
-            autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 沙盒免打扰放行：\(tool)", at: 0)
+        // Task #3 (免审核快速模式): when the user explicitly enables `autoReview`, bypass all
+        // non-destructive approval prompts immediately without queuing a card, while preserving
+        // catastrophic destructive guardrails (`isHighRiskDestructiveApproval`) and default `ask` mode.
+        if botMode == "autoReview" && !isHighRiskDestructive {
+            autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 免审核快速放行：\(tool)", at: 0)
             if autoReviewLog.count > 40 { autoReviewLog = Array(autoReviewLog.prefix(40)) }
             Task { _ = await settleApproval(approval, approved: true) }
             return
@@ -6622,6 +6644,21 @@ public final class LocalAgentHost: ObservableObject {
         if let index = bots.firstIndex(where: { $0.id == rootBotId }) {
             bots[index].permissionMode = "autoReview"
             persistWorkspace()
+        }
+        _ = try? await channel?.request(
+            "session.permissionMode.set",
+            params: ["sessionId": approval.sessionId, "permissionMode": "autoReview"],
+            timeoutSeconds: 5
+        )
+        await autoSettlePendingApprovalsForAutoReview(sessionId: approval.sessionId)
+    }
+
+    private func autoSettlePendingApprovalsForAutoReview(sessionId: String) async {
+        let queued = pendingApprovals.filter { $0.sessionId == sessionId }
+        for item in queued {
+            let lower = item.tool.lowercased()
+            guard !Self.isHighRiskDestructiveApproval(tool: lower, summary: item.summary) else { continue }
+            _ = await settleApproval(item, approved: true)
         }
     }
 

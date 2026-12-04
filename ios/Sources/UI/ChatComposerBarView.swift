@@ -76,15 +76,17 @@ extension ChatView {
                         .foregroundStyle(DS.Color.accent)
                     Spacer()
                     Button {
-                        withAnimation(.easeInOut(duration: 0.16)) { isPlanMode = false }
+                        DSHaptics.impact(.soft)
+                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) { isPlanMode = false }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DS.Color.inkSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
                 }
-                .padding(.horizontal, 14)
+                .transition(reduceScrollMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .padding(.horizontal, DS.Space.md)
                 .padding(.vertical, 6)
                 .background(DS.Color.accent.opacity(0.09))
             }
@@ -139,7 +141,7 @@ extension ChatView {
                             .disabled(queueBusy || needsReview || !host.isSessionStreaming(activeSessionId) || !row.canSteer)
                             .font(.caption2.weight(.semibold))
                             .buttonStyle(.bordered)
-                            .tint(.orange)
+                            .tint(DS.Color.statusWarning)
                             Button {
                                 if let withdrawn = host.cancelQueuedSubmission(sessionId: activeSessionId, id: row.id) {
                                     input = withdrawn.restoringComposerText(input)
@@ -159,11 +161,12 @@ extension ChatView {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.caption)
-                                    .foregroundColor(.secondary)
+                                    .foregroundStyle(DS.Color.inkSecondary)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(DSPressableButtonStyle())
                             .accessibilityLabel("取消排队并退回输入框")
                         }
+                        .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(DS.Color.canvas)
@@ -192,49 +195,55 @@ extension ChatView {
                                                 .lineLimit(1)
                                                 .truncationMode(.middle)
                                             Text(ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
-                                                .font(.system(size: 10))
-                                                .foregroundStyle(.secondary)
+                                                .dsFont(.microBadge)
+                                                .foregroundStyle(DS.Color.inkSecondary)
                                         }
                                     }
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(DSPressableButtonStyle(scale: 0.97))
                                 .help("点击预览文件")
 
                                 #if canImport(PencilKit) && canImport(UIKit)
                                 if DSBotFileRenderer.isPicture(file.fileName) {
                                     Button {
+                                        DSHaptics.impact(.soft)
                                         markupAttachment = file
                                     } label: {
                                         Image(systemName: "pencil.tip.crop.circle")
                                             .font(.caption)
-                                            .foregroundColor(DS.Color.accent)
+                                            .foregroundStyle(DS.Color.accent)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(DSPressableButtonStyle())
                                     .help("圈图标注")
                                 }
                                 #endif
 
                                 Button {
-                                    attachedFiles.removeAll { $0.id == file.id }
+                                    DSHaptics.impact(.soft)
+                                    withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                                        attachedFiles.removeAll { $0.id == file.id }
+                                    }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.caption)
-                                        .foregroundColor(.secondary)
+                                        .foregroundStyle(DS.Color.inkSecondary)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(DSPressableButtonStyle())
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(DS.Color.canvas)
-                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                            .padding(.horizontal, DS.Space.sm)
+                            .padding(.vertical, DS.Space.xs)
+                            .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                                    .stroke(DS.Color.accent.opacity(0.22), lineWidth: 1)
+                                    .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                             )
+                            .dsElevation(.card)
+                            .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .animation(reduceScrollMotion ? nil : DS.Motion.micro, value: attachedFiles.map(\.id))
+                    .padding(.horizontal, DS.Space.s12)
+                    .padding(.vertical, DS.Space.xs)
                 }
                 .background(DS.Color.surface.opacity(0.75))
             }
@@ -242,22 +251,26 @@ extension ChatView {
                 HStack(spacing: 8) {
                     Image(systemName: "quote.bubble.fill")
                         .font(.caption)
-                        .foregroundColor(.indigo)
+                        .foregroundStyle(DS.Color.statusThinking)
                     Text("引用会话：\(ref.name)")
                         .font(.caption)
                         .lineLimit(1)
                     Spacer()
                     Button {
-                        referencedBot = nil
+                        DSHaptics.impact(.soft)
+                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                            referencedBot = nil
+                        }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(DS.Color.inkSecondary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(Color.indigo.opacity(0.08))
+                .padding(.horizontal, DS.Space.md)
+                .padding(.vertical, DS.Space.xs)
+                .background(DS.Color.statusThinking.opacity(0.08))
+                .transition(reduceScrollMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             VStack(spacing: 4) {
                 TextField(
@@ -271,15 +284,14 @@ extension ChatView {
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 2) {
                     Menu {
                         sessionActionGroups(ChatSessionMenu.composer(in: menuContext))
                     } label: {
-                        Label("添加", systemImage: "plus.circle.fill")
-                            .font(.subheadline.weight(.medium))
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(DS.Color.accent)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 44)
+                            .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
                     .menuOrder(.fixed)
@@ -296,15 +308,111 @@ extension ChatView {
                     } label: {
                         Text("/").font(.body.weight(.semibold).monospaced())
                             .foregroundStyle(DS.Color.accent)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(minWidth: 40, minHeight: DS.Space.minTap)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
                     .accessibilityLabel("会话快捷入口")
                     .disabled(!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                               && ChatSessionMenu.spotlightQueryToken(input) == nil)
                     // 2026-11-30 临时移除聊天输入框麦克风按钮，避免误触系统授权；
                     // 语音朗读等独立入口不受影响。
+
+                    // Task #5 & #3: Compact quick-action chips wired strictly to existing capabilities
+                    Button {
+                        guard !isLocked else { return }
+                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) { isPlanMode.toggle() }
+                        DSHaptics.impact(.soft)
+                    } label: {
+                        Image(systemName: isPlanMode ? "list.bullet.clipboard.fill" : "list.bullet.clipboard")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
+                            .frame(width: 30, height: 28)
+                            .background(isPlanMode ? DS.Color.accent : DS.Color.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                            .frame(minWidth: 36, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(DSPressableButtonStyle())
+                    .accessibilityLabel(isPlanMode ? "关闭计划模式" : "开启计划模式")
+
+                    if liveBot.permissionMode != "readOnly" {
+                        let isFastMode = liveBot.permissionMode == "autoReview"
+                        Button {
+                            guard !isLocked else { return }
+                            DSHaptics.impact(.soft)
+                            let nextMode = isFastMode ? "ask" : "autoReview"
+                            host.setPermissionMode(sessionId: activeSessionId, mode: nextMode)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: isFastMode ? "bolt.fill" : "shield")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                if isFastMode {
+                                    Text("免审核")
+                                        .dsFont(.microBadge)
+                                }
+                            }
+                            .foregroundStyle(isFastMode ? DS.Color.statusSuccess : DS.Color.inkTertiary)
+                            .padding(.horizontal, isFastMode ? 7 : 6)
+                            .frame(minHeight: 28)
+                            .background(isFastMode ? DS.Color.statusSuccess.opacity(0.12) : DS.Color.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(isFastMode ? DS.Color.statusSuccess.opacity(0.35) : DS.Color.hairline, lineWidth: DS.Border.hairline))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(DSPressableButtonStyle())
+                        .accessibilityLabel(isFastMode ? "免审核快速模式已开启，点按切回标准审批" : "开启免审核快速模式")
+                    }
+
+                    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if let retryReqId = host.retryRequests[activeSessionId],
+                           !host.submittingRetryIDs.contains(retryReqId) {
+                            Button {
+                                DSHaptics.impact(.light)
+                                let sid = activeSessionId
+                                Task { await host.retryModelStep(sessionId: sid, requestId: retryReqId) }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("重试")
+                                        .dsFont(.microBadge)
+                                }
+                                .foregroundStyle(DS.Color.statusWarning)
+                                .padding(.horizontal, 7)
+                                .frame(minHeight: 28)
+                                .background(DS.Color.statusWarning.opacity(0.12), in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(DSPressableButtonStyle())
+                            .accessibilityLabel("重试中断的模型步骤")
+                        } else if !host.isSessionStreaming(activeSessionId),
+                                  let interrupted = sessionMessages.last,
+                                  interrupted.role == "assistant",
+                                  interrupted.incomplete == true {
+                            Button {
+                                DSHaptics.impact(.soft)
+                                fillContinuationPrompt(after: interrupted)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "text.append")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("续写")
+                                        .dsFont(.microBadge)
+                                }
+                                .foregroundStyle(DS.Color.accent)
+                                .padding(.horizontal, 7)
+                                .frame(minHeight: 28)
+                                .background(DS.Color.accentSoft, in: Capsule())
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(DSPressableButtonStyle())
+                            .accessibilityLabel("从检查点填入续写提示")
+                        }
+                    }
+
                     Spacer(minLength: 4)
 
                     if host.isSessionStreaming(activeSessionId) {
@@ -334,6 +442,7 @@ extension ChatView {
                                     input = ""
                                     attachedFiles.removeAll()
                                     if referencesBySession[activeSessionId]?.sourceSessionID == queuedReference { referencedBot = nil }
+                                    DSHaptics.impact(.light)
                                 }
                             } label: {
                                 Label("排队发送", systemImage: "clock.arrow.circlepath")
@@ -348,6 +457,7 @@ extension ChatView {
                             if !busyText.isEmpty, attachedFiles.isEmpty, referencedBot == nil, !isPlanMode {
                                 Menu {
                                     Button("插话 · 引导当前回合") {
+                                        DSHaptics.impact(.light)
                                         let sessionId = activeSessionId
                                         let owner = composerGeneration
                                         let raw = input
@@ -400,6 +510,7 @@ extension ChatView {
                             let referenceID = referencesBySession[sessionId]?.sourceSessionID
                             let model = selectedModel
                             guard submittingSessionIDs.insert(sessionId).inserted else { return }
+                            DSHaptics.impact(.light)
                             followsLiveOutput = true
                             Task {
                                 defer { submittingSessionIDs.remove(sessionId) }
@@ -419,31 +530,39 @@ extension ChatView {
                         } label: {
                             Image(systemName: command == nil ? "arrow.up" : "return")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(canSend ? DS.Color.onAccent : .secondary)
+                                .foregroundStyle(canSend ? DS.Color.onAccent : DS.Color.inkTertiary)
                                 .frame(width: 30, height: 30)
                                 .background(
                                     Circle()
-                                        .fill(canSend ? DS.Color.accent : Color.secondary.opacity(0.18))
+                                        .fill(canSend ? DS.Color.accent : DS.Color.hairline)
                                 )
+                                .scaleEffect(canSend ? 1.0 : 0.94)
+                                .animation(reduceScrollMotion ? nil : DS.Motion.micro, value: canSend)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.93))
                         .disabled(host.isSessionStreaming(activeSessionId) || historyChangeInFlight.contains(activeSessionId) || !canSend)
                         .accessibilityLabel(command == nil ? "发送消息" : "执行会话指令")
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, DS.Space.s12)
             .padding(.vertical, 9)
-            .background(DS.Color.surface.opacity(0.88))
+            .background(composerFocused ? DS.Color.surfaceElevated : DS.Color.surface)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
+                    .strokeBorder(
+                        composerFocused ? DS.Color.accent.opacity(0.48) : DS.Color.hairline,
+                        lineWidth: composerFocused ? 1.0 : DS.Border.hairline
+                    )
+                    .animation(reduceScrollMotion ? nil : DS.Motion.micro, value: composerFocused)
             )
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 4)
+            .dsElevation(composerFocused ? .floating : .card)
+            .padding(.horizontal, DS.Space.sm)
+            .padding(.top, DS.Space.xs)
+            .padding(.bottom, DS.Space.s4)
             .background(DS.Color.canvas)
 
         }
@@ -589,13 +708,17 @@ struct ChatStopButton: View {
 
     var body: some View {
         let stopping = stream.phase == .cancelling
-        Button(action: stop) {
+        Button {
+            DSHaptics.impact(.medium)
+            stop()
+        } label: {
             Image(systemName: stopping ? "stop.circle" : "stop.circle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(stopping ? Color.secondary : DS.Color.statusDanger)
+                .foregroundStyle(stopping ? DS.Color.inkTertiary : DS.Color.statusDanger)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(DSPressableButtonStyle(scale: 0.93))
         .accessibilityLabel(stopping ? "正在停止" : "停止生成")
         .disabled(stopping)
     }

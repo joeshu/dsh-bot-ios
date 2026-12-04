@@ -69,7 +69,7 @@ export function mountIOSPythonTool(ctx) {
           sessionId: bridgeCtx.botId,
           turnId: bridgeCtx.turnId,
           isGroup: bridgeCtx.isGroup,
-        }, timeoutMs + 25_000, exec.signal)
+        }, timeoutMs + 25_000 + 10 * 60 * 1000, exec.signal)
         const changed = diffWorkspaceArtifacts(filesDir, beforeArtifacts)
         return { output: appendArtifactSummary(String(result.output ?? ''), changed) }
       }

@@ -3332,6 +3332,24 @@ rpc.handle('approval.respond', async ({ approvalId, sessionId, turnId, approved,
   return { found: true, outcome: resolved }
 })
 
+rpc.handle('session.permissionMode.set', async ({ sessionId, permissionMode } = {}) => {
+  const normalized = ['ask', 'autoReview', 'readOnly'].includes(permissionMode) ? permissionMode : null
+  if (!normalized || typeof sessionId !== 'string' || !sessionId.trim()) {
+    return { updated: false }
+  }
+  const scoped = dshSessionId(sessionId)
+  const active = runtime.activeTurns.get(scoped)
+  if (active && !active.done) {
+    active.permissionMode = normalized
+  }
+  const rootBotId = sessionId.split(':')[0]
+  const existingPolicy = runtime.botPolicies?.get(rootBotId)
+  if (existingPolicy) {
+    existingPolicy.permissionMode = normalized
+  }
+  return { updated: true, activeTurnUpdated: Boolean(active && !active.done), permissionMode: normalized }
+})
+
 rpc.handle('user-question.respond', async ({ questionId, sessionId, turnId, answers }) => {
   const pending = runtime.pendingUserQuestions.get(String(questionId ?? ''))
   if (!pending || pending.sessionId !== sessionId || pending.turnId !== turnId || !Array.isArray(answers)) {

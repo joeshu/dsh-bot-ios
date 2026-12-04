@@ -276,6 +276,16 @@ struct ChatTrajectoryView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 stepTitle(item)
                                 stepStatus(item: item, color: statusColor)
+                                if item.phase == "error" || item.phase == "failed" {
+                                    let intent = ToolIntentPresenter.present(item)
+                                    if let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
+                                    Text(reason)
+                                        .dsFont(.captionRegular)
+                                        .foregroundStyle(DS.Color.statusDanger)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -300,7 +310,14 @@ struct ChatTrajectoryView: View {
                     trajectoryDetail(item)
                 }
             }
-            .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .strokeBorder(
+                        (item.phase == "error" || item.phase == "failed") ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline,
+                        lineWidth: DS.Border.hairline
+                    )
+            )
         }
     }
 
@@ -1020,7 +1037,7 @@ struct MessageWorkspaceFileCards: View {
             }
         }()
         return Text(badgeText)
-            .font(.system(size: 9, weight: .bold, design: .rounded))
+            .dsFont(.microBadge)
             .foregroundStyle(.white)
             .frame(width: 34, height: 34)
             .background(color.gradient)

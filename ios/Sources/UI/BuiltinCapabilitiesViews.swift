@@ -20,33 +20,70 @@ public struct SubagentSettingsView: View {
     public var body: some View {
         Form {
             Section {
-                Toggle("启用子智能体工具", isOn: $host.subagentEnabled)
+                DSSettingsToggleRow(
+                    title: "启用子智能体工具",
+                    subtitle: "允许主 Agent 在复杂任务中拆分并行子智能体协同执行。",
+                    isOn: $host.subagentEnabled
+                )
+            } header: {
+                settingsSectionHeader("基础开关")
             }
 
             Section {
                 Stepper("最大递归深度：\(maxDepth)", value: $maxDepth, in: 0...3)
+                    .dsFont(.intentTitle)
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .frame(minHeight: DS.Space.minTap)
+                    .onChange(of: maxDepth) { _ in DSHaptics.impact(.soft) }
                 Stepper("并行数量上限：\(maxActive)", value: $maxActive, in: 1...8)
+                    .dsFont(.intentTitle)
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .frame(minHeight: DS.Space.minTap)
+                    .onChange(of: maxActive) { _ in DSHaptics.impact(.soft) }
             } header: {
-                Text("运行限制")
+                settingsSectionHeader("运行限制")
             } footer: {
                 Text("深度 0 禁用子智能体，1 只允许主 Agent 创建。达到数量上限时不再启动新的子智能体，主 Agent 不计入。")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkTertiary)
             }
 
             Section {
-                Toggle("允许 Agent 为子智能体选择模型", isOn: $modelSelection)
+                DSSettingsToggleRow(
+                    title: "允许 Agent 为子智能体选择模型",
+                    subtitle: "关闭时子智能体使用默认模型或继承父 Agent 的模型。",
+                    isOn: $modelSelection
+                )
             } header: {
-                Text("模型选择")
-            } footer: {
-                Text("关闭时子智能体使用默认模型或继承父 Agent 的模型。")
+                settingsSectionHeader("模型选择")
             }
 
             if !status.isEmpty {
                 Section {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: DS.Space.sm) {
+                        Text(status)
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                        Spacer(minLength: DS.Space.xs)
+                        Button {
+                            DSHaptics.impact(.soft)
+                            status = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(DS.Color.inkTertiary)
+                        }
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.92))
+                        .accessibilityLabel("清除操作状态提示")
+                    }
+                } header: {
+                    settingsSectionHeader("操作状态")
                 }
             }
         }
-        .navigationTitle("子智能体")
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
+        .navigationTitle("子智能体 (Subagent)")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -84,33 +121,71 @@ public struct WebSearchSettingsView: View {
 
     public var body: some View {
         Form {
-            Section("网页搜索提供方") {
-                Toggle("启用 DeepSeek 网页搜索", isOn: $host.webSearchEnabled)
-                    .disabled(!host.usesOfficialModels)
+            Section {
+                DSSettingsToggleRow(
+                    title: "启用 DeepSeek 网页搜索",
+                    subtitle: "按查询逐次审批后执行联网检索。",
+                    isOn: $host.webSearchEnabled
+                )
+                .disabled(!host.usesOfficialModels)
                 LabeledContent("网页抓取", value: "每次访问需批准")
+                    .dsFont(.intentTitle)
+                    .frame(minHeight: DS.Space.minTap)
                 if !host.usesOfficialModels {
-                    Text("DeepSeek 网页搜索需要官方 API 地址（api.deepseek.com）。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    DSSettingsEmptyCard(
+                        icon: "lock.shield",
+                        title: "需要 DeepSeek 官方 API 地址",
+                        subtitle: "当前使用自定义端点，DeepSeek 网页搜索需切换回官方地址（api.deepseek.com）后开启。",
+                        tint: DS.Color.statusWarning
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 }
+            } header: {
+                settingsSectionHeader("网页搜索提供方")
             }
 
             Section {
                 Stepper("单次返回条数：\(searchCount)", value: $searchCount, in: 1...20)
-                Toggle("发送原始问题上下文", isOn: $sendOriginalQuestion)
+                    .dsFont(.intentTitle)
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .frame(minHeight: DS.Space.minTap)
+                    .onChange(of: searchCount) { _ in DSHaptics.impact(.soft) }
+                DSSettingsToggleRow(
+                    title: "发送原始问题上下文",
+                    subtitle: "默认关闭。开启后原始问题会压缩空白并截取前 128 字符，审批卡片将展示实际发送内容。",
+                    isOn: $sendOriginalQuestion
+                )
             } header: {
-                Text("搜索参数与隐私")
-            } footer: {
-                Text("默认关闭「发送原始问题上下文」。开启后，原始问题会压缩空白并截取前 128 个字符；审批卡片会展示实际发送的上下文。")
+                settingsSectionHeader("搜索参数与隐私")
             }
 
             if !status.isEmpty {
                 Section {
-                    Text(status).font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: DS.Space.sm) {
+                        Text(status)
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .accessibilityAddTraits(.updatesFrequently)
+                        Spacer(minLength: DS.Space.xs)
+                        Button {
+                            DSHaptics.impact(.soft)
+                            status = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(DS.Color.inkTertiary)
+                        }
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.92))
+                        .accessibilityLabel("清除操作状态提示")
+                    }
+                } header: {
+                    settingsSectionHeader("操作状态")
                 }
             }
         }
-        .navigationTitle("网页搜索与获取")
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
+        .navigationTitle("网页搜索与抓取")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -132,35 +207,60 @@ public struct WebSearchSettingsView: View {
 
 public struct SmartRecommendationsSettingsView: View {
     @ObservedObject var host: LocalAgentHost
+    @State private var status = ""
 
     public var body: some View {
         Form {
             Section {
-                HStack(spacing: 12) {
+                HStack(spacing: DS.Space.s12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            .fill(Color.indigo.opacity(0.14))
-                            .frame(width: 48, height: 48)
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.title2)
-                            .foregroundStyle(.indigo)
+                            .fill(DS.Color.statusThinking.opacity(0.14))
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "sparkles.rectangle.stack.fill")
+                            .font(.title3)
+                            .foregroundStyle(DS.Color.statusThinking)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("个性化推荐与操作卡片").font(.headline)
+                    VStack(alignment: .leading, spacing: DS.Space.s4) {
+                        Text("上下文操作推荐卡片")
+                            .dsFont(.intentTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
                         Text("v\(host.appVersion)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
+                            .dsFont(.metaMono)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .padding(.horizontal, DS.Space.xs)
                             .padding(.vertical, 2)
-                            .background(Color(.tertiarySystemFill))
-                            .clipShape(Capsule())
+                            .background(DS.Color.surface, in: Capsule())
                     }
                     Spacer()
-                    Toggle("", isOn: $host.smartActionCardsEnabled).labelsHidden()
+                    DSStatusBadge(
+                        host.smartActionCardsEnabled ? "已开启" : "已停用",
+                        color: host.smartActionCardsEnabled ? DS.Color.statusSuccess : DS.Color.inkTertiary
+                    )
                 }
-                Text("在助手回答下方自动展示上下文操作卡片：长回复一键压缩或存为记忆、代码片段一键存为工作区文件、以及旁白追问快捷入口。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+
+                DSSettingsToggleRow(
+                    title: "启用上下文操作推荐卡片",
+                    subtitle: "在助手回答下方自动展示上下文操作卡片：长回复一键压缩或存为记忆、代码片段一键存为工作区文件、以及旁白追问快捷入口。",
+                    isOn: $host.smartActionCardsEnabled
+                )
+                .onChange(of: host.smartActionCardsEnabled) { enabled in
+                    status = enabled ? "已开启上下文操作推荐卡片。" : "已停用上下文操作推荐卡片。"
+                }
+            } header: {
+                settingsSectionHeader("概览与开关")
+            }
+
+            if !status.isEmpty {
+                Section {
+                    Text(status)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                } header: {
+                    settingsSectionHeader("操作状态")
+                }
             }
 
             Section {
@@ -168,34 +268,42 @@ public struct SmartRecommendationsSettingsView: View {
                 componentRow(title: "记忆与压缩建议", detail: "长对话自动提示存入 Bot 记忆或 /compact 压缩上下文", active: host.smartActionCardsEnabled)
                 componentRow(title: "工作区与沙盒联动", detail: "检测到代码片段时一键导出到工作区文件", active: host.smartActionCardsEnabled)
             } header: {
-                Text("包含的组件")
-            } footer: {
-                Text("共 3 个 · \(host.smartActionCardsEnabled ? 3 : 0) 运行中")
+                settingsSectionHeader("包含的组件", subtitle: "共 3 个 · \(host.smartActionCardsEnabled ? 3 : 0) 已开启")
             }
 
-            Section("高级") {
+            Section {
                 LabeledContent("包名", value: "@dsbot/ios-smart-action-cards")
                 LabeledContent("代码来源", value: "内置")
                 LabeledContent("当前版本", value: host.appVersion)
+            } header: {
+                settingsSectionHeader("高级")
             }
         }
-        .navigationTitle("个性化推荐")
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
+        .navigationTitle("上下文操作推荐卡片")
         .navigationBarTitleDisplayMode(.inline)
     }
 
     private func componentRow(title: String, detail: String, active: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.weight(.semibold))
-            Text(detail).font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 5) {
+        VStack(alignment: .leading, spacing: DS.Space.s4) {
+            Text(title)
+                .dsFont(.intentTitle)
+                .foregroundStyle(DS.Color.inkPrimary)
+            Text(detail)
+                .dsFont(.captionRegular)
+                .foregroundStyle(DS.Color.inkSecondary)
+            HStack(spacing: DS.Space.xs) {
                 Circle()
-                    .fill(active ? DS.Color.statusSuccess : Color.secondary)
+                    .fill(active ? DS.Color.statusSuccess : DS.Color.inkTertiary)
                     .frame(width: 7, height: 7)
-                Text(active ? "运行中" : "已关闭")
-                    .font(.caption)
-                    .foregroundStyle(active ? DS.Color.statusSuccess : .secondary)
+                Text(active ? "已开启" : "已停用")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(active ? DS.Color.statusSuccess : DS.Color.inkTertiary)
             }
         }
-        .padding(.vertical, 3)
+        .frame(minHeight: DS.Space.minTap, alignment: .leading)
+        .padding(.vertical, DS.Space.xxs)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -884,7 +884,7 @@ public struct ChatView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: isTakeoverActive ? (browserController.needsHumanTakeover ? "hand.raised.fill" : "lock.fill") : (browserController.isLoading ? "globe.badge.chevron.backward" : "safari.fill"))
                                     .font(.caption)
-                                    .foregroundStyle(isTakeoverActive ? .orange : DS.Color.accent)
+                                    .foregroundStyle(isTakeoverActive ? DS.Color.statusWarning : DS.Color.accent)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(browserController.needsHumanTakeover
                                          ? "内置浏览器 · 需要你手动接管"
@@ -904,13 +904,13 @@ public struct ChatView: View {
                                 Spacer()
                                 Text(browserController.needsHumanTakeover ? "立即接管" : (browserController.isHumanControlling ? "继续操作" : "查看 / 接管"))
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(isTakeoverActive ? .orange : DS.Color.accent)
+                                    .foregroundStyle(isTakeoverActive ? DS.Color.statusWarning : DS.Color.accent)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(isTakeoverActive ? Color.orange.opacity(0.14) : DS.Color.surface)
+                            .padding(.horizontal, DS.Space.md)
+                            .padding(.vertical, DS.Space.xs)
+                            .background(isTakeoverActive ? DS.Color.statusWarning.opacity(0.14) : DS.Color.surfaceElevated)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.98))
                     }
                     if topPill == .outline { conversationReadingPill(proxy: proxy) }
                     conversationScrollRegion(proxy: proxy, timeline: timeline)
@@ -1086,6 +1086,7 @@ public struct ChatView: View {
                     .transition(reduceScrollMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(reduceScrollMotion ? nil : DS.Motion.dock, value: ChatSessionMenu.spotlightQueryToken(input) != nil && composerFocused)
             .sheet(isPresented: $showsTrajectory) {
                 if !isLocked && !isPrivateSnapshotShielded {
                     trajectorySheet(using: proxy)
@@ -1204,15 +1205,24 @@ public struct ChatView: View {
             if let continuation {
                 Button {
                     guard activeSessionId == session, !isLocked, host.retryRequests[session] == nil else { return }
+                    DSHaptics.impact(.soft)
                     showsTrajectory = false
                     fillContinuationPrompt(after: continuation)
                 } label: {
                     Label("原执行已结束 · 填入续写提示", systemImage: "text.cursor")
-                        .font(.footnote.weight(.semibold))
-                        .frame(minHeight: 44)
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(DS.Color.accent)
+                        .padding(.horizontal, DS.Space.md)
+                        .frame(minHeight: DS.Space.minTap)
+                        .background(DS.Color.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        .dsElevation(.card)
                 }
+                .buttonStyle(DSPressableButtonStyle())
+                .padding(.bottom, DS.Space.xs)
             }
         }
+        .background(DS.Color.canvas)
         .presentationDetents([.fraction(0.58), .large])
         .presentationDragIndicator(.visible)
         .sheet(item: $trajectoryFullTool) { activity in
@@ -1225,7 +1235,7 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: DS.Space.md) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
@@ -1276,7 +1286,18 @@ public struct ChatView: View {
         ))
         .onPreferenceChange(ChatBottomDistance.self) { value in
             guard activeSessionId == targetId else { return }
-            bottomDistance = value
+            // Task #4: Quantize bottomDistance updates so 60-120fps scrolling does not re-evaluate
+            // ChatView.body on every sub-pixel frame; always update immediately across the 36pt threshold.
+            switch (bottomDistance, value) {
+            case (nil, nil):
+                return
+            case (let old?, let next?):
+                let crossedThreshold = (old < 36) != (next < 36)
+                if !crossedThreshold && abs(old - next) < 16 { return }
+                bottomDistance = next
+            default:
+                bottomDistance = value
+            }
         }
         .onPreferenceChange(ChatVisibleMessage.self) { candidate in
             guard activeSessionId == targetId, !followsLiveOutput, !liveBot.isPrivate,
@@ -1397,6 +1418,23 @@ public struct ChatView: View {
                 ChatPublicReadingPositions.shared.remember(nil, for: targetId)
             }
         }
+        .onChange(of: composerFocused) { focused in
+            guard focused, activeSessionId == targetId, followsLiveOutput,
+                  pendingSearchMessageID == nil, pendingReaderMessageID == nil else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 140_000_000)
+                guard !Task.isCancelled, composerFocused, activeSessionId == targetId, followsLiveOutput else { return }
+                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                    proxy.scrollTo("chat_bottom", anchor: .bottom)
+                }
+            }
+        }
+        .onChange(of: measuredApprovalDockHeight) { height in
+            guard (height > 0 || host.isSessionStreaming(targetId)),
+                  activeSessionId == targetId, followsLiveOutput, !isLocked,
+                  pendingSearchMessageID == nil, pendingReaderMessageID == nil else { return }
+            requestTailScroll(using: proxy)
+        }
         .onDisappear {
             if activeSessionId == targetId {
                 pendingFollowResume?.cancel()
@@ -1420,13 +1458,58 @@ public struct ChatView: View {
         }
 
         if host.loadingHistoryIDs.contains(activeSessionId) {
-            HStack {
-                Spacer()
-                ProgressView("正在读取持久记录…")
-                    .font(.caption)
-                Spacer()
+            if sessionMessages.isEmpty {
+                VStack(alignment: .leading, spacing: DS.Space.sm) {
+                    HStack(spacing: DS.Space.xs) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(DS.Color.inkSecondary)
+                        Text("正在读取持久记录…")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                            .fill(DS.Color.hairline)
+                            .frame(maxWidth: 220, minHeight: 10, maxHeight: 10)
+                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                            .fill(DS.Color.hairline)
+                            .frame(maxWidth: .infinity, minHeight: 10, maxHeight: 10)
+                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                            .fill(DS.Color.hairline)
+                            .frame(maxWidth: 160, minHeight: 10, maxHeight: 10)
+                    }
+                    .accessibilityHidden(true)
+                }
+                .padding(DS.Space.md)
+                .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                        .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                )
+                .padding(.vertical, DS.Space.xs)
+                .transition(.opacity)
+            } else {
+                HStack {
+                    Spacer()
+                    HStack(spacing: DS.Space.xs) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(DS.Color.inkSecondary)
+                        Text("正在加载更早记录…")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                    }
+                    .padding(.horizontal, DS.Space.sm)
+                    .padding(.vertical, DS.Space.xs)
+                    .background(DS.Color.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    Spacer()
+                }
+                .padding(.vertical, DS.Space.xs)
+                .transition(.opacity)
             }
-            .padding(.vertical, 6)
         } else if let historyError {
             DSBannerCard(
                 icon: "exclamationmark.circle.fill",
@@ -1445,12 +1528,20 @@ public struct ChatView: View {
             HStack {
                 Spacer()
                 Button {
+                    DSHaptics.impact(.soft)
                     Task { await loadHistory(older: true, using: proxy) }
                 } label: {
                     Label("加载更早记录", systemImage: "clock.arrow.circlepath")
-                        .font(.caption.weight(.medium))
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, DS.Space.sm)
+                        .frame(minHeight: 34)
+                        .background(DS.Color.surfaceElevated, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        .dsElevation(.card)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(DSPressableButtonStyle())
+                .frame(minHeight: DS.Space.minTap)
                 Spacer()
             }
         }
@@ -1584,6 +1675,7 @@ public struct ChatView: View {
                 guard activeSessionId == ownerSession else { return }
                 scrollToBottomIfFollowing(proxy: proxy)
             }
+            .id("stream-\(ownerSession)-\(live.turnId ?? "active")")
         }
     }
 
@@ -1628,13 +1720,35 @@ public struct ChatView: View {
                             || (host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling))
                         .id(request.id)
                     } else {
-                        Label("本话题没有待处理请求", systemImage: "checkmark.circle")
-                            .foregroundStyle(.secondary)
+                        VStack(spacing: DS.Space.sm) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(DS.Color.statusSuccess)
+                                .frame(width: 48, height: 48)
+                                .background(DS.Color.statusSuccess.opacity(0.12), in: Circle())
+                            Text("本话题没有待处理请求")
+                                .dsFont(.navTitle)
+                                .foregroundStyle(DS.Color.inkPrimary)
+                            Text("新的工具审批或提问请求会实时出现在输入框上方。")
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, DS.Space.xl)
+                        .padding(.horizontal, DS.Space.md)
+                        .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                        )
+                        .dsElevation(.card)
                     }
                 }
-                .padding()
+                .padding(DS.Space.md)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(DS.Color.canvas)
             .navigationTitle(remaining > 0 ? "会话待办（\(remaining)）" : "会话待办")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { activeSheet = nil } } }
@@ -1716,10 +1830,10 @@ public struct ChatView: View {
             flowStatusRow("部分会话历史待补读", icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
         } else if host.lastCancelledSessionId == sessionId {
-            flowStatusRow("已停止生成", icon: "stop.circle", tint: Color.secondary)
+            compactFlowStatusChip("已停止生成", icon: "stop.circle", tint: DS.Color.inkTertiary)
         } else if let last = sessionMessages.last, last.role == "assistant",
                   last.sequence != nil, last.incomplete != true, last.historyPreview != true {
-            flowStatusRow("本轮已完成", icon: "checkmark.circle", tint: DS.Color.statusRunning)
+            compactFlowStatusChip("本轮已完成", icon: "checkmark.circle.fill", tint: DS.Color.statusSuccess)
         }
     }
 
@@ -1762,6 +1876,26 @@ public struct ChatView: View {
         }
     }
 
+    private func compactFlowStatusChip(_ text: String, icon: String, tint: Color) -> some View {
+        HStack {
+            HStack(spacing: DS.Space.xxs) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(text)
+                    .dsFont(.microBadge)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, DS.Space.sm)
+            .padding(.vertical, 4)
+            .background(tint.opacity(0.08), in: Capsule())
+            .overlay(Capsule().strokeBorder(tint.opacity(0.18), lineWidth: DS.Border.hairline))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DS.Space.md)
+        .padding(.vertical, 3)
+        .transition(.opacity)
+    }
+
     @ViewBuilder
     private var conversationFooterNotices: some View {
         if let budgetWarn = CostBudgetGovernor.shared.activeBudgetWarning {
@@ -1783,13 +1917,16 @@ public struct ChatView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                 Button {
-                    actionStatus = ""
+                    DSHaptics.impact(.soft)
+                    withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                        actionStatus = ""
+                    }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(DS.Color.inkTertiary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
@@ -1807,7 +1944,7 @@ public struct ChatView: View {
             return [
                 ("target", DS.Color.accent, "先对齐本次群目标并拆解阶段"),
                 ("checklist", DS.Color.statusSuccess, "查看当前群待办清单"),
-                ("person.2.wave.2", .indigo, "@Architect 帮我审查最新架构"),
+                ("person.2.wave.2", DS.Color.statusThinking, "@Architect 帮我审查最新架构"),
             ]
         } else if bot.isPrivate {
             return [
@@ -1821,55 +1958,63 @@ public struct ChatView: View {
             ]
         } else if liveBot.agentPreset == "ptc-python" {
             return [
-                ("chart.xyaxis.line", .teal, "用 Python 进行蒙特卡洛模拟并输出统计摘要"),
+                ("chart.xyaxis.line", DS.Color.statusRunning, "用 Python 进行蒙特卡洛模拟并输出统计摘要"),
                 ("tablecells", DS.Color.accent, "分析工作区文件并用 Python 处理数据"),
             ]
         } else if liveBot.agentPreset == "cordis" {
             return [
-                ("wrench.and.screwdriver", .indigo, "检查当前 DSH 运行时已注册的工具与 Cordis 服务"),
+                ("wrench.and.screwdriver", DS.Color.statusThinking, "检查当前 DSH 运行时已注册的工具与 Cordis 服务"),
                 ("doc.badge.gearshape", DS.Color.accent, "帮我在工作区编写一个示例 SKILL.md 并校验格式"),
             ]
         } else if liveBot.agentPreset == "redteam" {
             return [
                 ("shield.lefthalf.filled", DS.Color.statusDanger, "查看当前授权红队演练台的资产与阶段进度"),
-                ("list.bullet.clipboard", .orange, "汇总当前演练发现并生成待复核清单"),
+                ("list.bullet.clipboard", DS.Color.statusWarning, "汇总当前演练发现并生成待复核清单"),
             ]
         }
         return [
-            ("chart.bar.doc.horizontal", .purple, "用 Python 分析数据并整理统计结果"),
-            ("terminal", .teal, "用 Python 或 Alpine 终端检查工作区 files/ 文件"),
+            ("chart.bar.doc.horizontal", DS.Color.statusThinking, "用 Python 分析数据并整理统计结果"),
+            ("terminal", DS.Color.statusRunning, "用 Python 或 Alpine 终端检查工作区 files/ 文件"),
             ("sparkles", DS.Color.accent, "帮我拟一份清晰的行动计划与时间表"),
         ]
     }
 
     private var emptyWelcomeView: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: DS.Space.md) {
             ZStack {
                 Circle()
-                    .fill(DS.Style.botAvatarColor(liveBot).opacity(0.14))
-                    .frame(width: 74, height: 74)
+                    .fill(DS.Style.botAvatarColor(liveBot).opacity(0.12))
+                    .frame(width: 78, height: 78)
+                    .overlay(Circle().strokeBorder(DS.Style.botAvatarColor(liveBot).opacity(0.22), lineWidth: DS.Border.hairline))
                 DSBotAvatar(
                     initials: liveBot.name,
                     color: DS.Style.botAvatarColor(liveBot),
                     isPrivate: liveBot.isPrivate,
                     size: 58
                 )
+                .dsElevation(.card)
             }
 
-            VStack(spacing: 4) {
+            VStack(spacing: DS.Space.s4) {
                 Text(liveBot.name)
                     .font(typography.headingFont(level: 1))
+                    .foregroundStyle(DS.Color.inkPrimary)
                 Text(liveBot.roleLabel)
-                    .font(typography.metaCaptionFont)
-                    .foregroundColor(.secondary)
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkSecondary)
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: DS.Space.xs) {
                 DSPresetBadge(presetId: liveBot.agentPreset, label: host.agentPresetName(liveBot.agentPreset))
-                DSStatusBadge(liveBot.permissionModeLabel, color: .secondary, icon: "checkmark.shield")
+                DSStatusBadge(liveBot.permissionModeLabel, color: DS.Color.inkSecondary, icon: "checkmark.shield")
             }
 
-            VStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: DS.Space.s8) {
+                Text("快速开始")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .padding(.horizontal, DS.Space.s4)
+
                 ForEach(starterPrompts, id: \.text) { item in
                     Button {
                         guard input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
@@ -1877,7 +2022,7 @@ public struct ChatView: View {
                         composerFocused = true
                         DSHaptics.impact(.light)
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: DS.Space.sm) {
                             Image(systemName: item.icon)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(item.tint)
@@ -1886,23 +2031,23 @@ public struct ChatView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                             Text(item.text)
                                 .font(typography.chatBodyFont)
-                                .foregroundColor(.primary)
+                                .foregroundStyle(DS.Color.inkPrimary)
                                 .multilineTextAlignment(.leading)
-                            Spacer(minLength: 4)
+                            Spacer(minLength: DS.Space.s4)
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(.secondary)
+                                .foregroundStyle(DS.Color.inkTertiary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(DS.Color.surface.opacity(0.85))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                        .padding(.horizontal, DS.Space.s12)
+                        .padding(.vertical, DS.Space.sm)
+                        .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
+                                .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                         )
+                        .dsElevation(.card)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.98))
                 }
             }
             .padding(.top, 8)
@@ -1915,25 +2060,30 @@ public struct ChatView: View {
     private func messageRow(_ msg: ChatMessageItem, stepNumbers: [String: Int],
                             showsIdentity: Bool, showsReplyActions: Bool) -> some View {
         let isUser = msg.role == "user"
-        VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: 6) {
+        VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: DS.Space.xs) {
             if isUser {
-                HStack(spacing: 6) {
-                    Text("你").font(typography.metaCaptionFont.weight(.semibold))
-                    Text(msg.timestamp.formatted(date: .omitted, time: .shortened)).font(typography.metaCaptionFont)
-                }.foregroundStyle(.secondary)
+                HStack(spacing: DS.Space.xs) {
+                    Text("你")
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                    Text(msg.timestamp.formatted(date: .omitted, time: .shortened))
+                        .font(DS.Font.metaMono)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                }
             } else if showsIdentity {
                 ChatAssistantIdentity(name: liveBot.name, timestamp: msg.timestamp)
             }
 
             if msg.incomplete == true && msg.retried != true {
-                HStack(spacing: 8) {
+                HStack(spacing: DS.Space.s8) {
                     DSStatusBadge("回复未完成", color: DS.Color.statusWarning, icon: "exclamationmark.circle")
                     if !isUser && !host.isSessionStreaming(activeSessionId) && msg.id == sessionMessages.last?.id {
                         Button {
+                            DSHaptics.impact(.soft)
                             fillContinuationPrompt(after: msg)
                         } label: {
                             Label("填入续写提示", systemImage: "play.circle.fill")
-                                .font(.caption.weight(.semibold))
+                                .dsFont(.captionSemibold)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
@@ -1954,7 +2104,8 @@ public struct ChatView: View {
                     activeSheet = .history(.message(msg))
                 } label: {
                     Label("查看完整消息", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.accent)
                 }
             }
 

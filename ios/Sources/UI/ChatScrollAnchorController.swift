@@ -93,30 +93,35 @@ extension ChatView {
 
     @ViewBuilder
     func jumpToLatestRow(proxy: ScrollViewProxy) -> some View {
-        if !followsLiveOutput && (!sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId)) {
+        let isAwayFromBottom = bottomDistance.map { $0 >= 36 } ?? true
+        if !followsLiveOutput && (isAwayFromBottom || newProgressWhileReading)
+            && (!sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId)) {
             Button {
+                DSHaptics.impact(.soft)
                 cancelHeadingScroll()
                 activeSectionTitle = ""
                 followsLiveOutput = true
-                withAnimation(reduceScrollMotion ? nil : .easeOut(duration: 0.2)) {
+                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
                     proxy.scrollTo("chat_bottom", anchor: .bottom)
                 }
             } label: {
                 Label(newProgressWhileReading ? "有新进展 · 回到最新"
                       : host.isSessionStreaming(activeSessionId) ? "回到生成中" : "回到最新",
                       systemImage: "arrow.down")
-                    .font(typography.metaCaptionFont.weight(.semibold))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.accent)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.2), lineWidth: 0.5))
+                    .padding(.horizontal, DS.Space.md)
+                    .frame(minHeight: DS.Space.minTap)
+                    .dsLiquidGlass(in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
                     .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DSPressableButtonStyle())
             .accessibilityHint("跳到底部并继续跟随新回复")
-            .padding(.trailing, 18)
-            .padding(.bottom, 10)
+            .dsElevation(.floating)
+            .padding(.trailing, DS.Space.md)
+            .padding(.bottom, DS.Space.s12)
+            .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
         }
     }
 
@@ -148,7 +153,8 @@ extension ChatView {
     }
 
     func scrollToBottomIfFollowing(proxy: ScrollViewProxy) {
-        guard host.isSessionStreaming(activeSessionId) else { return }
+        guard host.isSessionStreaming(activeSessionId),
+              host.liveStream(for: activeSessionId).phase != .cancelling else { return }
         if followsLiveOutput { requestTailScroll(using: proxy, streaming: true) }
         else if !newProgressWhileReading { newProgressWhileReading = true }
     }
@@ -218,7 +224,7 @@ extension ChatView {
                         cancelHeadingScroll()
                         followsLiveOutput = false
                         activeSectionTitle = ""
-                        withAnimation(reduceScrollMotion ? nil : .easeOut(duration: 0.2)) {
+                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
                             proxy.scrollTo(reply.id, anchor: .top)
                         }
                     },
@@ -287,7 +293,7 @@ extension ChatView {
                 activeSectionTitle = ""
                 return
             }
-            withAnimation(reduceScrollMotion ? nil : .easeOut(duration: 0.2)) {
+            withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
                 proxy.scrollTo(target, anchor: .top)
             }
         }
@@ -306,7 +312,7 @@ extension ChatView {
             guard activeSessionId == session, !isLocked else { return }
             defer { restoringReaderPosition = false }
             guard !followsLiveOutput else { return }
-            withAnimation(reduceScrollMotion ? nil : .easeInOut(duration: 0.25)) {
+            withAnimation(reduceScrollMotion ? nil : DS.Motion.expand) {
                 proxy.scrollTo(messageID, anchor: .center)
             }
         }

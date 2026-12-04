@@ -85,6 +85,7 @@ struct ChatSessionQuickPalette: View {
                 .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                 .allowsHitTesting(false)
         }
+        .dsElevation(.floating)
         .padding(.horizontal, DS.Space.sm)
         .padding(.bottom, DS.Space.xs)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: activeDrilldown)

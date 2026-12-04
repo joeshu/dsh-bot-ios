@@ -197,7 +197,7 @@ public struct UsageDashboardView: View {
                 }
             }
         }
-        .navigationTitle("用量与成本")
+        .navigationTitle("用量与预算")
         .task(id: dimension) { await reload(dimension) }
         .refreshable { await reload(dimension) }
     }

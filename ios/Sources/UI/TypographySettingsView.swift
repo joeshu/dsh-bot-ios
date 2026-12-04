@@ -46,6 +46,7 @@ public final class DSTypographySettings: ObservableObject {
         static let metaCaptionSize = "dsbot.typography.metaCaptionSize"
         static let lineSpacing = "dsbot.typography.lineSpacing"
         static let fontDesign = "dsbot.typography.fontDesign"
+        static let followDynamicType = "dsbot.typography.followDynamicType"
     }
 
     @Published public var chatBodySize: Double {
@@ -72,6 +73,9 @@ public final class DSTypographySettings: ObservableObject {
     @Published public var fontDesign: DSFontDesignOption {
         didSet { UserDefaults.standard.set(fontDesign.rawValue, forKey: Keys.fontDesign) }
     }
+    @Published public var followDynamicType: Bool {
+        didSet { UserDefaults.standard.set(followDynamicType, forKey: Keys.followDynamicType) }
+    }
 
     private init() {
         let d = UserDefaults.standard
@@ -88,35 +92,45 @@ public final class DSTypographySettings: ObservableObject {
         self.lineSpacing = load(Keys.lineSpacing, 3.5, 1.0...9.0)
         let rawDesign = d.string(forKey: Keys.fontDesign) ?? DSFontDesignOption.default.rawValue
         self.fontDesign = DSFontDesignOption(rawValue: rawDesign) ?? .default
+        self.followDynamicType = d.object(forKey: Keys.followDynamicType) as? Bool ?? true
+    }
+
+    private func scaledPointSize(_ base: Double, for textStyle: UIFont.TextStyle) -> CGFloat {
+        guard followDynamicType else { return CGFloat(base) }
+        #if canImport(UIKit)
+        return UIFontMetrics(forTextStyle: textStyle).scaledValue(for: CGFloat(base))
+        #else
+        return CGFloat(base)
+        #endif
     }
 
     public var chatBodyFont: Font {
-        .system(size: chatBodySize, weight: .regular, design: fontDesign.swiftUIDesign)
+        .system(size: scaledPointSize(chatBodySize, for: .body), weight: .regular, design: fontDesign.swiftUIDesign)
     }
 
     public var codeBlockFont: Font {
-        .system(size: codeBlockSize, weight: .regular, design: .monospaced)
+        .system(size: scaledPointSize(codeBlockSize, for: .footnote), weight: .regular, design: .monospaced)
     }
 
     public var toolCardFont: Font {
-        .system(size: toolCardSize, weight: .semibold, design: fontDesign.swiftUIDesign)
+        .system(size: scaledPointSize(toolCardSize, for: .subheadline), weight: .semibold, design: fontDesign.swiftUIDesign)
     }
 
     public var toolPillFont: Font {
-        .system(size: max(10.0, toolCardSize - 1.0), weight: .medium, design: .monospaced)
+        .system(size: scaledPointSize(max(10.0, toolCardSize - 1.0), for: .caption1), weight: .medium, design: .monospaced)
     }
 
     public var composerFont: Font {
-        .system(size: composerSize, weight: .regular, design: fontDesign.swiftUIDesign)
+        .system(size: scaledPointSize(composerSize, for: .body), weight: .regular, design: fontDesign.swiftUIDesign)
     }
 
     public func headingFont(level: Int) -> Font {
-        let delta: Double = level <= 1 ? 2.5 : (level == 2 ? 1.0 : 0.0)
-        return .system(size: headingSize + delta, weight: level <= 2 ? .bold : .semibold, design: fontDesign.swiftUIDesign)
+        let delta: Double = level <= 1 ? 2.0 : (level == 2 ? 0.75 : 0.0)
+        return .system(size: scaledPointSize(headingSize + delta, for: .headline), weight: level <= 2 ? .semibold : .medium, design: fontDesign.swiftUIDesign)
     }
 
     public var metaCaptionFont: Font {
-        .system(size: metaCaptionSize, weight: .regular, design: fontDesign.swiftUIDesign)
+        .system(size: scaledPointSize(metaCaptionSize, for: .caption1), weight: .regular, design: fontDesign.swiftUIDesign)
     }
 
     public var summaryLabel: String {
@@ -175,12 +189,12 @@ public struct TypographySettingsView: View {
                     .listRowBackground(Color.clear)
             }
 
-            Section("一键排版预设") {
+            Section {
                 HStack(spacing: 10) {
-                    presetButton(title: "紧凑精致", subtitle: "14pt", tint: .indigo) {
+                    presetButton(title: "紧凑高密", subtitle: "14.5pt", tint: DS.Color.statusThinking) {
                         settings.applyCompactPreset()
                     }
-                    presetButton(title: "标准舒适", subtitle: "15pt", tint: DS.Color.accent) {
+                    presetButton(title: "标准均衡", subtitle: "15pt", tint: DS.Color.accent) {
                         settings.applyStandardPreset()
                     }
                     presetButton(title: "大字护眼", subtitle: "17.5pt", tint: DS.Color.statusSuccess) {
@@ -194,6 +208,20 @@ public struct TypographySettingsView: View {
                         Text(opt.label).tag(opt)
                     }
                 }
+
+                Toggle(isOn: $settings.followDynamicType) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("跟随系统动态字体（Dynamic Type）")
+                            .dsFont(.intentTitle)
+                        Text("开启后，聊天正文、长回复报告与工具卡均基于下方基准字号随 iOS 系统字号实时缩放。")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                    }
+                }
+            } header: {
+                Text("一键排版预设与动态字号")
+            } footer: {
+                Text("全部修改立即生效于所有对话、长回复总结与代码块，无需重启。")
             }
 
             Section("各构件字体大小") {

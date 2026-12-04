@@ -31,6 +31,7 @@ public struct PrivacyCenterView: View {
     @State private var inventory: [PrivacyInventoryItem] = []
     @State private var previews: [PrivacyOutboundPreview] = []
     @State private var audits: [PrivacyAuditItem] = []
+    @State private var isLoading = true
     @State private var toolsEnabled = true
     @State private var workspaceFileWrite = true
     @State private var networkOutbound = true
@@ -48,72 +49,147 @@ public struct PrivacyCenterView: View {
 
     public var body: some View {
         List {
-            Section("数据存储地图（本地优先 · 密钥不落明文）") {
-                ForEach(inventory) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.location).font(.subheadline.weight(.semibold))
-                            Spacer()
-                            DSStatusBadge(item.encryptedAtRest, color: DS.Color.statusRunning, icon: "lock.shield.fill")
+            Section {
+                if isLoading && inventory.isEmpty {
+                    DSSettingsEmptyCard(
+                        icon: "lock.shield",
+                        title: "正在加载隐私数据概览…",
+                        subtitle: "正在读取本地存储地图、权限策略与脱敏审计记录。",
+                        tint: DS.Color.statusRunning,
+                        isLoading: true
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
+                } else if inventory.isEmpty {
+                    DSSettingsEmptyCard(
+                        icon: "externaldrive",
+                        title: "暂无存储清单元数据",
+                        subtitle: "引擎就绪后将自动展示本地 SQLite、Keychain 与工作区目录的加密边界。"
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
+                } else {
+                    ForEach(inventory) { item in
+                        VStack(alignment: .leading, spacing: DS.Space.s4) {
+                            HStack {
+                                Text(item.location)
+                                    .dsFont(.intentTitle)
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                                Spacer()
+                                DSStatusBadge(item.encryptedAtRest, color: DS.Color.statusRunning, icon: "lock.shield.fill")
+                            }
+                            Text(item.contents)
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
                         }
-                        Text(item.contents).font(.caption).foregroundStyle(.secondary)
+                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                        .padding(.vertical, DS.Space.xxs)
+                        .accessibilityElement(children: .combine)
                     }
-                    .padding(.vertical, 2)
                 }
+            } header: {
+                settingsSectionHeader("数据存储地图", subtitle: "本地优先 · 密钥不落明文")
             }
 
-            Section("权限总开关与实时审计") {
-                Toggle("允许 Agent 调用已授权工具", isOn: $toolsEnabled)
-                    .onChange(of: toolsEnabled) { v in Task { await updatePerm("toolsEnabled", v) } }
-                Toggle("允许写入沙盒工作区文件", isOn: $workspaceFileWrite)
-                    .onChange(of: workspaceFileWrite) { v in Task { await updatePerm("workspaceFileWrite", v) } }
-                Toggle("允许出站网络访问", isOn: $networkOutbound)
-                    .onChange(of: networkOutbound) { v in Task { await updatePerm("networkOutbound", v) } }
-                Toggle("允许加密备份同步至 iCloud Drive", isOn: $icloudBackupSync)
-                    .onChange(of: icloudBackupSync) { v in Task { await updatePerm("icloudBackupSync", v) } }
+            Section {
+                DSSettingsToggleRow(
+                    title: "允许 Agent 调用已授权工具",
+                    subtitle: "关闭后将拦截除纯对话外的全部工具调用。",
+                    isOn: $toolsEnabled
+                )
+                .onChange(of: toolsEnabled) { v in Task { await updatePerm("toolsEnabled", v, label: "工具调用权限") } }
+
+                DSSettingsToggleRow(
+                    title: "允许写入沙盒工作区文件",
+                    subtitle: "控制智能体是否可在 files/ 目录创建或修改文件。",
+                    isOn: $workspaceFileWrite
+                )
+                .onChange(of: workspaceFileWrite) { v in Task { await updatePerm("workspaceFileWrite", v, label: "工作区写入权限") } }
+
+                DSSettingsToggleRow(
+                    title: "允许出站网络访问",
+                    subtitle: "控制网页搜索与远程连接器的出站网络请求。",
+                    isOn: $networkOutbound
+                )
+                .onChange(of: networkOutbound) { v in Task { await updatePerm("networkOutbound", v, label: "出站网络权限") } }
+
+                DSSettingsToggleRow(
+                    title: "允许加密备份同步至 iCloud Drive",
+                    subtitle: "仅同步端到端加密后的备份文件，不含明文口令。",
+                    isOn: $icloudBackupSync
+                )
+                .onChange(of: icloudBackupSync) { v in Task { await updatePerm("icloudBackupSync", v, label: "iCloud 备份同步") } }
+            } header: {
+                settingsSectionHeader("权限总开关与实时审计")
             }
 
-            Section("发往 LLM 的脱敏请求预览（最近 \(previews.count) 条）") {
+            Section {
                 if previews.isEmpty {
-                    Text("暂无外发请求记录（所有 API Key 与敏感凭证均由 SecretRedactor 自动脱敏）")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    DSSettingsEmptyCard(
+                        icon: "eye.slash",
+                        title: "暂无外发请求记录",
+                        subtitle: "所有 API Key 与敏感凭证均由 SecretRedactor 自动脱敏。"
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 } else {
                     ForEach(previews.prefix(10)) { p in
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: DS.Space.xxs) {
                             HStack {
-                                Text("\(p.providerId) · \(p.model)").font(.caption.monospaced().weight(.semibold))
+                                Text("\(p.providerId) · \(p.model)")
+                                    .dsFont(.metaMono)
+                                    .foregroundStyle(DS.Color.inkPrimary)
                                 Spacer()
-                                Text("~\(p.tokenEstimate) tok").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                Text("~\(p.tokenEstimate) tok")
+                                    .dsFont(.metaMono)
+                                    .foregroundStyle(DS.Color.inkTertiary)
                             }
                             Text(SecretRedactor.redactCommonTokens(p.redactedSummary))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
                                 .lineLimit(2)
                         }
+                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                        .accessibilityElement(children: .combine)
                     }
                 }
+            } header: {
+                settingsSectionHeader("发往 LLM 的脱敏请求预览", subtitle: "最近 \(previews.count) 条")
             }
 
-            Section("权限变更与安全审计记录（\(audits.count)）") {
+            Section {
                 if audits.isEmpty {
-                    Text("暂无审计记录").font(.caption).foregroundStyle(.secondary)
+                    DSSettingsEmptyCard(
+                        icon: "list.bullet.clipboard",
+                        title: "暂无审计记录",
+                        subtitle: "修改上方权限开关或执行数据清理后，将自动记入本地审计日志。"
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 } else {
                     ForEach(audits.prefix(12)) { a in
                         HStack {
                             Text("[\(a.category)] \(a.action)")
-                                .font(.caption.monospaced().weight(.semibold))
+                                .dsFont(.metaMono)
+                                .foregroundStyle(DS.Color.inkPrimary)
                             Spacer()
-                            Text(a.detail).font(.caption2).foregroundStyle(.secondary)
+                            Text(a.detail)
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
                         }
+                        .frame(minHeight: DS.Space.minTap)
+                        .accessibilityElement(children: .combine)
                     }
                 }
+            } header: {
+                settingsSectionHeader("权限变更与安全审计记录", subtitle: "\(audits.count) 条")
             }
 
-            Section("个人数据导出与一键清除") {
+            Section {
                 DSActionButton("导出全部个人数据（JSON · 不含密钥）", icon: "square.and.arrow.up", variant: .glass) {
                     Task {
                         exportedJSON = await host.exportAllPersonalDataJSON()
+                        statusBanner = "已生成脱敏个人数据导出 JSON。"
                         DSHaptics.notify(.success)
                     }
                 }
@@ -122,11 +198,20 @@ public struct PrivacyCenterView: View {
                     showWipeConfirm = true
                 }
                 if let statusBanner {
-                    Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning)
+                    Text(statusBanner)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.statusRunning)
+                        .accessibilityAddTraits(.updatesFrequently)
                 }
+            } header: {
+                settingsSectionHeader("个人数据导出与一键清除", subtitle: "危险操作需二次确认")
             }
         }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
         .navigationTitle("安全与隐私中心")
+        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("确认清除个人隐私记录与密钥？此操作不可撤销。", isPresented: $showWipeConfirm, titleVisibility: .visible) {
             Button("清除隐私记录与全部厂商 Keychain 密钥", role: .destructive) {
                 Task {
@@ -162,6 +247,8 @@ public struct PrivacyCenterView: View {
     }
 
     private func reload() async {
+        isLoading = true
+        defer { isLoading = false }
         let dash = await host.fetchPrivacyDashboard()
         inventory = dash.inventory
         previews = dash.previews
@@ -172,8 +259,9 @@ public struct PrivacyCenterView: View {
         icloudBackupSync = dash.permissions["icloudBackupSync"] ?? false
     }
 
-    private func updatePerm(_ key: String, _ enabled: Bool) async {
+    private func updatePerm(_ key: String, _ enabled: Bool, label: String) async {
         await host.setPrivacyPermission(key: key, enabled: enabled)
         audits = (await host.fetchPrivacyDashboard()).audits
+        statusBanner = "\(label)\(enabled ? "已开启" : "已停用")并记录审计。"
     }
 }

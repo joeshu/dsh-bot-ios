@@ -222,14 +222,20 @@ public struct BackupRestoreView: View {
                 if let status {
                     Section {
                         Text(status)
-                            .font(.caption)
-                            .foregroundStyle(statusIsError ? DS.Color.statusDanger : Color.secondary)
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(statusIsError ? DS.Color.statusDanger : DS.Color.inkSecondary)
                             .accessibilityAddTraits(.updatesFrequently)
+                    } header: {
+                        settingsSectionHeader("操作状态")
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(DS.Color.surfaceGrouped)
         }
-        .navigationTitle("备份与恢复")
+        .navigationTitle("加密备份与恢复")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $presentedImporter) {
             BackupFilesPicker(operation: .readInPlace) { urls in
                 presentedImporter = false
@@ -267,8 +273,13 @@ public struct BackupRestoreView: View {
     private var exportSection: some View {
         Section {
             Toggle("AES-256-GCM 加密", isOn: $enableEncryption)
+                .tint(DS.Color.accent)
+                .frame(minHeight: DS.Space.minTap)
                 .disabled(!mayStart)
-                .onChange(of: enableEncryption) { if !$0 { exportPassphrase = "" } }
+                .onChange(of: enableEncryption) {
+                    DSHaptics.impact(.soft)
+                    if !$0 { exportPassphrase = "" }
+                }
             if enableEncryption {
                 SecureField("加密口令（请自行保管）", text: $exportPassphrase)
                     .textInputAutocapitalization(.never)
@@ -282,9 +293,11 @@ public struct BackupRestoreView: View {
             }
             .disabled(!mayStart)
         } header: {
-            Text("导出普通会话文本备份")
+            settingsSectionHeader("导出普通会话文本备份")
         } footer: {
             Text("通过「文件」选择本机或 iCloud Drive。口令不会被保存。仅包含普通会话已保存的用户与助手正文。不包含私密会话、实时未提交的内容、推理过程、工具记录、附件、记忆、模型设置或应用保存的凭据。正文中你曾输入的敏感内容仍会保留。")
+                .dsFont(.captionRegular)
+                .foregroundStyle(DS.Color.inkTertiary)
         }
     }
 
@@ -310,11 +323,16 @@ public struct BackupRestoreView: View {
                 .disabled(busy)
             }
             if let preview {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("已校验，尚未导入").font(.subheadline.weight(.semibold))
-                    Text(verbatim: preview.summary).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: DS.Space.xs) {
+                    Text("已校验，尚未导入")
+                        .dsFont(.intentTitle)
+                        .foregroundStyle(DS.Color.inkPrimary)
+                    Text(verbatim: preview.summary)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkSecondary)
                     Text("只导入文本副本，不覆盖现有会话，也不会执行任何工具。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkSecondary)
                 }
                 Button("确认导入只读副本") { applyRestore(preview) }.disabled(busy)
                 Button("取消导入", role: .cancel) {
@@ -324,51 +342,104 @@ public struct BackupRestoreView: View {
                 .disabled(busy)
             }
         } header: {
-            Text("从备份导入")
+            settingsSectionHeader("从备份导入")
         } footer: {
             Text("最大 4 MiB。恢复会新增只读会话副本，不改变原有会话、设置或凭据。")
+                .dsFont(.captionRegular)
+                .foregroundStyle(DS.Color.inkTertiary)
         }
     }
 
     private var recoveredArchivesSection: some View {
-        Section("已恢复的只读会话") {
+        Section {
             if archiveLoadFailed {
-                Button("暂时无法读取恢复副本 · 重试") { Task { await reloadLists() } }
+                VStack(alignment: .leading, spacing: DS.Space.xs) {
+                    DSSettingsEmptyCard(
+                        icon: "exclamationmark.triangle.fill",
+                        title: "暂时无法读取恢复副本",
+                        subtitle: "本地归档索引读取异常，可点击下方重试。",
+                        tint: DS.Color.statusDanger
+                    )
+                    Button("重新加载恢复副本") {
+                        DSHaptics.impact(.soft)
+                        Task { await reloadLists() }
+                    }
+                    .dsFont(.captionSemibold)
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.98))
+                }
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
+            } else if busy && archives.isEmpty {
+                DSSettingsEmptyCard(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "正在读取备份与恢复列表…",
+                    subtitle: "正在同步本地已保存的备份与只读恢复副本。",
+                    tint: DS.Color.statusRunning,
+                    isLoading: true
+                )
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
             } else if archives.isEmpty {
-                Text("暂无恢复副本").font(.caption).foregroundStyle(.secondary)
+                DSSettingsEmptyCard(
+                    icon: "tray",
+                    title: "暂无恢复副本",
+                    subtitle: "通过上方「从文件选择备份」导入后，只读会话副本将展示在此处。"
+                )
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
             }
             ForEach(archives) { archive in
                 Button {
+                    DSHaptics.impact(.soft)
                     selectedArchive = archive
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(archive.title.isEmpty ? "恢复会话" : archive.title).foregroundStyle(.primary)
-                        Text("\(archive.messageCount) 条文字消息").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                        Text(archive.title.isEmpty ? "恢复会话" : archive.title)
+                            .dsFont(.intentTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
+                        Text("\(archive.messageCount) 条文字消息")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
                     }
+                    .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
             }
+        } header: {
+            settingsSectionHeader("已恢复的只读会话")
         }
     }
 
     private var historySection: some View {
-        Section("备份记录（\(history.count)）") {
+        Section {
             if history.isEmpty {
-                Text("暂无备份记录").font(.caption).foregroundStyle(.secondary)
+                DSSettingsEmptyCard(
+                    icon: "externaldrive.badge.icloud",
+                    title: "暂无备份记录",
+                    subtitle: "点击上方「导出到文件」生成首个 AES-256-GCM 加密备份。"
+                )
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
             }
             ForEach(history) { item in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: DS.Space.s4) {
                     HStack {
-                        Text(item.filename).font(.caption.monospaced().weight(.semibold))
+                        Text(item.filename)
+                            .dsFont(.metaMono)
+                            .foregroundStyle(DS.Color.inkPrimary)
                         Spacer()
                         DSStatusBadge(item.saved ? "已保存" : "未确认保存",
                                       color: item.saved ? DS.Color.statusRunning : DS.Color.statusWarning,
                                       icon: item.saved ? "checkmark.circle" : "questionmark.circle")
                     }
                     Text("\(item.encrypted ? "已加密" : "未加密") · \(item.byteCount) B · SHA-256 \(item.sha256.prefix(12))…")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                        .dsFont(.metaMono)
+                        .foregroundStyle(DS.Color.inkSecondary)
                 }
+                .frame(minHeight: DS.Space.minTap, alignment: .leading)
             }
+        } header: {
+            settingsSectionHeader("备份记录", subtitle: "\(history.count) 条")
         }
     }
 
@@ -575,21 +646,57 @@ private struct BackupRecoveredArchiveView: View {
         NavigationStack {
             List {
                 if loading {
-                    ProgressView("正在读取副本…")
+                    DSSettingsEmptyCard(
+                        icon: "arrow.triangle.2.circlepath",
+                        title: "正在读取副本…",
+                        subtitle: "正在加载已恢复的只读会话文字消息。",
+                        tint: DS.Color.statusRunning,
+                        isLoading: true
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 } else if loadFailed {
-                    Button("未能读取副本 · 重试") { Task { await load() } }
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        DSSettingsEmptyCard(
+                            icon: "exclamationmark.triangle.fill",
+                            title: "未能读取副本",
+                            subtitle: "只读副本加载失败，可点击下方重试。",
+                            tint: DS.Color.statusDanger
+                        )
+                        Button("重新读取副本") {
+                            DSHaptics.impact(.soft)
+                            Task { await load() }
+                        }
+                        .dsFont(.captionSemibold)
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.98))
+                    }
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 } else if messages.isEmpty {
-                    Text("此副本不含文字消息。").foregroundStyle(.secondary)
+                    DSSettingsEmptyCard(
+                        icon: "doc.text",
+                        title: "此副本不含文字消息",
+                        subtitle: "该归档内未包含可展示的纯文本对话内容。"
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
                 }
                 ForEach(messages) { message in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
                         Text(message.role == "user" ? "用户" : message.role == "assistant" ? "助手" : "记录")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .dsFont(.captionSemibold)
+                            .foregroundStyle(DS.Color.inkSecondary)
                         Text(verbatim: message.text)
+                            .dsFont(.chatBody)
+                            .foregroundStyle(DS.Color.inkPrimary)
                             .textSelection(.enabled)
                     }
+                    .padding(.vertical, DS.Space.xxs)
                 }
             }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(DS.Color.surfaceGrouped)
             .navigationTitle(archive.title.isEmpty ? "恢复会话" : archive.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }

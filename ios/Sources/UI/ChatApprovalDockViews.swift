@@ -67,11 +67,15 @@ public struct DSHUserQuestionCard: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .background(isSelected ? DS.Color.accent.opacity(0.08) : DS.Color.canvas.opacity(0.6))
+                            .background(isSelected ? DS.Color.accent.opacity(0.10) : DS.Color.surfaceElevated.opacity(0.75))
                             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                    .strokeBorder(isSelected ? DS.Color.accent.opacity(0.35) : DS.Color.hairline, lineWidth: DS.Border.hairline)
+                            )
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.98))
                     }
                     TextField("补充说明（可选）", text: Binding(
                         get: { customText[item.id, default: ""] },
@@ -111,6 +115,7 @@ public struct DSHUserQuestionCard: View {
                 .stroke(DS.Color.accent.opacity(0.24), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .dsElevation(.card)
     }
 }
 
@@ -204,10 +209,10 @@ public struct DSHPendingApprovalCard: View {
     private var riskBadge: (label: String, color: Color) {
         let lower = approval.tool.lowercased()
         if lower.hasPrefix("redteam_") {
-            return ("红队演练", .red)
+            return ("红队演练", DS.Color.statusDanger)
         }
         if lower == "python_exec" || lower == "run_code" || lower == "python_job_start" || lower == "terminal_exec" {
-            return ("代码/命令执行", .orange)
+            return ("代码/命令执行", DS.Color.statusWarning)
         }
         if lower == "web_search" || lower == "web_fetch" || lower.hasPrefix("remote_mcp") {
             return ("联网/外部调用", DS.Color.accent)
@@ -314,6 +319,7 @@ public struct DSHPendingApprovalCard: View {
                     lineWidth: riskTier == .l2HighRiskSupplyChain ? 1.5 : 1
                 )
         )
+        .dsElevation(.card)
     }
 
     private var denyButton: some View {
@@ -348,7 +354,23 @@ struct BottomApprovalDockView: View {
     @State private var selectedIndex: Int = 0
     @State private var isCollapsed: Bool = false
     @State private var previousTotalCount: Int = 0
+    @State private var recentFeedbackNotice: String? = nil
+    @State private var feedbackClearTask: Task<Void, Never>? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func showApprovalFeedback(_ message: String) {
+        feedbackClearTask?.cancel()
+        withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+            recentFeedbackNotice = message
+        }
+        feedbackClearTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                recentFeedbackNotice = nil
+            }
+        }
+    }
 
     private var totalCount: Int { approvals.count + questions.count }
 
@@ -380,6 +402,24 @@ struct BottomApprovalDockView: View {
     }
 
     var body: some View {
+        if let notice = recentFeedbackNotice {
+            HStack(spacing: DS.Space.xs) {
+                Image(systemName: "checkmark.circle.fill")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.statusSuccess)
+                Text(notice)
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.inkPrimary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, DS.Space.sm)
+            .padding(.vertical, DS.Space.xs)
+            .dsLiquidGlass(in: Capsule())
+            .overlay(Capsule().strokeBorder(DS.Color.statusSuccess.opacity(0.32), lineWidth: DS.Border.hairline))
+            .padding(.horizontal, DS.Space.sm)
+            .padding(.bottom, DS.Space.xs)
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
         if totalCount > 0 {
             if isCollapsed {
                 collapsedPill
@@ -397,6 +437,10 @@ struct BottomApprovalDockView: View {
         Color.clear.frame(width: 0, height: 0)
             .onAppear {
                 previousTotalCount = totalCount
+            }
+            .onDisappear {
+                feedbackClearTask?.cancel()
+                feedbackClearTask = nil
             }
             .onChange(of: totalCount) { count in
                 let increased = count > previousTotalCount
@@ -444,7 +488,8 @@ struct BottomApprovalDockView: View {
             .dsLiquidGlass(in: Capsule())
             .overlay(Capsule().strokeBorder(DS.Color.statusWarning.opacity(0.42), lineWidth: DS.Border.hairline))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressableButtonStyle())
+        .dsElevation(.floating)
         .frame(minHeight: DS.Space.minTap)
     }
 
@@ -452,9 +497,13 @@ struct BottomApprovalDockView: View {
     private var expandedDock: some View {
         let clamped = min(max(0, selectedIndex), max(0, totalCount - 1))
         if clamped < approvals.count {
-            approvalDockCard(approvals[clamped], index: clamped)
+            let approval = approvals[clamped]
+            approvalDockCard(approval, index: clamped)
+                .id(approval.id)
         } else if (clamped - approvals.count) < questions.count {
-            questionDockCard(questions[clamped - approvals.count], index: clamped)
+            let question = questions[clamped - approvals.count]
+            questionDockCard(question, index: clamped)
+                .id(question.id)
         }
     }
 
@@ -496,7 +545,7 @@ struct BottomApprovalDockView: View {
                         .foregroundStyle(DS.Color.inkTertiary)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
                 .accessibilityLabel("收起审批面板")
             }
 
@@ -515,10 +564,15 @@ struct BottomApprovalDockView: View {
                             .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkSecondary)
                         Spacer()
-                        Button("全屏审阅", action: onOpenFullSheet)
-                            .dsFont(.navMeta)
-                            .foregroundStyle(DS.Color.accent)
-                            .buttonStyle(.plain)
+                        Button {
+                            DSHaptics.impact(.soft)
+                            onOpenFullSheet()
+                        } label: {
+                            Text("全屏审阅")
+                                .dsFont(.navMeta)
+                                .foregroundStyle(DS.Color.accent)
+                        }
+                        .buttonStyle(DSPressableButtonStyle())
                     }
                 } else {
                     Text(approval.confirmationReason)
@@ -549,6 +603,7 @@ struct BottomApprovalDockView: View {
                 HStack(spacing: DS.Space.xs) {
                     Button {
                         DSHaptics.impact(.medium)
+                        showApprovalFeedback("已拒绝本次执行")
                         onRespondApproval(approval, false)
                     } label: {
                         Text("拒绝")
@@ -559,11 +614,12 @@ struct BottomApprovalDockView: View {
                             .background(DS.Color.surface, in: Capsule())
                             .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
                     .frame(minHeight: DS.Space.minTap)
 
                     Button {
                         DSHaptics.impact(.medium)
+                        showApprovalFeedback("已批准本次执行")
                         onRespondApproval(approval, true)
                     } label: {
                         HStack(spacing: 4) {
@@ -576,17 +632,21 @@ struct BottomApprovalDockView: View {
                             .frame(height: 36)
                             .background(isL2 ? DS.Color.statusDanger : DS.Color.accent, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
                     .frame(minHeight: DS.Space.minTap)
 
                     if !isL2 && approval.tool.lowercased() != "terminal_exec" {
                         Menu {
                             if tier == .l1ScopedMutation {
                                 Button("本会话信任该工具（30 分钟）") {
+                                    DSHaptics.impact(.medium)
+                                    showApprovalFeedback("已授信 30 分钟")
                                     onApproveSessionLease(approval)
                                 }
                             }
                             Button("批准并切至「沙盒免打扰」") {
+                                DSHaptics.impact(.medium)
+                                showApprovalFeedback("已批准并切至沙盒免打扰")
                                 onApproveAndTrustSandbox(approval)
                             }
                             Button("查看完整审批详情", action: onOpenFullSheet)
@@ -595,8 +655,9 @@ struct BottomApprovalDockView: View {
                                 .dsFont(.intentTitle)
                                 .foregroundStyle(DS.Color.inkSecondary)
                                 .frame(width: 36, height: 36)
-                                .background(DS.Color.surface, in: Circle())
+                                .background(DS.Color.surfaceElevated, in: Circle())
                                 .overlay(Circle().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                                .dsElevation(.card)
                         }
                         .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                         .accessibilityLabel("更多审批选项")
@@ -605,19 +666,25 @@ struct BottomApprovalDockView: View {
 
                 VStack(spacing: DS.Space.xs) {
                     DSActionButton(isL2 ? "确认批准 [L2]" : "仅本次允许", variant: isL2 ? .dangerL2 : .prominent) {
+                        showApprovalFeedback("已批准本次执行")
                         onRespondApproval(approval, true)
                     }
                     DSActionButton("拒绝", variant: .glass) {
+                        showApprovalFeedback("已拒绝本次执行")
                         onRespondApproval(approval, false)
                     }
                     if !isL2 && approval.tool.lowercased() != "terminal_exec" {
                         Menu {
                             if tier == .l1ScopedMutation {
                                 Button("本会话信任该工具（30 分钟）") {
+                                    DSHaptics.impact(.medium)
+                                    showApprovalFeedback("已授信 30 分钟")
                                     onApproveSessionLease(approval)
                                 }
                             }
                             Button("批准并切至「沙盒免打扰」") {
+                                DSHaptics.impact(.medium)
+                                showApprovalFeedback("已批准并切至沙盒免打扰")
                                 onApproveAndTrustSandbox(approval)
                             }
                             Button("查看完整审批详情", action: onOpenFullSheet)
@@ -646,6 +713,7 @@ struct BottomApprovalDockView: View {
                     lineWidth: isL2 ? 1.2 : DS.Border.hairline
                 )
         )
+        .dsElevation(.dock)
     }
 
     private func questionDockCard(_ question: PendingDSHQuestion, index: Int) -> some View {
@@ -659,6 +727,7 @@ struct BottomApprovalDockView: View {
                     dockPaginationControls(index: index)
                 }
                 Button {
+                    DSHaptics.impact(.soft)
                     withAnimation(reduceMotion ? nil : DS.Motion.dock) { isCollapsed = true }
                 } label: {
                     Image(systemName: "chevron.down")
@@ -666,7 +735,7 @@ struct BottomApprovalDockView: View {
                         .foregroundStyle(DS.Color.inkTertiary)
                         .frame(width: 28, height: 28)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
                 .accessibilityLabel("收起审批面板")
             }
             if questionErrorIDs.contains(question.id) {
@@ -685,6 +754,7 @@ struct BottomApprovalDockView: View {
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .strokeBorder(DS.Color.accent.opacity(0.35), lineWidth: DS.Border.hairline)
         )
+        .dsElevation(.dock)
     }
 
     private func dockPaginationControls(index: Int) -> some View {
@@ -713,6 +783,6 @@ struct BottomApprovalDockView: View {
             .disabled(index >= totalCount - 1)
             .accessibilityLabel("下一项待办")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DSPressableButtonStyle())
     }
 }

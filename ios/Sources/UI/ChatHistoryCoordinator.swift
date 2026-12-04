@@ -143,13 +143,32 @@ extension ChatView {
             actionStatus = "输入框已有文字，不会覆盖。"
             return
         }
+        let sessionActs = host.dshToolActivities.filter { $0.sessionId == activeSessionId }
+        let completedSteps = sessionActs.filter { $0.phase == "completed" }.suffix(8)
+        let failedStep = sessionActs.last { $0.phase == "error" || $0.phase == "failed" }
+        var checkpointLines: [String] = []
+        if !completedSteps.isEmpty {
+            checkpointLines.append("已完成检查点（无需重跑）：")
+            for act in completedSteps {
+                let target = act.fileSummary.map { " (\($0))" } ?? ""
+                let dur = act.formattedDuration.map { " · \($0)" } ?? ""
+                checkpointLines.append("- \(act.displayLabel)\(target)\(dur)")
+            }
+        }
+        if let failedStep {
+            let target = failedStep.fileSummary.map { " (\($0))" } ?? ""
+            checkpointLines.append("最后中断步骤：\(failedStep.displayLabel)\(target)")
+        }
+        let checkpointBlock = checkpointLines.isEmpty ? "" : "\n" + checkpointLines.joined(separator: "\n") + "\n"
+
         if let message, message.role == "assistant" {
-            let tail = String(message.content.suffix(1200))
-            input = "手动续写（新回合，不恢复原执行）。请根据本会话的记录继续文字回答。已输出片段：\n" + tail
+            let tail = String(message.content.trimmingCharacters(in: .whitespacesAndNewlines).suffix(1200))
+            let tailSection = tail.isEmpty ? "（上一轮尚未输出正文，请直接从上方检查点继续）" : tail
+            input = "手动续写（新回合，不恢复原执行）。请从最后已确认的检查点继续，不要重复已完成步骤。\(checkpointBlock)已输出片段：\n" + tailSection
                 + "\n请接着回答。如需继续执行工具，请先列出待核实的操作。"
         } else {
             guard let message, message.role == "user" else { return }
-            input = "手动续写（新回合，不恢复原执行）。请核对前一轮的进度并继续文字回答。原问题：\n" + String(message.content.prefix(1600))
+            input = "手动续写（新回合，不恢复原执行）。请核对前一轮的进度并从检查点继续文字回答，不要重复已完成步骤。\(checkpointBlock)原问题：\n" + String(message.content.prefix(1600))
                 + "\n如有工具操作，请先说明其已知结果和仍需确认的事项。"
         }
         composerFocused = true

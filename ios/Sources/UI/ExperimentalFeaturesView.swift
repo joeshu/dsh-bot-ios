@@ -983,66 +983,100 @@ public struct BackendDevToolsInspectorView: View {
 
 struct AutoReviewDetailView: View {
     @ObservedObject var host: LocalAgentHost
+    @State private var status = ""
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 12) {
+                HStack(spacing: DS.Space.s12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            .fill(SwiftUI.Color.blue.opacity(0.14))
-                            .frame(width: 48, height: 48)
+                            .fill(DS.Color.statusRunning.opacity(0.14))
+                            .frame(width: 44, height: 44)
                         Image(systemName: "checkmark.shield.fill")
-                            .font(.title2)
-                            .foregroundStyle(.blue)
+                            .font(.title3)
+                            .foregroundStyle(DS.Color.statusRunning)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("自动授权审查").font(.headline)
-                        HStack(spacing: 6) {
-                            Text("v0.2.3-alpha.2").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(SwiftUI.Color(.tertiarySystemFill)).clipShape(Capsule())
-                            Text("实验性").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(SwiftUI.Color(.tertiarySystemFill)).clipShape(Capsule())
+                    VStack(alignment: .leading, spacing: DS.Space.s4) {
+                        Text("自动授权审查")
+                            .dsFont(.intentTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
+                        HStack(spacing: DS.Space.xs) {
+                            Text("v0.2.3-alpha.2")
+                                .dsFont(.metaMono)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .padding(.horizontal, DS.Space.xs)
+                                .padding(.vertical, 2)
+                                .background(DS.Color.surface, in: Capsule())
+                            Text("策略引擎")
+                                .dsFont(.navMeta)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .padding(.horizontal, DS.Space.xs)
+                                .padding(.vertical, 2)
+                                .background(DS.Color.surface, in: Capsule())
                         }
                     }
                     Spacer()
-                    Toggle("", isOn: $host.autoReviewEnabled).labelsHidden()
+                    DSStatusBadge(
+                        host.autoReviewEnabled ? "已开启" : "已停用",
+                        color: host.autoReviewEnabled ? DS.Color.statusSuccess : DS.Color.inkTertiary
+                    )
                 }
-                Text("这个开关只影响符合条件的原生设备状态查询，不会改变 Bot 的审批档位，也不会替你批准终端、安装软件包、联网或 DSH 请求。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+
+                DSSettingsToggleRow(
+                    title: "启用自动授权审查",
+                    subtitle: "仅影响符合条件的原生设备状态查询，不会改变 Bot 审批档位，也不会替你批准终端、安装软件包、联网或 DSH 请求。",
+                    isOn: $host.autoReviewEnabled
+                )
+                .onChange(of: host.autoReviewEnabled) { enabled in
+                    status = enabled ? "已开启自动授权审查。" : "已停用自动授权审查。"
+                }
+            } header: {
+                settingsSectionHeader("概览与开关")
             }
 
-            Section("包含的组件") {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("自动授权审查策略引擎").font(.subheadline.weight(.semibold))
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(host.autoReviewEnabled ? DS.Color.statusSuccess : SwiftUI.Color.secondary)
-                                .frame(width: 7, height: 7)
-                            Text(host.autoReviewEnabled ? "运行中" : "已关闭")
-                                .font(.caption)
-                                .foregroundStyle(host.autoReviewEnabled ? DS.Color.statusSuccess : .secondary)
-                        }
-                    }
-                    Spacer()
-                    Toggle("", isOn: $host.autoReviewEnabled).labelsHidden()
+            if !status.isEmpty {
+                Section {
+                    Text(status)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                } header: {
+                    settingsSectionHeader("操作状态")
                 }
             }
 
-            if !host.autoReviewLog.isEmpty {
-                Section("近期自动审查日志") {
+            Section {
+                if host.autoReviewLog.isEmpty {
+                    DSSettingsEmptyCard(
+                        icon: "doc.text",
+                        title: "暂无自动审查记录",
+                        subtitle: "启用后，符合条件的低风险设备查询放行轨迹会记录在此处。"
+                    )
+                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
+                } else {
                     ForEach(host.autoReviewLog, id: \.self) { entry in
-                        Text(entry).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(entry)
+                            .font(DS.Font.monoFootnote)
+                            .foregroundStyle(DS.Color.inkSecondary)
                     }
                 }
+            } header: {
+                settingsSectionHeader("近期自动审查日志", subtitle: "\(host.autoReviewLog.count) 条")
             }
 
-            Section("高级") {
+            Section {
                 LabeledContent("包名", value: "@dsbot/ios-auto-review")
                 LabeledContent("代码来源", value: "内置")
                 LabeledContent("当前版本", value: host.appVersion)
+            } header: {
+                settingsSectionHeader("高级")
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
         .navigationTitle("自动授权审查")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1050,41 +1084,73 @@ struct AutoReviewDetailView: View {
 
 struct DiagnosticsFeatureDetailView: View {
     @ObservedObject var host: LocalAgentHost
+    @State private var status = ""
 
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 12) {
+                HStack(spacing: DS.Space.s12) {
                     ZStack {
                         RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                            .fill(SwiftUI.Color.indigo.opacity(0.14))
-                            .frame(width: 48, height: 48)
+                            .fill(DS.Color.statusThinking.opacity(0.14))
+                            .frame(width: 44, height: 44)
                         Image(systemName: "doc.text.magnifyingglass")
-                            .font(.title2)
-                            .foregroundStyle(.indigo)
+                            .font(.title3)
+                            .foregroundStyle(DS.Color.statusThinking)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("会话数据诊断与统计").font(.headline)
-                        HStack(spacing: 6) {
-                            Text("v0.2.3-alpha.2").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(SwiftUI.Color(.tertiarySystemFill)).clipShape(Capsule())
-                            Text("实验性").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(SwiftUI.Color(.tertiarySystemFill)).clipShape(Capsule())
-                        }
+                    VStack(alignment: .leading, spacing: DS.Space.s4) {
+                        Text("会话数据诊断与统计")
+                            .dsFont(.intentTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
+                        Text("v0.2.3-alpha.2")
+                            .dsFont(.metaMono)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .padding(.horizontal, DS.Space.xs)
+                            .padding(.vertical, 2)
+                            .background(DS.Color.surface, in: Capsule())
                     }
                     Spacer()
-                    Toggle("", isOn: $host.sessionDiagnosticsEnabled).labelsHidden()
+                    DSStatusBadge(
+                        host.sessionDiagnosticsEnabled ? "已开启" : "已停用",
+                        color: host.sessionDiagnosticsEnabled ? DS.Color.statusSuccess : DS.Color.inkTertiary
+                    )
                 }
-                Text("开启后，从会话右上角「更多 → 会话统计」可直接进入详细诊断。统计页默认只显示运行时上报的数据。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+
+                DSSettingsToggleRow(
+                    title: "启用会话数据诊断与统计",
+                    subtitle: "开启后，从会话右上角「更多 → 会话统计」可直接进入详细诊断。统计页默认只显示运行时上报的数据。",
+                    isOn: $host.sessionDiagnosticsEnabled
+                )
+                .onChange(of: host.sessionDiagnosticsEnabled) { enabled in
+                    status = enabled ? "已开启会话数据诊断与统计入口。" : "已停用会话数据诊断与统计入口。"
+                }
+            } header: {
+                settingsSectionHeader("概览与开关")
             }
 
-            Section("高级") {
+            if !status.isEmpty {
+                Section {
+                    Text(status)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                } header: {
+                    settingsSectionHeader("操作状态")
+                }
+            }
+
+            Section {
                 LabeledContent("包名", value: "@dsbot/ios-session-diagnostics")
                 LabeledContent("代码来源", value: "内置")
                 LabeledContent("本地 SQLite", value: ByteCountFormatter.string(fromByteCount: host.sqliteDatabaseSizeBytes(), countStyle: .file))
+            } header: {
+                settingsSectionHeader("高级")
             }
         }
-        .navigationTitle("会话数据诊断")
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
+        .navigationTitle("会话数据诊断与统计")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

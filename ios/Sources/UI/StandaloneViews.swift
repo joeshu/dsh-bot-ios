@@ -187,7 +187,7 @@ private struct GlobalBotPulseBar: View {
                     DSHaptics.impact(.light)
                     onTapOpen()
                 }
-                .font(.system(size: 11.5, weight: .semibold))
+                .dsFont(.captionSemibold)
                 .buttonStyle(.borderedProminent)
                 .tint(DS.Color.statusWarning)
                 .controlSize(.mini)
@@ -240,325 +240,473 @@ public struct ToolsHubTabView: View {
     @ObservedObject private var budgetGovernor = CostBudgetGovernor.shared
     @State private var showAgentBrowser = false
     @State private var showWebWorkbench = false
+    @State private var showMoreTools = false
+    @State private var showModeGuide = false
+    @State private var activeSplitSelection: String = "capabilities"
     @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(host: LocalAgentHost) {
         self.host = host
     }
 
+    private var pendingCount: Int {
+        host.pendingApprovals.count + host.pendingDSHQuestions.count
+    }
+
+    private var isSplitRegular: Bool {
+        horizontalSize == .regular && !dynamicType.isAccessibilitySize
+    }
+
+    private func recordNavigation(_ routeId: String, haptic: DSHaptics.ImpactStyle) {
+        DSHaptics.impact(haptic)
+        guard activeSplitSelection != routeId else { return }
+        withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+            activeSplitSelection = routeId
+        }
+    }
+
     public var body: some View {
-        if horizontalSize == .regular && !dynamicType.isAccessibilitySize {
+        if isSplitRegular {
             NavigationSplitView {
                 workbenchList
-                    .navigationTitle("工作台")
                     .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 360)
             } detail: {
                 NavigationStack {
                     CapabilityCenterView(host: host)
+                        .transition(.opacity)
                 }
+                .animation(reduceMotion ? nil : DS.Motion.micro, value: activeSplitSelection)
             }
             .navigationSplitViewStyle(.balanced)
         } else {
             NavigationStack {
                 workbenchList
-                    .navigationTitle("工作台")
             }
         }
     }
 
     private var workbenchList: some View {
         List {
-                // P2: Bento 2-Column Live Telemetry (Tri-Engine Memory + Budget)
-                Section {
+            // Group 1: Signature Bento 2-Column Live Telemetry + Liquid Glass Status Strip
+            Section {
+                VStack(spacing: DS.Space.s8) {
                     HStack(spacing: DS.Space.sm) {
                         NavigationLink {
                             DiagnosticsDashboardView(host: host)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
+                            VStack(alignment: .leading, spacing: DS.Space.s4) {
+                                HStack(spacing: DS.Space.s4) {
                                     Image(systemName: "waveform.path.ecg")
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(DS.Color.statusRunning)
                                     Text("三引擎内存")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .dsFont(.navMeta)
                                         .foregroundStyle(DS.Color.inkSecondary)
                                 }
-                                Text(String(format: "%.0f MB", memoryGovernor.snapshot.physFootprintMB))
-                                    .font(DS.Font.display)
-                                    .foregroundStyle(DS.Color.inkPrimary)
-                                Text(memoryGovernor.snapshot.tier.displayName)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(memoryGovernor.snapshot.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning)
+                                let memMB = memoryGovernor.snapshot.physFootprintMB
+                                Text(memMB > 0 ? String(format: "%.0f MB", memMB) : "— MB")
+                                    .dsFont(.display)
+                                    .monospacedDigit()
+                                    .foregroundStyle(memMB > 0 ? DS.Color.inkPrimary : DS.Color.inkTertiary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(memMB > 0 ? memoryGovernor.snapshot.tier.displayName : "待采集")
+                                    .dsFont(.microBadge)
+                                    .foregroundStyle(
+                                        memMB <= 0
+                                            ? DS.Color.inkTertiary
+                                            : (memoryGovernor.snapshot.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning)
+                                    )
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .leading)
                             .padding(DS.Space.sm)
                             .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                    .strokeBorder(
+                                        isSplitRegular && activeSplitSelection == "diagnostics" ? DS.Color.accent.opacity(0.45) : DS.Color.hairline,
+                                        lineWidth: isSplitRegular && activeSplitSelection == "diagnostics" ? 1.0 : DS.Border.hairline
+                                    )
+                            )
+                            .dsElevation(.card)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.98))
+                        .simultaneousGesture(TapGesture().onEnded { recordNavigation("diagnostics", haptic: .light) })
 
                         NavigationLink {
                             UsageDashboardView(host: host)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
+                            VStack(alignment: .leading, spacing: DS.Space.s4) {
+                                HStack(spacing: DS.Space.s4) {
                                     Image(systemName: "chart.bar.xaxis")
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(DS.Color.accent)
                                     Text("用量与预算")
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .dsFont(.navMeta)
                                         .foregroundStyle(DS.Color.inkSecondary)
                                 }
                                 Text(budgetGovernor.activeBudgetWarning != nil ? "接近上限" : "状态正常")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundStyle(DS.Color.inkPrimary)
-                                Text("点击查看 Token 明细")
-                                    .font(.system(size: 10.5))
+                                    .dsFont(.display)
+                                    .foregroundStyle(budgetGovernor.activeBudgetWarning != nil ? DS.Color.statusWarning : DS.Color.inkPrimary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel)
+                                    .dsFont(.captionRegular)
                                     .foregroundStyle(DS.Color.inkTertiary)
+                                    .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .leading)
                             .padding(DS.Space.sm)
                             .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                    .strokeBorder(
+                                        isSplitRegular && activeSplitSelection == "usage" ? DS.Color.accent.opacity(0.45) : DS.Color.hairline,
+                                        lineWidth: isSplitRegular && activeSplitSelection == "usage" ? 1.0 : DS.Border.hairline
+                                    )
+                            )
+                            .dsElevation(.card)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(DSPressableButtonStyle(scale: 0.98))
+                        .simultaneousGesture(TapGesture().onEnded { recordNavigation("usage", haptic: .light) })
                     }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
-                    .listRowBackground(Color.clear)
-                }
 
-                // P2: Horizontal Recents Pill Rail
-                if !recents.items.isEmpty {
-                    Section {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: DS.Space.xs) {
-                                ForEach(recents.items) { item in
-                                    NavigationLink {
-                                        WorkbenchDestinationView(host: host, destination: item)
-                                    } label: {
-                                        Text(item.title)
-                                            .font(.system(size: 12, weight: .medium))
-                                            .foregroundStyle(DS.Color.inkPrimary)
-                                            .padding(.horizontal, 10)
-                                            .frame(height: 30)
-                                            .background(DS.Color.surfaceElevated, in: Capsule())
-                                            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                                    }
-                                    .buttonStyle(.plain)
+                    // Compact live status strip using DS 4.0 Liquid Glass + floating depth
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        HStack(spacing: DS.Space.sm) {
+                            Label(
+                                host.bots.isEmpty ? "暂无智能体" : "智能体 \(host.bots.count)",
+                                systemImage: "cpu"
+                            )
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(host.bots.isEmpty ? DS.Color.inkTertiary : DS.Color.inkSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            Spacer(minLength: DS.Space.s4)
+                            Label(
+                                pendingCount > 0 ? "待处理 \(pendingCount) 项" : "无待处理审批",
+                                systemImage: pendingCount > 0 ? "exclamationmark.shield.fill" : "checkmark.shield"
+                            )
+                            .dsFont(.captionSemibold)
+                            .foregroundStyle(pendingCount > 0 ? DS.Color.statusWarning : DS.Color.statusSuccess)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        }
+                        runtimeStatusBanner
+                    }
+                    .padding(.horizontal, DS.Space.s12)
+                    .padding(.vertical, DS.Space.xs)
+                    .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    .dsElevation(.floating)
+                }
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
+            }
+
+            // Group 2: Recents Rail with Liquid Glass Empty State
+            Section {
+                if recents.items.isEmpty {
+                    HStack(spacing: DS.Space.sm) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .dsFont(.intentTitle)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .frame(width: 30, height: 30)
+                            .background(DS.Color.surface, in: Circle())
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("暂无最近访问")
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                            Text("打开下方工作区或工具后将自动记录，便于一键直达。")
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkTertiary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(DS.Space.sm)
+                    .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    .dsElevation(.card)
+                    .listRowInsets(EdgeInsets(top: DS.Space.s4, leading: DS.Space.md, bottom: DS.Space.s4, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
+                    .transition(.opacity)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: DS.Space.xs) {
+                            ForEach(recents.items) { item in
+                                let isSelected = isSplitRegular && activeSplitSelection == item.rawValue
+                                NavigationLink {
+                                    WorkbenchDestinationView(host: host, destination: item)
+                                } label: {
+                                    Text(item.title)
+                                        .dsFont(.captionSemibold)
+                                        .foregroundStyle(isSelected ? DS.Color.accent : DS.Color.inkPrimary)
+                                        .padding(.horizontal, DS.Space.sm)
+                                        .frame(minHeight: 32)
+                                        .background(isSelected ? DS.Color.accentSoft : DS.Color.surfaceElevated, in: Capsule())
+                                        .overlay(
+                                            Capsule().strokeBorder(
+                                                isSelected ? DS.Color.accent.opacity(0.45) : DS.Color.hairline,
+                                                lineWidth: isSelected ? 1.0 : DS.Border.hairline
+                                            )
+                                        )
+                                        .dsElevation(.card)
                                 }
-                                Button("清除") { recents.clear() }
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(DS.Color.inkTertiary)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 30)
+                                .buttonStyle(DSPressableButtonStyle())
+                                .simultaneousGesture(TapGesture().onEnded { recordNavigation(item.rawValue, haptic: .soft) })
+                                .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                             }
-                            .padding(.horizontal, 2)
+                            Button {
+                                DSHaptics.impact(.medium)
+                                withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                                    recents.clear()
+                                }
+                            } label: {
+                                Text("清除")
+                                    .dsFont(.captionRegular)
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                                    .padding(.horizontal, DS.Space.s8)
+                                    .frame(minHeight: 32)
+                            }
+                            .buttonStyle(DSPressableButtonStyle())
+                            .disabled(recents.items.isEmpty)
                         }
-                        .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
-                        .listRowBackground(Color.clear)
-                    } header: { Text("最近使用") }
-                }
-
-                // P2: 2x2 Core Workspace Bento Grid
-                Section("核心工作区") {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: DS.Space.sm), GridItem(.flexible(), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
-                        NavigationLink { DSBotTeamHubView() } label: {
-                            bentoCoreTile(icon: "person.3.sequence.fill", tint: .indigo, title: "团队与审批", subtitle: "群聊房间与审批")
-                        }
-                        .buttonStyle(.plain)
-
-                        Button { showWebWorkbench = true } label: {
-                            bentoCoreTile(icon: "macwindow.on.rectangle", tint: DS.Color.accent, title: "Web 工作台", subtitle: "本地回环 Web UI")
-                        }
-                        .buttonStyle(.plain)
-
-                        NavigationLink { TerminalWorkspaceView(host: host) } label: {
-                            bentoCoreTile(icon: "terminal.fill", tint: DS.Color.statusRunning, title: "终端工作区", subtitle: "ARM64 Alpine PTY")
-                        }
-                        .buttonStyle(.plain)
-
-                        NavigationLink { WorkbenchDestinationView(host: host, destination: .capabilities) } label: {
-                            bentoCoreTile(icon: "square.grid.2x2.fill", tint: DS.Color.statusThinking, title: "能力中心", subtitle: "工具登记与授权")
-                        }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, DS.Space.xxs)
+                        .padding(.vertical, DS.Space.xxs)
+                        .animation(reduceMotion ? nil : DS.Motion.micro, value: recents.items.map(\.id))
                     }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                    .listRowInsets(EdgeInsets(top: DS.Space.s4, leading: DS.Space.md, bottom: DS.Space.s4, trailing: DS.Space.md))
                     .listRowBackground(Color.clear)
                 }
-                // Hero Section: Embedded DSH Web Workbench + Built-in Agent Browser
-                Section {
+            } header: {
+                workbenchSectionHeader("最近使用")
+            }
+
+            // Group 3: High-Frequency Core Workspace (2x2 Bento Grid — Deduplicated Canonical Entries)
+            Section {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: DS.Space.sm),
+                        GridItem(.flexible(), spacing: DS.Space.sm)
+                    ],
+                    spacing: DS.Space.sm
+                ) {
                     NavigationLink {
                         DSBotTeamHubView()
                     } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                    .fill(Color.indigo.gradient)
-                                    .frame(width: 48, height: 48)
-                                Image(systemName: "person.3.sequence.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(DS.Color.onAccent)
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text("团队群聊与审批")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    DSStatusBadge("ds-bot 0.3.8", color: .indigo)
-                                }
-                                Text("接入 ds-bot 插件后端：Bot 团队对话、群聊房间（group-rows）与三类团队审批")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer()
-                        }
-                        .padding(.vertical, 6)
+                        bentoCoreTile(
+                            icon: "person.3.sequence.fill",
+                            tint: DS.Color.statusThinking,
+                            title: "团队与审批",
+                            subtitle: "群聊房间与三类审批",
+                            badge: "0.3.8",
+                            selected: isSplitRegular && activeSplitSelection == "team"
+                        )
                     }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.97))
+                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("team", haptic: .light) })
 
                     Button {
+                        DSHaptics.impact(.medium)
                         showWebWorkbench = true
                     } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                    .fill(DS.Color.accent.gradient)
-                                    .frame(width: 48, height: 48)
-                                Image(systemName: "macwindow.on.rectangle")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(DS.Color.onAccent)
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text("打开 DSH Web 工作台")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    DSStatusBadge("本机", color: DS.Color.accent)
-                                }
-                                Text("内嵌官方 Web UI、会话 ZIP/Markdown 导出与社区 dsh-client-ui-* 插件")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 6)
+                        bentoCoreTile(
+                            icon: "macwindow.on.rectangle",
+                            tint: DS.Color.accent,
+                            title: "Web 工作台",
+                            subtitle: "官方 Web UI 与导出",
+                            badge: "本机"
+                        )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.97))
+                    .disabled(showWebWorkbench)
 
-                    Button {
-                        showAgentBrowser = true
-                    } label: {
-                        HStack(spacing: 14) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                                    .fill(Color.cyan.gradient)
-                                    .frame(width: 48, height: 48)
-                                Image(systemName: "safari.fill")
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(DS.Color.onAccent)
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text("内置受控浏览器")
-                                        .font(.headline)
-                                        .foregroundStyle(.primary)
-                                    DSStatusBadge("可接管", color: .cyan)
-                                }
-                                Text("独立 WKWebView 沙盒，供智能体检索、填表、截图 OCR 与人工接管登录")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                            Spacer(minLength: 4)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Section {
-                    let memMB = memoryGovernor.snapshot.physFootprintMB
-                    let memText = memMB > 0
-                        ? String(format: "%.0f MB · %@", memMB, memoryGovernor.tier.displayName)
-                        : host.appVersion
-                    let spendText = CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel
-                    WidgetBlueprintCardView(
-                        title: "端侧运行态势（实时）",
-                        metrics: [
-                            WidgetMetricItem(label: "端侧内存", value: memText),
-                            WidgetMetricItem(label: "今日花费", value: spendText),
-                            WidgetMetricItem(label: "智能体 / 群", value: "\(host.bots.count)"),
-                            WidgetMetricItem(label: "待处理项", value: "\(host.pendingApprovals.count + host.pendingDSHQuestions.count)")
-                        ]
-                    )
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
-                .listRowBackground(Color.clear)
-
-                Section("开发工作台") {
                     NavigationLink {
                         WorkbenchDestinationView(host: host, destination: .terminal)
                     } label: {
-                        toolRow(
-                            icon: "apple.terminal.fill",
-                            color: DS.Color.accent,
+                        bentoCoreTile(
+                            icon: "terminal.fill",
+                            tint: DS.Color.statusRunning,
                             title: "终端工作区",
-                            subtitle: "多会话并行标签、深浅高对比主题、命令历史收藏与文件一键跳转"
+                            subtitle: "多标签 Alpine PTY",
+                            selected: isSplitRegular && activeSplitSelection == "terminal"
                         )
                     }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.97))
+                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("terminal", haptic: .light) })
+
+                    Button {
+                        DSHaptics.impact(.light)
+                        showAgentBrowser = true
+                    } label: {
+                        bentoCoreTile(
+                            icon: "safari.fill",
+                            tint: DS.Color.accent,
+                            title: "内置浏览器",
+                            subtitle: "检索填表与人工接管",
+                            badge: "可接管"
+                        )
+                    }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.97))
+                    .disabled(showAgentBrowser)
+                }
+                .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                .listRowBackground(Color.clear)
+            } header: {
+                workbenchSectionHeader("高频工作区", subtitle: "常用核心入口")
+            }
+
+            // Group 4: Knowledge, Files & Capabilities (Ordered by Daily Frequency)
+            Section {
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .files)
+                } label: {
+                    toolRow(
+                        icon: "folder.fill",
+                        color: DS.Color.statusWarning,
+                        title: "沙盒工作区文件 (files/)",
+                        subtitle: "管理智能体可安全读写的本地文档、代码片段与导入附件",
+                        selected: isSplitRegular && activeSplitSelection == "files"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("files", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .memory)
+                } label: {
+                    toolRow(
+                        icon: "brain.head.profile",
+                        color: DS.Color.statusThinking,
+                        title: "智能体记忆中心",
+                        subtitle: "按 Bot 切换管理常驻/本机记忆、一键撤销及旧记忆认领",
+                        selected: isSplitRegular && activeSplitSelection == "memory"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("memory", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .skills)
+                } label: {
+                    toolRow(
+                        icon: "wand.and.stars",
+                        color: DS.Color.accent,
+                        title: "Skill 技能管理 (SKILL.md)",
+                        subtitle: "新建与编辑本机 DSH 技能，对话中自动发现并调用",
+                        selected: isSplitRegular && activeSplitSelection == "skills"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("skills", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .capabilities)
+                } label: {
+                    toolRow(
+                        icon: "square.grid.2x2.fill",
+                        color: DS.Color.statusThinking,
+                        title: "能力中心",
+                        subtitle: "集中查看已登记工具、沙盒能力与授权状态",
+                        selected: isSplitRegular && activeSplitSelection == "capabilities"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("capabilities", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .connections)
+                } label: {
+                    toolRow(
+                        icon: "puzzlepiece.extension.fill",
+                        color: DS.Color.statusRunning,
+                        title: "Remote MCP 连接器市场",
+                        subtitle: "38 个官方 MCP 目录（GitHub / Notion / Exa 等）与自定义接入",
+                        selected: isSplitRegular && activeSplitSelection == "connections"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("connections", haptic: .soft) })
+            } header: {
+                workbenchSectionHeader("知识与能力")
+            }
+
+            // Group 5: Automation & Development
+            Section {
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .jobs)
+                } label: {
+                    toolRow(
+                        icon: "hourglass",
+                        color: DS.Color.statusThinking,
+                        title: "运行任务",
+                        subtitle: "按 Bot 查看离线 Python/NumPy 计算任务、流式输出与取消控制",
+                        selected: isSplitRegular && activeSplitSelection == "jobs"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("jobs", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .schedules)
+                } label: {
+                    toolRow(
+                        icon: "calendar.badge.clock",
+                        color: DS.Color.statusWarning,
+                        title: "定时任务",
+                        subtitle: "按 Bot 查看、编辑 RRULE 规则、暂停恢复与投递回执",
+                        selected: isSplitRegular && activeSplitSelection == "schedules"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("schedules", haptic: .soft) })
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .git)
+                } label: {
+                    toolRow(
+                        icon: "arrow.triangle.branch",
+                        color: DS.Color.accent,
+                        title: "Git 工作树与 PR 追踪",
+                        subtitle: "查看本地变更 Diff、快照提交与 GitHub Pull Requests",
+                        selected: isSplitRegular && activeSplitSelection == "git"
+                    )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                .simultaneousGesture(TapGesture().onEnded { recordNavigation("git", haptic: .soft) })
+            } header: {
+                workbenchSectionHeader("自动化与开发")
+            }
+
+            // Group 6: Secondary / Low-Frequency Tools & Reference (Collapsed by Default)
+            Section {
+                DisclosureGroup(
+                    isExpanded: Binding(
+                        get: { showMoreTools },
+                        set: { next in
+                            DSHaptics.impact(.soft)
+                            withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                                showMoreTools = next
+                            }
+                        }
+                    )
+                ) {
                     NavigationLink {
                         VirtualTerminalFeatureView(host: host)
                     } label: {
                         toolRow(
                             icon: "terminal.fill",
-                            color: .teal,
+                            color: DS.Color.statusRunning,
                             title: "终端说明与设置",
-                            subtitle: "交互式 Alpine Linux 客体终端；每个终端隔离运行，退出后清理临时目录"
+                            subtitle: "交互式 Alpine Linux 客体终端说明；每个终端隔离运行，退出后清理临时目录",
+                            selected: isSplitRegular && activeSplitSelection == "virtualTerminal"
                         )
                     }
-
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .git)
-                    } label: {
-                        toolRow(
-                            icon: "arrow.triangle.branch",
-                            color: .indigo,
-                            title: "Git 工作树与 PR 追踪",
-                            subtitle: "查看本地变更 Diff、快照提交与 GitHub Pull Requests"
-                        )
-                    }
-                }
-
-                Section("任务与自动化") {
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .jobs)
-                    } label: {
-                        toolRow(
-                            icon: "hourglass",
-                            color: .purple,
-                            title: "运行任务",
-                            subtitle: "按 Bot 查看离线 Python/NumPy 计算任务、流式输出与取消控制"
-                        )
-                    }
-
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .schedules)
-                    } label: {
-                        toolRow(
-                            icon: "calendar.badge.clock",
-                            color: .orange,
-                            title: "定时任务",
-                            subtitle: "按 Bot 查看、编辑 RRULE 规则、暂停恢复与投递回执"
-                        )
-                    }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("virtualTerminal", haptic: .soft) })
 
                     NavigationLink {
                         JSSandboxPlaygroundView(host: host)
@@ -567,112 +715,205 @@ public struct ToolsHubTabView: View {
                             icon: "chevron.left.forwardslash.chevron.right",
                             color: DS.Color.statusSuccess,
                             title: "端侧 QuickJS 沙盒与设备探针",
-                            subtitle: "免 JIT 离线运行脚本，探测本机电量与温控状态"
+                            subtitle: "免 JIT 离线运行脚本，探测本机电量与温控状态",
+                            selected: isSplitRegular && activeSplitSelection == "quickjs"
                         )
                     }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
+                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("quickjs", haptic: .soft) })
+
+                    let memMB = memoryGovernor.snapshot.physFootprintMB
+                    let memText = memMB > 0
+                        ? String(format: "%.0f MB · %@", memMB, memoryGovernor.tier.displayName)
+                        : host.appVersion
+                    let spendText = CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel
+                    WidgetBlueprintCardView(
+                        title: "端侧运行态势（详细卡片）",
+                        metrics: [
+                            WidgetMetricItem(label: "端侧内存", value: memText),
+                            WidgetMetricItem(label: "今日花费", value: spendText),
+                            WidgetMetricItem(label: "智能体 / 群", value: "\(host.bots.count)"),
+                            WidgetMetricItem(label: "待处理项", value: "\(pendingCount)")
+                        ]
+                    )
+                    .padding(.vertical, DS.Space.s4)
+                } label: {
+                    Label("高级沙盒与详细态势（3 项）", systemImage: "wrench.and.screwdriver")
+                        .dsFont(.intentTitle)
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
 
-                Section("文件与知识") {
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .memory)
-                    } label: {
-                        toolRow(
-                            icon: "brain.head.profile",
-                            color: .purple,
-                            title: "智能体记忆中心",
-                            subtitle: "按 Bot 切换管理常驻/本机记忆、一键撤销及旧记忆认领"
-                        )
+                DisclosureGroup(
+                    isExpanded: Binding(
+                        get: { showModeGuide },
+                        set: { next in
+                            DSHaptics.impact(.soft)
+                            withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                                showModeGuide = next
+                            }
+                        }
+                    )
+                ) {
+                    VStack(alignment: .leading, spacing: DS.Space.xs) {
+                        Label("运行模式与审批在 Bot 默认配置中管理；生成期间部分设置不可切换", systemImage: "slider.horizontal.3")
+                            .dsFont(.captionSemibold)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                        Text("• 标准模式：工作区读写/补丁/搜索、Skill、计划、提问、待办、Schedule 与 Jobs。\n• 创造模式：额外挂载只读 Cordis API 检查器，适合插件研发。\n• PTC 开发模式：在离线 Pyodide Worker 中运行经源码审批的 Python/NumPy 程序并编排受控工具。\n• 轻量模式：仅只读文件与轻量对话，节省上下文与开销。\n• 红队演练模式：已安装并授权 dsh-purge-safe 后按三档审批可控挂载。")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkTertiary)
                     }
-
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .files)
-                    } label: {
-                        toolRow(
-                            icon: "folder.fill",
-                            color: .orange,
-                            title: "沙盒工作区文件 (files/)",
-                            subtitle: "管理智能体可安全读写的本地文档、代码片段与导入附件"
-                        )
-                    }
-
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .skills)
-                    } label: {
-                        toolRow(
-                            icon: "wand.and.stars",
-                            color: .pink,
-                            title: "Skill 技能管理 (SKILL.md)",
-                            subtitle: "新建与编辑本机 DSH 技能，对话中自动发现并调用"
-                        )
-                    }
+                    .padding(.vertical, DS.Space.s4)
+                } label: {
+                    Label("DSH Agent 模式与审批说明", systemImage: "info.circle")
+                        .dsFont(.intentTitle)
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
-
-                Section("工具与连接") {
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .connections)
-                    } label: {
-                        toolRow(
-                            icon: "puzzlepiece.extension.fill",
-                            color: .indigo,
-                            title: "Remote MCP 连接器市场",
-                            subtitle: "38 个官方 MCP 目录（GitHub / Notion / Exa 等）与自定义接入"
-                        )
-                    }
-                }
-
-                Section("DSH Agent 模式与审批说明") {
-                    Label("运行模式与审批在 Bot 默认配置中管理；生成期间部分设置不可切换", systemImage: "slider.horizontal.3")
-                        .font(.subheadline.weight(.medium))
-                    Text("• 标准模式：工作区读写/补丁/搜索、Skill、计划、提问、待办、Schedule 与 Jobs。\n• 创造模式：额外挂载只读 Cordis API 检查器，适合插件研发。\n• PTC 开发模式：在离线 Pyodide Worker 中运行经源码审批的 Python/NumPy 程序并编排受控工具。\n• 轻量模式：仅只读文件与轻量对话，节省上下文与开销。\n• 红队演练模式：已安装并授权 dsh-purge-safe 后按三档审批可控挂载。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            } header: {
+                workbenchSectionHeader("更多与诊断", subtitle: "按需展开")
             }
-            .listStyle(.insetGrouped)
-            .navigationTitle("工作台")
-            .sheet(isPresented: $showAgentBrowser) {
-                AgentBrowserSheet(workspace: host.workspace)
-            }
-            .fullScreenCover(isPresented: $showWebWorkbench) {
-                DSHWebUIView(host: host)
-            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(DS.Color.surfaceGrouped)
+        .navigationTitle("工作台")
+        .sheet(isPresented: $showAgentBrowser) {
+            AgentBrowserSheet(workspace: host.workspace)
+        }
+        .fullScreenCover(isPresented: $showWebWorkbench) {
+            DSHWebUIView(host: host)
+        }
     }
 
-    private func toolRow(icon: String, color: Color, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
+    @ViewBuilder
+    private var runtimeStatusBanner: some View {
+        if case .failed(let message) = host.state {
+            HStack(alignment: .top, spacing: DS.Space.xs) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.statusDanger)
+                Text("运行异常：\(message)")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.statusDanger)
+                    .lineLimit(2)
+            }
+            .padding(.top, DS.Space.xxs)
+        } else if let wsError = host.workspaceError, !wsError.isEmpty {
+            HStack(alignment: .top, spacing: DS.Space.xs) {
+                Image(systemName: "externaldrive.badge.exclamationmark")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.statusWarning)
+                Text("工作区异常：\(wsError)")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.statusWarning)
+                    .lineLimit(2)
+            }
+            .padding(.top, DS.Space.xxs)
+        } else if host.runtimeRecovering || host.state == .starting {
+            HStack(spacing: DS.Space.xs) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.statusRunning)
+                Text(host.runtimeRecovering ? "运行环境恢复中…" : "运行环境启动中…")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.top, DS.Space.xxs)
+        }
+    }
+
+    private func workbenchSectionHeader(_ title: String, subtitle: String? = nil) -> some View {
+        HStack(spacing: DS.Space.xs) {
+            Text(title)
+                .dsFont(.captionSemibold)
+                .foregroundStyle(DS.Color.inkSecondary)
+            if let subtitle {
+                Text("· \(subtitle)")
+                    .dsFont(.navMeta)
+                    .foregroundStyle(DS.Color.inkTertiary)
+            }
+            Spacer(minLength: 0)
+        }
+        .textCase(nil)
+        .padding(.top, DS.Space.s4)
+    }
+
+    private func toolRow(
+        icon: String,
+        color: Color,
+        title: String,
+        subtitle: String,
+        selected: Bool = false
+    ) -> some View {
+        HStack(spacing: DS.Space.s12) {
             Image(systemName: icon)
                 .font(.title3)
-                .foregroundColor(color)
+                .foregroundStyle(color)
                 .frame(width: 36, height: 36)
-                .background(color.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                .background(color.opacity(selected ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(subtitle).font(.caption).foregroundColor(.secondary)
+                Text(title)
+                    .dsFont(.intentTitle)
+                    .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkPrimary)
+                Text(subtitle)
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(2)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
+        .frame(minHeight: DS.Space.minTap)
+        .padding(.vertical, DS.Space.s4)
+        .contentShape(Rectangle())
     }
 
-    private func bentoCoreTile(icon: String, tint: Color, title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(DS.Color.onAccent)
-                .frame(width: 32, height: 32)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: DS.Radius.xs + 2, style: .continuous))
+    private func bentoCoreTile(
+        icon: String,
+        tint: Color,
+        title: String,
+        subtitle: String,
+        badge: String? = nil,
+        selected: Bool = false
+    ) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            HStack(alignment: .top) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(DS.Color.onAccent)
+                    .frame(width: 32, height: 32)
+                    .background(tint.gradient, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                Spacer(minLength: DS.Space.s4)
+                if let badge {
+                    Text(badge)
+                        .dsFont(.microBadge)
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, DS.Space.xs)
+                        .padding(.vertical, 2)
+                        .background(tint.opacity(0.12), in: Capsule())
+                }
+            }
             Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(DS.Color.inkPrimary)
+                .dsFont(.intentTitle)
+                .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.9)
             Text(subtitle)
-                .font(.system(size: 11))
+                .dsFont(.captionRegular)
                 .foregroundStyle(DS.Color.inkTertiary)
-                .lineLimit(1)
+                .lineLimit(2)
         }
-        .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
         .padding(DS.Space.sm)
         .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(
+                    selected ? DS.Color.accent.opacity(0.45) : DS.Color.hairline,
+                    lineWidth: selected ? 1.0 : DS.Border.hairline
+                )
+        )
+        .dsElevation(.card)
     }
 }

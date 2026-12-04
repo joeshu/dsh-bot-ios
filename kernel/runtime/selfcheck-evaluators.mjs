@@ -513,7 +513,7 @@ export function evaluateExpandedCheck(id, input = {}) {
       const failed = Array.isArray(input.failedPlugins) ? input.failedPlugins : []
       const missingBuiltins = Array.isArray(input.missingBuiltins) ? input.missingBuiltins : []
       if (failed.length > 0) {
-        return { id, group: 'FEAT', status: 'fail', evidence: `插件加载失败：${failed.join('、')}`, fixHint: '在「插件生态与红队演练宿主」禁用或重装异常插件后重启引擎。' }
+        return { id, group: 'FEAT', status: 'fail', evidence: `插件加载失败：${failed.join('、')}`, fixHint: '在「插件与红队宿主」禁用或重装异常插件后重启引擎。' }
       }
       if (missingBuiltins.length > 0) {
         return { id, group: 'FEAT', status: 'warn', evidence: `内置钉版缺失：${missingBuiltins.join('、')}`, fixHint: '检查内置插件是否被手动禁用或未打入当前构建。' }

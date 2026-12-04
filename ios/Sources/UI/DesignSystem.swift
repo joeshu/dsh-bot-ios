@@ -185,6 +185,18 @@ public enum DS {
                 ? UIColor(red: 0.059, green: 0.075, blue: 0.106, alpha: 1.0)     // #0F131B
                 : UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)     // #F8FAFC
         })
+
+        public static let shadowAmbient = SwiftUI.Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.0, alpha: 0.38)
+                : UIColor(white: 0.0, alpha: 0.07)
+        })
+
+        public static let specularHighlight = SwiftUI.Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1.0, alpha: 0.12)
+                : UIColor(white: 1.0, alpha: 0.55)
+        })
         #else
         public static let accent = SwiftUI.Color.blue
         public static let accentSoft = SwiftUI.Color.blue.opacity(0.10)
@@ -203,6 +215,8 @@ public enum DS {
         public static let statusDanger = SwiftUI.Color.red
         public static let userBubble = SwiftUI.Color.blue
         public static let codeSurface = SwiftUI.Color(.secondarySystemBackground)
+        public static let shadowAmbient = SwiftUI.Color.black.opacity(0.10)
+        public static let specularHighlight = SwiftUI.Color.white.opacity(0.25)
         #endif
 
         public static let onAccent = SwiftUI.Color(.systemBackground)
@@ -268,6 +282,7 @@ public enum DS {
     }
 
     public enum Motion {
+        public static let press: Animation = .spring(response: 0.16, dampingFraction: 0.82)
         public static let micro: Animation = .spring(response: 0.20, dampingFraction: 0.86)
         public static let expand: Animation = .spring(response: 0.26, dampingFraction: 0.88)
         public static let dock: Animation = .spring(response: 0.32, dampingFraction: 0.90)
@@ -552,6 +567,7 @@ public struct DSMarkdownText: View, Equatable {
     @Environment(\.isPrivateSession) private var isPrivateSession
     @Environment(\.requestedChatHeading) private var requestedChatHeading
     @Environment(\.chatParagraphReader) private var chatParagraphReader
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var typography = DSTypographySettings.shared
     @State private var copiedBlockId: Int?
     @State private var savedBlockId: Int?
@@ -808,17 +824,17 @@ public struct DSMarkdownText: View, Equatable {
             }
             if isLong {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
                         if isExpanded { expandedCodeIds.remove(id) } else { expandedCodeIds.insert(id) }
                     }
                 } label: {
                     Text(isExpanded ? "收起代码" : "展开全部 \(lines.count) 行")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(DSTheme.brand)
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(DS.Color.accent)
                         .frame(maxWidth: .infinity, alignment: .center)
                         .padding(.top, 2)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
             }
         }
         .padding(DS.Space.sm)
@@ -1776,22 +1792,72 @@ public struct DSLiquidGlassModifier<S: InsettableShape>: ViewModifier {
             } else {
                 content
                     .background(.ultraThinMaterial, in: shape)
-                    .overlay(shape.strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                    .shadow(color: Color.black.opacity(0.07), radius: 12, y: 4)
+                    .overlay(shape.strokeBorder(DS.Color.specularHighlight, lineWidth: DS.Border.hairline))
+                    .shadow(color: DS.Color.shadowAmbient, radius: 12, y: 4)
             }
             #else
             content
                 .background(.ultraThinMaterial, in: shape)
-                .overlay(shape.strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                .shadow(color: Color.black.opacity(0.07), radius: 12, y: 4)
+                .overlay(shape.strokeBorder(DS.Color.specularHighlight, lineWidth: DS.Border.hairline))
+                .shadow(color: DS.Color.shadowAmbient, radius: 12, y: 4)
             #endif
         }
+    }
+}
+
+/// DesignSystem 4.0 unified elevation hierarchy for surfaces, floating pills, and bottom docks.
+public enum DSElevationLevel: Sendable {
+    case flat
+    case card
+    case floating
+    case dock
+}
+
+private struct DSElevationModifier: ViewModifier {
+    let level: DSElevationLevel
+
+    func body(content: Content) -> some View {
+        switch level {
+        case .flat:
+            content
+        case .card:
+            content.shadow(color: DS.Color.shadowAmbient, radius: 4, y: 1.5)
+        case .floating:
+            content.shadow(color: DS.Color.shadowAmbient, radius: 10, y: 3)
+        case .dock:
+            content.shadow(color: DS.Color.shadowAmbient, radius: 16, y: 5)
+        }
+    }
+}
+
+/// Reusable tactile press style for DS 4.0 buttons and interactive cards.
+public struct DSPressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+    public let scale: CGFloat
+    public let pressedOpacity: Double
+
+    public init(scale: CGFloat = 0.96, pressedOpacity: Double = 0.88) {
+        self.scale = scale
+        self.pressedOpacity = pressedOpacity
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let activePress = configuration.isPressed && isEnabled
+        configuration.label
+            .scaleEffect(activePress && !reduceMotion ? scale : 1.0)
+            .opacity(!isEnabled ? 0.52 : (activePress ? pressedOpacity : 1.0))
+            .animation(reduceMotion ? nil : DS.Motion.press, value: activePress)
     }
 }
 
 public extension View {
     func dsLiquidGlass<S: InsettableShape>(in shape: S) -> some View {
         modifier(DSLiquidGlassModifier(shape: shape))
+    }
+
+    func dsElevation(_ level: DSElevationLevel) -> some View {
+        modifier(DSElevationModifier(level: level))
     }
 }
 

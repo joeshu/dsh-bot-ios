@@ -191,7 +191,7 @@ public struct ProviderSettingsView: View {
                 }
             }
         }
-        .navigationTitle("模型服务与厂商管理")
+        .navigationTitle("模型服务、厂商与凭据")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 DSActionButton("新增厂商", icon: "plus", variant: .glass) {

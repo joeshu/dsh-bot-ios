@@ -308,7 +308,10 @@ public enum ToolIntentPresenter {
 
     /// Strips raw Markdown syntax (`**`, `` ` ``, `#`, list markers) and trims cleanly at word/clause boundaries.
     public static func cleanedThinkingTail(_ raw: String, maxChars: Int = 140) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Task #4: Bound work to the trailing window before trimming so 20k+ char thinking streams
+        // remain O(1) per token instead of scanning/copying the entire buffer on every delta.
+        let boundedRaw = raw.utf8.count > maxChars * 6 ? String(raw.suffix(maxChars * 2)) : raw
+        let trimmed = boundedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let suffixWindow = trimmed.count > maxChars * 2 ? String(trimmed.suffix(maxChars * 2)) : trimmed
         var cleaned = suffixWindow

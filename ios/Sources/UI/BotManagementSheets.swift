@@ -8,7 +8,6 @@ import UIKit
 public enum CreateBotInitialKind: String, Identifiable {
     case standard
     case group
-    case privateSpace
 
     public var id: String { rawValue }
 }

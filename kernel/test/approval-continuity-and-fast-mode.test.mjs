@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8')
+
+function sliceBetween(src, startMarker, endMarker) {
+  const s = src.indexOf(startMarker)
+  assert.ok(s >= 0, `Missing start marker: ${startMarker}`)
+  const e = src.indexOf(endMarker, s + startMarker.length)
+  assert.ok(e > s, `Missing end marker: ${endMarker}`)
+  return src.slice(s, e)
+}
+
+test('Task #2: native.tool.execute IPC timeouts include 10-minute approval wait buffer so approving never times out the live turn', () => {
+  const pyTool = read('kernel/runtime/ios-host-package/ios-python-tool.mjs')
+  const nativeTools = read('kernel/runtime/ios-host-package/native-tools.mjs')
+
+  const pyReq = sliceBetween(pyTool, "rpc.request('native.tool.execute'", 'const changed = diffWorkspaceArtifacts')
+  assert.match(pyReq, /timeoutMs \+ 25_000 \+ 10 \* 60 \* 1000/)
+
+  const fetchReq = sliceBetween(nativeTools, "name: 'web_fetch'", 'JSON.parse(result.output)')
+  assert.match(fetchReq, /90_000 \+ 10 \* 60 \* 1000/)
+
+  const bridgeReq = sliceBetween(nativeTools, 'const rpcTimeoutMs =', 'return { output: String(result.output')
+  assert.match(bridgeReq, /\(name === 'terminal_exec' \? 210_000 : 120_000\) \+ 10 \* 60 \* 1000/)
+})
+
+test('Task #2: switching permissionMode mid-turn updates active turn in place without reconnecting or restarting session', () => {
+  const entry = read('kernel/runtime/dsh-ios-entry.mjs')
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
+
+  const handler = sliceBetween(entry, "rpc.handle('session.permissionMode.set'", "rpc.handle('user-question.respond'")
+  assert.match(handler, /const active = runtime\.activeTurns\.get\(scoped\)/)
+  assert.match(handler, /active\.permissionMode = normalized/)
+  assert.doesNotMatch(handler, /cancel\(|delete\(scoped\)|restart/)
+
+  const spm = sliceBetween(host, 'public func setPermissionMode(sessionId: String, mode: String)', 'public func setReasoningEffort(')
+  assert.match(spm, /"session\.permissionMode\.set"/)
+  assert.match(spm, /autoSettlePendingApprovalsForAutoReview\(sessionId:/)
+  assert.doesNotMatch(spm, /restartRuntime|abortActiveTurn|channel = nil/)
+
+  const switchFn = sliceBetween(host, 'public func approveAndSwitchToAutoReview(id: String) async', 'private func handleDSHQuestionNotification(')
+  assert.match(switchFn, /"session\.permissionMode\.set"/)
+  assert.match(switchFn, /autoSettlePendingApprovalsForAutoReview\(sessionId: approval\.sessionId\)/)
+  assert.doesNotMatch(switchFn, /restartRuntime|abortActiveTurn|channel = nil/)
+})
+
+test('Task #2: interrupted turn continuation injects confirmed checkpointed tool steps while keeping manual-send safety', () => {
+  const history = read('ios/Sources/UI/ChatHistoryCoordinator.swift')
+  const fn = sliceBetween(history, 'func fillContinuationPrompt(after message: ChatMessageItem?)', 'func performSessionMarkdownExport()')
+
+  assert.match(fn, /已完成检查点（无需重跑）：/)
+  assert.match(fn, /最后中断步骤：/)
+  assert.match(fn, /手动续写（新回合，不恢复原执行）/)
+  assert.doesNotMatch(fn, /sendMessage\(/)
+})
+
+test('Task #3: autoReview fast mode bypasses non-destructive approvals while preserving default ask mode and destructive guardrails', () => {
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
+  const dock = read('ios/Sources/UI/ChatApprovalDockViews.swift')
+
+  const notifFn = sliceBetween(host, 'private func handleNativeApprovalNotification(', 'private static func isHighRiskDestructiveApproval(')
+  assert.match(notifFn, /if botMode == "autoReview" && !isHighRiskDestructive \{[\s\S]*?settleApproval\(approval, approved: true\)[\s\S]*?return/)
+  assert.match(notifFn, /if botMode == "readOnly" && isWriteOrMutate \{/)
+  assert.match(dock, /struct BottomApprovalDockView/)
+})
+
+test('Task #6: composer left + button uses icon-only chrome without the 添加 text label', () => {
+  const composer = read('ios/Sources/UI/ChatComposerBarView.swift')
+  const bar = sliceBetween(composer, 'var composerBar: some View', 'func attachMarkedImage(')
+
+  assert.doesNotMatch(bar, /Label\("添加",\s*systemImage:\s*"plus\.circle\.fill"\)/)
+  assert.match(bar, /Image\(systemName:\s*"plus\.circle\.fill"\)/)
+})
