@@ -670,7 +670,7 @@ public struct ChatView: View {
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(DS.Color.inkPrimary)
                 Spacer()
-                DSPresetBadge(liveBot.agentPreset)
+                DSPresetBadge(presetId: liveBot.agentPreset, label: host.agentPresetName(liveBot.agentPreset))
             }
             Divider()
             VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -1238,13 +1238,13 @@ public struct ChatView: View {
 
     private var conversation: some View {
         ScrollViewReader { proxy in
+            let timeline = transcriptProjection.snapshot(for: .init(
+                sessionID: activeSessionId, messages: sessionMessages,
+                activities: host.dshToolActivities, approvals: host.dshApprovalAudits,
+                activeTurnID: activeStreamingTurnId, showsApprovals: liveBot.permissionMode != "autoReview"
+            ), cache: !liveBot.isPrivate)
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    let timeline = transcriptProjection.snapshot(for: .init(
-                        sessionID: activeSessionId, messages: sessionMessages,
-                        activities: host.dshToolActivities, approvals: host.dshApprovalAudits,
-                        activeTurnID: activeStreamingTurnId, showsApprovals: liveBot.permissionMode != "autoReview"
-                    ), cache: !liveBot.isPrivate)
                     if let activeId = host.activeStreamingSessionIds.first(where: { $0 != activeSessionId }),
                        let activeAddress = host.resolveAddress(activeId),
                        let activeBot = host.bot(for: activeAddress) {

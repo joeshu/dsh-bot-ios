@@ -1007,6 +1007,46 @@ public struct StreamingTurnRow: View {
         }
     }
 
+    @ViewBuilder
+    private func segmentView(_ segment: StreamingSegment, activitiesByID: [String: DSHToolActivity]) -> some View {
+        switch segment.kind {
+        case .thinking(let text, let isComplete, let durationSeconds):
+            ChatThinkingDisclosure(
+                content: text,
+                presentationID: liveStream.presentationID(for: segment),
+                isComplete: isComplete,
+                durationSeconds: durationSeconds,
+                isCurrentTurn: true
+            )
+        case .text(let rawText, let blocks, let tail, let isComplete):
+            let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
+            if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let filtered = visible != rawText
+                StreamingTextSegmentCard(
+                    rawText: visible,
+                    fullTurnText: liveStream.content,
+                    stableBlocks: filtered ? (isComplete ? [visible] : []) : blocks,
+                    liveTail: filtered ? (isComplete ? "" : visible) : tail,
+                    isComplete: isComplete,
+                    controlTextFiltered: filtered,
+                    phaseAccent: phaseAccent,
+                    onSelectToSteer: onSelectToSteer
+                )
+            }
+        case .toolGroup(let callIds):
+            let items = callIds.compactMap { activitiesByID[$0] }
+            if !items.isEmpty {
+                ChatParallelToolClusterView(
+                    activities: items,
+                    sessionID: liveStream.sessionId,
+                    isCurrentTurn: true,
+                    onOpen: { activity in onViewToolFull?(activity) },
+                    onOpenFile: onOpenFile
+                )
+            }
+        }
+    }
+
     private var provisionalTimeline: some View {
         let activitiesByID = Dictionary(activeTurnActivities.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         return VStack(alignment: .leading, spacing: 9) {
@@ -1031,42 +1071,7 @@ public struct StreamingTurnRow: View {
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
                 ForEach(liveStream.segments) { segment in
-                    switch segment.kind {
-                    case .thinking(let text, let isComplete, let durationSeconds):
-                        ChatThinkingDisclosure(
-                            content: text,
-                            presentationID: liveStream.presentationID(for: segment),
-                            isComplete: isComplete,
-                            durationSeconds: durationSeconds,
-                            isCurrentTurn: true
-                        )
-                    case .text(let rawText, let blocks, let tail, let isComplete):
-                        let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
-                        if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            let filtered = visible != rawText
-                            StreamingTextSegmentCard(
-                                rawText: visible,
-                                fullTurnText: liveStream.content,
-                                stableBlocks: filtered ? (isComplete ? [visible] : []) : blocks,
-                                liveTail: filtered ? (isComplete ? "" : visible) : tail,
-                                isComplete: isComplete,
-                                controlTextFiltered: filtered,
-                                phaseAccent: phaseAccent,
-                                onSelectToSteer: onSelectToSteer
-                            )
-                        }
-                    case .toolGroup(let callIds):
-                        let items = callIds.compactMap { activitiesByID[$0] }
-                        if !items.isEmpty {
-                            ChatParallelToolClusterView(
-                                activities: items,
-                                sessionID: liveStream.sessionId,
-                                isCurrentTurn: true,
-                                onOpen: { activity in onViewToolFull?(activity) },
-                                onOpenFile: onOpenFile
-                            )
-                        }
-                    }
+                    segmentView(segment, activitiesByID: activitiesByID)
                 }
             }
 
@@ -1374,7 +1379,7 @@ struct BottomApprovalDockView: View {
     let onRespondApproval: (PendingApproval, Bool) -> Void
     let onApproveAndTrustSandbox: (PendingApproval) -> Void
     let onApproveSessionLease: (PendingApproval) -> Void
-    let onSubmitQuestion: (PendingDSHQuestion, [String: String]) -> Void
+    let onSubmitQuestion: (PendingDSHQuestion, [[String: Any]]) -> Void
     let onOpenFullSheet: () -> Void
 
     @State private var selectedIndex: Int = 0
