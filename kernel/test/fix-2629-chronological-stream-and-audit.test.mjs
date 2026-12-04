@@ -80,7 +80,7 @@ test('v2.6.29-swift-chronological-streaming-and-ui: interleaved StreamingSegment
   assert.ok(hostSrc.includes('ctx.streamState.recordToolCall(callId: activityId)'))
   assert.ok(hostSrc.includes('ctx.streamState.sealLastSegmentIfNeeded()'))
 
-  const cardsSrc = await readFile(join(REPO_ROOT, 'ios/Sources/UI/ChatCardsAndSheets.swift'), 'utf8')
+  const cardsSrc = (await readFile(join(REPO_ROOT, 'ios/Sources/UI/ChatCardsAndSheets.swift'), 'utf8')) + '\n' + (await readFile(join(REPO_ROOT, 'ios/Sources/UI/ChatStreamingViews.swift'), 'utf8'))
   assert.ok(cardsSrc.includes('ChatThinkingDisclosure('))
   assert.ok(cardsSrc.includes('private struct StreamingTextSegmentCard: View'))
   assert.ok(cardsSrc.includes('ForEach(liveStream.segments)'))

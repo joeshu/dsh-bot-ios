@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
+const chat = ['ChatView.swift', 'ChatHistoryCoordinator.swift', 'ChatScrollAnchorController.swift'].map(f => readFileSync(new URL(`../../ios/Sources/UI/${f}`, import.meta.url), 'utf8')).join('\n')
 const order = readFileSync(new URL('../../ios/Sources/UI/ChatTimelineOrdering.swift', import.meta.url), 'utf8')
 
 test('transcript delegates to a deterministic sequence-preserving projection', () => {

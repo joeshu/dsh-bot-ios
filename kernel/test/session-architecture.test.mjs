@@ -103,7 +103,7 @@ test('session-arch (stage 2-4): ImageIO store, safe truncateFromSeq, real /compa
   const cordis = readRepo('kernel/runtime/ios-profile-package/cordis.patch.yml')
   const compat = readRepo('kernel/runtime/ios-openai-compat-adapter.mjs')
   const hostSwift = readRepo('ios/Sources/Runtime/LocalAgentHost.swift')
-  const chatSwift = readRepo('ios/Sources/UI/ChatView.swift')
+  const chatSwift = ['ios/Sources/UI/ChatView.swift', 'ios/Sources/UI/ChatCockpitHeaderView.swift', 'ios/Sources/UI/ChatComposerBarView.swift', 'ios/Sources/UI/ChatHistoryCoordinator.swift', 'ios/Sources/UI/ChatScrollAnchorController.swift'].map(readRepo).join('\n')
   const modelsSwift = readRepo('ios/Sources/Runtime/AgentModels.swift')
   const searchSwift = readRepo('ios/Sources/UI/SessionSearchView.swift')
   const profileSwift = readRepo('ios/Sources/UI/BotProfileSheet.swift')

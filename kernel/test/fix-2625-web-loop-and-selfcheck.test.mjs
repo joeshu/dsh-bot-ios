@@ -249,7 +249,7 @@ test('v2.6.25-3pillars: MemoryGovernor 4/6/8 PTYs, HostAlpineAPKInstaller, live 
 })
 
 test('v2.6.25-ui-and-ptc: reachable measured diagnostics and preserved assembly.systemUpdates', async () => {
-  const chatSrc = await readFile(path.join(REPO_ROOT, 'ios', 'Sources', 'UI', 'ChatView.swift'), 'utf8')
+  const chatSrc = (await Promise.all(['ChatView.swift', 'ChatCockpitHeaderView.swift', 'ChatComposerBarView.swift'].map(f => readFile(path.join(REPO_ROOT, 'ios', 'Sources', 'UI', f), 'utf8')))).join('\n')
   const entrySrc = await readFile(path.join(REPO_ROOT, 'kernel', 'runtime', 'dsh-ios-entry.mjs'), 'utf8')
 
   assert.match(chatSrc, /if host\.sessionDiagnosticsEnabled \{/)

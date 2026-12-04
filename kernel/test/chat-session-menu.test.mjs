@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 const read = name => readFileSync(new URL(`../../ios/Sources/${name}`, import.meta.url), 'utf8')
 
 test('title, trajectory sheet and composer have distinct entry points', () => {
-  const chat = read('UI/ChatView.swift')
+  const chat = ['UI/ChatView.swift', 'UI/ChatCockpitHeaderView.swift', 'UI/ChatComposerBarView.swift', 'UI/ChatHistoryCoordinator.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
   const navigator = read('UI/ChatTimelineComponents.swift')
   const unified = read('UI/UnifiedConversationsTabView.swift')
   assert.match(chat, /ChatSessionMenu\.toolbar\(in: menuContext\)/)
@@ -21,13 +21,13 @@ test('title, trajectory sheet and composer have distinct entry points', () => {
 })
 
 test('copy to input and rewrite from here are different actions, both preserve manual send', () => {
-  const chat = read('UI/ChatView.swift')
+  const chat = ['UI/ChatView.swift', 'UI/ChatCockpitHeaderView.swift', 'UI/ChatComposerBarView.swift', 'UI/ChatHistoryCoordinator.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
   const message = chat.slice(chat.indexOf('private func messageRow'), chat.indexOf('private func smartActionCardsBar'))
   const copy = message.slice(message.indexOf('if isUser && msg.historyPreview'), message.indexOf('Label("复制到输入框"'))
   assert.match(copy, /input = msg\.content/)
   assert.doesNotMatch(copy, /deleteMessage|sendMessage/)
   assert.match(message, /Button\(role: \.destructive\) \{ requestHistoryChange\(\.editMessage\(msg\.id\)\) \}/)
-  const confirm = chat.slice(chat.indexOf('private func confirmHistoryChange'), chat.indexOf('private func handleSelectedPhotoItems'))
+  const confirm = chat.slice(chat.indexOf('func confirmHistoryChange'), chat.indexOf('func fillContinuationPrompt'))
   assert.match(confirm, /session == activeSessionId/)
   const edit = confirm.slice(confirm.indexOf('case .editMessage'))
   assert.match(edit, /let removed = await host\.deleteMessage/)
@@ -37,7 +37,7 @@ test('copy to input and rewrite from here are different actions, both preserve m
 })
 
 test('typed actions route to the same policy before the network path; queued and ordinary sends share content', () => {
-  const chat = read('UI/ChatView.swift')
+  const chat = ['UI/ChatView.swift', 'UI/ChatCockpitHeaderView.swift', 'UI/ChatComposerBarView.swift', 'UI/ChatHistoryCoordinator.swift', 'UI/ChatScrollAnchorController.swift'].map(read).join('\n')
   assert.match(chat, /ChatSessionMenu\.entry\(action, in: sessionMenuContext\(ignoringCommand: fromCommand\)\)/)
   assert.match(chat, /dispatchSessionAction\(action, fromCommand: true\)\s*return/)
   assert.match(chat, /let payload = outgoingMessageText\(rawText\)/)

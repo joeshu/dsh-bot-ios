@@ -387,7 +387,7 @@ test('v3 ui-refactor: SessionAddress, unifiedPendingInbox, idempotent approvals,
   const repoRoot = join(__dirname, '..', '..')
   const routingSrc = readFileSync(join(repoRoot, 'ios/Sources/Runtime/SessionAddressAndRouting.swift'), 'utf8')
   const hostSrc = readFileSync(join(repoRoot, 'ios/Sources/Runtime/LocalAgentHost.swift'), 'utf8')
-  const chatSrc = readFileSync(join(repoRoot, 'ios/Sources/UI/ChatView.swift'), 'utf8')
+  const chatSrc = ['ChatView.swift', 'ChatCockpitHeaderView.swift', 'ChatComposerBarView.swift', 'ChatHistoryCoordinator.swift', 'ChatScrollAnchorController.swift'].map(f => readFileSync(join(repoRoot, 'ios/Sources/UI', f), 'utf8')).join('\n')
   const inboxSrc = readFileSync(join(repoRoot, 'ios/Sources/UI/SessionInboxView.swift'), 'utf8')
   const settingsSrc = readFileSync(join(repoRoot, 'ios/Sources/UI/AgentSettingsView.swift'), 'utf8')
 
@@ -399,7 +399,7 @@ test('v3 ui-refactor: SessionAddress, unifiedPendingInbox, idempotent approvals,
   assert.match(hostSrc, /public var unifiedPendingInbox:/, 'LocalAgentHost must expose unifiedPendingInbox')
   assert.match(hostSrc, /inFlightRequestIDs/, 'LocalAgentHost must guard against duplicate approval/question taps')
   assert.match(hostSrc, /unifiedNavigationV2/, 'LocalAgentHost must expose unifiedNavigationV2 feature flag')
-  assert.match(chatSrc, /private var activeSessionId:/, 'ChatView must bind thread operations to activeSessionId')
+  assert.match(chatSrc, /(?:private )?var activeSessionId:/, 'ChatView must bind thread operations to activeSessionId')
   assert.match(chatSrc, /isPrivateSnapshotShielded/, 'ChatView must shield private conversations on background/inactive')
   assert.match(chatSrc, /if liveBot\.isPrivate \{\s*requestHistoryChange\(\.privateExport\)/,
     'private export must stage explicit confirmation instead of exporting immediately')

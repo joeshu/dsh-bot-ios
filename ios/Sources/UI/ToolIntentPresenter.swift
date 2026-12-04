@@ -519,4 +519,11 @@ public enum ToolIntentPresenter {
         guard flat.count > limit else { return flat }
         return String(flat.prefix(max(1, limit - 1))) + "…"
     }
+
+    /// D-6: Unified compact duration formatting (`120ms` / `1.4s`) for intent rows & badges.
+    public static func formatCompactDuration(ms: Int) -> String {
+        guard ms >= 0 else { return "0ms" }
+        if ms < 1_000 { return "\(ms)ms" }
+        return String(format: "%.1fs", Double(ms) / 1_000.0)
+    }
 }

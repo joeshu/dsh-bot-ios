@@ -55,12 +55,16 @@ struct ChatThinkingDisclosure: View {
         return !isComplete && content.count <= 180
     }
 
+    private static let countFormatter: NumberFormatter = {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        return f
+    }()
+
     private var formattedCount: String {
         let count = content.count
         guard count > 0 else { return "" }
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        let num = formatter.string(from: NSNumber(value: count)) ?? "\(count)"
+        let num = Self.countFormatter.string(from: NSNumber(value: count)) ?? "\(count)"
         return "\(num) 字"
     }
 
@@ -89,13 +93,13 @@ struct ChatThinkingDisclosure: View {
                 } label: {
                     HStack(spacing: DS.Space.xs) {
                         Image(systemName: "brain.head.profile")
-                            .font(.system(size: 12, weight: .medium))
+                            .dsFont(.captionSemibold)
                             .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusThinking)
                             .opacity(isComplete || reduceMotion ? 1.0 : pulseOpacity)
                             .accessibilityHidden(true)
 
                         Text(isComplete ? "已思考" : "深度思考中")
-                            .font(.system(size: 12, weight: .medium))
+                            .dsFont(.captionSemibold)
                             .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
 
                         if let sec = effectiveDuration, sec > 0 {
@@ -131,7 +135,7 @@ struct ChatThinkingDisclosure: View {
                     let subtitle = ToolIntentPresenter.cleanedThinkingTail(content, maxChars: 140)
                     if !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 12, weight: .regular))
+                            .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkTertiary)
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,7 +162,7 @@ struct ChatThinkingDisclosure: View {
                             DSHaptics.impact(.soft)
                         } label: {
                             Label("收起思考", systemImage: "chevron.up")
-                                .font(.system(size: 11, weight: .medium))
+                                .dsFont(.navMeta)
                                 .foregroundStyle(DS.Color.inkTertiary)
                                 .frame(minHeight: DS.Space.minTap)
                         }
@@ -241,7 +245,7 @@ struct ChatTimelineProcessTool: View {
 
             if let approval, !approval.isEmpty {
                 Label("审批：\(approval)", systemImage: "checkmark.shield")
-                    .font(.system(size: 11, weight: .medium))
+                    .dsFont(.navMeta)
                     .foregroundStyle(DS.Color.inkTertiary)
                     .padding(.horizontal, showsCardSurface ? DS.Space.sm : 0)
                     .padding(.bottom, DS.Space.xs)
@@ -301,6 +305,9 @@ struct ChatTimelineProcessTool: View {
             .accessibilityLabel(intent.title)
             .accessibilityValue([intent.outcomeSummary, approval].compactMap { $0 }.joined(separator: "，"))
             .accessibilityHint(expanded ? "双击收起详情" : "双击展开详情")
+            .accessibilityAction(named: "打开文件") {
+                onOpenFile?()
+            }
         }
         .padding(.horizontal, showsCardSurface ? DS.Space.sm : 0)
         .padding(.vertical, showsCardSurface ? 2 : 0)
@@ -316,7 +323,7 @@ struct ChatTimelineProcessTool: View {
                 .accessibilityHidden(true)
         } else {
             Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
-                .font(.system(size: 12, weight: .medium))
+                .dsFont(.captionSemibold)
                 .foregroundStyle(execState == .succeeded ? DS.Color.inkTertiary : tint)
                 .frame(width: 14, height: 14)
                 .accessibilityHidden(true)
@@ -411,7 +418,7 @@ struct ChatTimelineProcessTool: View {
                 }
                 Spacer(minLength: 0)
             }
-            .font(.system(size: 11.5, weight: .medium))
+            .dsFont(.captionRegular)
             .buttonStyle(.plain)
             .foregroundStyle(DS.Color.accent)
             .frame(minHeight: DS.Space.minTap)
@@ -422,7 +429,7 @@ struct ChatTimelineProcessTool: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text("变更预览")
-                    .font(.system(size: 11, weight: .semibold))
+                    .dsFont(.navMeta)
                     .foregroundStyle(DS.Color.inkSecondary)
                 if diff.addedCount > 0 {
                     Text("+\(diff.addedCount)")
@@ -446,7 +453,7 @@ struct ChatTimelineProcessTool: View {
                         ? DS.Color.statusSuccess
                         : (line.kind == .removed ? DS.Color.statusDanger : DS.Color.inkSecondary)
                     Text("\(prefix) \(line.text)")
-                        .font(.system(size: 11.5, design: .monospaced))
+                        .dsFont(.codeBlock)
                         .foregroundStyle(fg)
                         .lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -470,7 +477,7 @@ struct ChatTimelineProcessTool: View {
         let preview = String(bounded.prefix(limit))
         return VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .dsFont(.navMeta)
                 .foregroundStyle(DS.Color.inkSecondary)
             Text(preview + (truncated ? "\n…预览已截断，完整内容见分页记录" : ""))
                 .font(DS.Font.codeBlock)
@@ -535,6 +542,9 @@ struct ChatTimelineCompactTool: View {
         .accessibilityLabel(intent.title)
         .accessibilityValue([intent.outcomeSummary, approval].compactMap { $0 }.joined(separator: "，"))
         .accessibilityHint("查看工具详情")
+        .accessibilityAction(named: "打开文件") {
+            onOpenFile?()
+        }
         .contextMenu {
             Button(action: onOpen) { Label("查看工具详情", systemImage: "info.circle") }
             if let onOpenFile {
@@ -546,7 +556,7 @@ struct ChatTimelineCompactTool: View {
     private var leadingContent: some View {
         HStack(spacing: DS.Space.xs) {
             Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
-                .font(.system(size: 12, weight: .medium))
+                .dsFont(.captionSemibold)
                 .foregroundStyle(execState == .succeeded ? DS.Color.inkTertiary : tint)
                 .frame(width: 14)
             Text(intent.title)
@@ -585,6 +595,7 @@ struct ChatParallelToolClusterView: View {
     let onOpenFile: ((String) -> Void)?
 
     @State private var isExpanded = true
+    @State private var showAllCompleted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var runningCount: Int {
@@ -594,17 +605,23 @@ struct ChatParallelToolClusterView: View {
     var body: some View {
         let clusters = ToolIntentPresenter.cluster(activities)
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            if activities.count >= 2 && runningCount >= 2 {
+            if (activities.count >= 2 && runningCount >= 2) || !isExpanded {
                 Button {
                     withAnimation(reduceMotion ? nil : DS.Motion.expand) {
                         isExpanded.toggle()
                     }
                 } label: {
                     HStack(spacing: DS.Space.xs) {
-                        ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
-                        Text("并行执行 \(activities.count) 项任务")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(DS.Color.statusRunning)
+                        if runningCount >= 2 {
+                            ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
+                            Text("并行执行 \(activities.count) 项任务")
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(DS.Color.statusRunning)
+                        } else {
+                            Text("已折叠 \(activities.count) 项工具操作")
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                        }
                         Spacer()
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -616,7 +633,20 @@ struct ChatParallelToolClusterView: View {
             }
 
             if isExpanded {
-                ForEach(clusters) { cluster in
+                let visibleClusters = (showAllCompleted || clusters.count <= 6) ? clusters : Array(clusters.suffix(6))
+                if !showAllCompleted && clusters.count > 6 {
+                    Button {
+                        withAnimation(reduceMotion ? nil : DS.Motion.expand) { showAllCompleted = true }
+                        DSHaptics.impact(.soft)
+                    } label: {
+                        Label("展开更早的 \(clusters.count - 6) 步操作", systemImage: "ellipsis.circle")
+                            .dsFont(.metaMono)
+                            .foregroundStyle(DS.Color.accent)
+                            .frame(minHeight: 28)
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(visibleClusters) { cluster in
                     if cluster.isAggregatedSameFileRead, let title = cluster.aggregatedTitle {
                         AggregatedSameFileReadRow(
                             cluster: cluster,
@@ -650,6 +680,11 @@ struct ChatParallelToolClusterView: View {
                 }
             }
         }
+        .onChange(of: runningCount) { count in
+            if count < 2 && !isExpanded {
+                isExpanded = true
+            }
+        }
     }
 }
 
@@ -664,48 +699,64 @@ private struct AggregatedSameFileReadRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            Button {
-                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                    expanded.toggle()
-                }
-                DSHaptics.impact(.soft)
-            } label: {
-                HStack(spacing: DS.Space.xs) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(DS.Color.inkTertiary)
-                    Text(title)
-                        .font(DS.Font.intentTitle)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineLimit(1)
-                    if let pill = cluster.targetPill, let path = cluster.activities.first?.fileSummary, let onOpenFile {
-                        Button { onOpenFile(path) } label: {
-                            Text(pill)
-                                .font(DS.Font.metaMono)
-                                .foregroundStyle(DS.Color.accent)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(DS.Color.accentSoft, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
+            HStack(spacing: DS.Space.xs) {
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                        expanded.toggle()
                     }
-                    Spacer(minLength: 4)
-                    if let ms = cluster.totalDurationMs {
-                        Text(ms < 1000 ? "\(ms)ms" : String(format: "%.1fs", Double(ms) / 1000.0))
+                    DSHaptics.impact(.soft)
+                } label: {
+                    HStack(spacing: DS.Space.xs) {
+                        Image(systemName: "doc.text")
+                            .dsFont(.captionSemibold)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                        Text(title)
+                            .font(DS.Font.intentTitle)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .frame(minHeight: DS.Space.minTap)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if let pill = cluster.targetPill, let path = cluster.activities.first?.fileSummary, let onOpenFile {
+                    Button { onOpenFile(path) } label: {
+                        Text(pill)
                             .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.accent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(DS.Color.accentSoft, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                        expanded.toggle()
+                    }
+                    DSHaptics.impact(.soft)
+                } label: {
+                    HStack(spacing: DS.Space.xs) {
+                        Spacer(minLength: 4)
+                        if let ms = cluster.totalDurationMs {
+                            Text(ToolIntentPresenter.formatCompactDuration(ms: ms))
+                                .font(DS.Font.metaMono)
+                                .foregroundStyle(DS.Color.inkTertiary)
+                        }
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Color.statusSuccess)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(DS.Color.inkTertiary)
                     }
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(DS.Color.statusSuccess)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(DS.Color.inkTertiary)
+                    .frame(minHeight: DS.Space.minTap)
+                    .contentShape(Rectangle())
                 }
-                .frame(minHeight: DS.Space.minTap)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             if expanded {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
@@ -739,7 +790,7 @@ struct ChatTimelineNavigator: View {
             if count > 1 {
                 Button { onStep(position - 1) } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 11, weight: .semibold))
+                        .dsFont(.navMeta)
                         .frame(minWidth: 32, minHeight: DS.Space.minTap)
                 }
                 .accessibilityLabel("上一步")
@@ -752,7 +803,7 @@ struct ChatTimelineNavigator: View {
 
                 Button { onStep(position + 1) } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .dsFont(.navMeta)
                         .frame(minWidth: 32, minHeight: DS.Space.minTap)
                 }
                 .accessibilityLabel("下一步")
@@ -761,7 +812,7 @@ struct ChatTimelineNavigator: View {
             Spacer(minLength: 6)
             Button(action: onOpenTrajectory) {
                 Label("运行轨迹", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                    .font(.system(size: 12, weight: .semibold))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.accent)
                     .padding(.horizontal, 8)
                     .frame(minHeight: DS.Space.minTap)
@@ -791,12 +842,12 @@ struct ChatAssistantIdentity: View {
     var body: some View {
         HStack(spacing: 5) {
             Image(systemName: "sparkles")
-                .font(.system(size: 11, weight: .semibold))
+                .dsFont(.navMeta)
                 .foregroundStyle(DS.Color.accent)
                 .frame(width: 14, height: 14)
                 .accessibilityHidden(true)
             Text(name)
-                .font(.system(size: 11.5, weight: .semibold))
+                .dsFont(.navMeta)
                 .foregroundStyle(DS.Color.inkSecondary)
             if let timestamp {
                 Text(timestamp.formatted(date: .omitted, time: .shortened))

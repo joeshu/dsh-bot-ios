@@ -95,7 +95,7 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(host.includes('case "chat.tool_draft":'), 'LocalAgentHost must handle chat.tool_draft notifications')
   assert.ok(host.includes('DSHToolActivity.extractActionSummary('), 'LocalAgentHost must populate liveToolSummary on tool start')
 
-  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift')
+  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift') + '\n' + read('ios/Sources/UI/ChatStreamingViews.swift')
   assert.ok(cards.includes('private var recentActionSteps: [DSHToolActivity]'), 'DSHToolBurstCard must display recentActionSteps')
   assert.ok(cards.includes('runningElapsedSec'), 'DSHToolBurstCard must tick live elapsed seconds for running tools')
   assert.ok(cards.includes('step.resultSummary'), 'DSHToolBurstCard must display concise resultSummary per step')
@@ -103,7 +103,7 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(cards.includes('private func inlineMarkdownText(_ raw: String) -> Text'), 'StreamingTurnRow must render inline Markdown for liveTail')
   assert.ok(cards.includes('liveStream.liveToolSummary'), 'StreamingTurnRow must display liveToolSummary')
 
-  const chat = read('ios/Sources/UI/ChatView.swift')
+  const chat = read('ios/Sources/UI/ChatView.swift') + '\n' + read('ios/Sources/UI/ChatScrollAnchorController.swift')
   assert.ok(chat.includes('>= 0.06'), 'ChatView scrollToBottomIfFollowing must use 60ms smooth cadence')
 })
 

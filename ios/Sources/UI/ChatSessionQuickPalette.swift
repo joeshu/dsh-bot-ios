@@ -26,6 +26,7 @@ struct ChatSessionQuickPalette: View {
     var stepCount: Int = 0
     var recentModels: [String] = []
     var recentWorkspaceFiles: [String] = []
+    var attachedWorkspacePaths: Set<String> = []
     var onQuickSelectModel: ((String) -> Void)? = nil
     var onQuickSelectPermission: ((String) -> Void)? = nil
     var onQuickAttachFile: ((String) -> Void)? = nil
@@ -63,7 +64,7 @@ struct ChatSessionQuickPalette: View {
 
                 if groups.isEmpty {
                     Text("没有匹配的会话指令（支持英文、中文或拼音首字母）")
-                        .font(.system(size: 12.5))
+                        .dsFont(.thinkingBody)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .padding(.horizontal, DS.Space.sm)
                         .padding(.vertical, DS.Space.md)
@@ -99,7 +100,7 @@ struct ChatSessionQuickPalette: View {
                     DSHaptics.impact(.soft)
                 } label: {
                     Label("返回指令", systemImage: "chevron.left")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .dsFont(.captionSemibold)
                         .foregroundStyle(DS.Color.accent)
                         .frame(minHeight: 36)
                 }
@@ -109,7 +110,7 @@ struct ChatSessionQuickPalette: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DS.Color.accent)
                 Text("会话指令中心")
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .dsFont(.intentTitle)
                     .foregroundStyle(DS.Color.inkPrimary)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -119,7 +120,7 @@ struct ChatSessionQuickPalette: View {
             if verticalSize == .compact, let onExpandFullSheet {
                 Button(action: onExpandFullSheet) {
                     Text("全屏")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .dsFont(.captionSemibold)
                         .foregroundStyle(DS.Color.accent)
                         .padding(.horizontal, 8)
                         .frame(minHeight: 32)
@@ -154,11 +155,12 @@ struct ChatSessionQuickPalette: View {
                         Image(systemName: "list.bullet.clipboard")
                             .font(.system(size: 10.5, weight: .semibold))
                         Text(planEnabled ? "计划: 开" : "计划: 关")
-                            .font(.system(size: 11, weight: .semibold))
+                            .dsFont(.captionSemibold)
                     }
-                    .foregroundStyle(planEnabled ? Color.white : DS.Color.inkSecondary)
+                    .foregroundStyle(planEnabled ? DS.Color.onAccent : DS.Color.inkSecondary)
                     .padding(.horizontal, 8)
-                    .frame(height: 26)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 28)
                     .background(planEnabled ? DS.Color.accent : DS.Color.surface, in: Capsule())
                     .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
                 }
@@ -177,13 +179,14 @@ struct ChatSessionQuickPalette: View {
                             Image(systemName: "cpu")
                                 .font(.system(size: 10.5, weight: .medium))
                             Text(ToolIntentPresenter.shortModelName(currentModel))
-                                .font(.system(size: 11, weight: .medium))
+                                .dsFont(.navMeta)
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 8.5, weight: .semibold))
                         }
                         .foregroundStyle(DS.Color.inkPrimary)
                         .padding(.horizontal, 8)
-                        .frame(height: 26)
+                        .padding(.vertical, 4)
+                    .frame(minHeight: 28)
                         .background(DS.Color.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
                     }
@@ -202,11 +205,12 @@ struct ChatSessionQuickPalette: View {
                         Image(systemName: "shield.lefthalf.filled")
                             .font(.system(size: 10.5, weight: .medium))
                         Text(permissionModeLabel)
-                            .font(.system(size: 11, weight: .medium))
+                            .dsFont(.navMeta)
                     }
                     .foregroundStyle(DS.Color.inkSecondary)
                     .padding(.horizontal, 8)
-                    .frame(height: 26)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 28)
                     .background(DS.Color.surface, in: Capsule())
                     .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
                 }
@@ -226,7 +230,7 @@ struct ChatSessionQuickPalette: View {
                         setCategory(cat)
                     } label: {
                         Text(cat.rawValue)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .dsFont(selected ? .captionSemibold : .navMeta)
                             .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkTertiary)
                             .padding(.horizontal, 9)
                             .frame(height: 24)
@@ -245,7 +249,7 @@ struct ChatSessionQuickPalette: View {
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(group.title)
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .dsFont(.microBadge)
                         .foregroundStyle(DS.Color.inkTertiary)
                         .accessibilityAddTraits(.isHeader)
                         .padding(.leading, 6)
@@ -285,11 +289,11 @@ struct ChatSessionQuickPalette: View {
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text(item.title)
-                        .font(.system(size: 13, weight: .medium))
+                        .dsFont(.intentTitle)
                         .foregroundStyle(DS.Color.inkPrimary)
                     if let subtitle = supportingText(for: item) {
                         Text(subtitle)
-                            .font(.system(size: 11))
+                            .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkTertiary)
                             .lineLimit(1)
                     }
@@ -309,7 +313,7 @@ struct ChatSessionQuickPalette: View {
 
                 if !dynamicType.isAccessibilitySize, let command = item.command {
                     Text(command)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .dsFont(.metaMono)
                         .foregroundStyle(DS.Color.inkTertiary)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
@@ -341,7 +345,7 @@ struct ChatSessionQuickPalette: View {
             switch drilldown {
             case .model:
                 Text("快速切换当前话题模型")
-                    .font(.system(size: 11, weight: .semibold))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.inkTertiary)
                 ForEach(recentModels.prefix(4), id: \.self) { model in
                     Button {
@@ -351,7 +355,7 @@ struct ChatSessionQuickPalette: View {
                     } label: {
                         HStack {
                             Text(model)
-                                .font(.system(size: 13, weight: model == currentModel ? .semibold : .regular))
+                                .dsFont(.intentTitle)
                                 .foregroundStyle(DS.Color.inkPrimary)
                             Spacer()
                             if model == currentModel {
@@ -370,13 +374,13 @@ struct ChatSessionQuickPalette: View {
                     activeDrilldown = nil
                     onSelect(.model)
                 }
-                .font(.system(size: 12, weight: .semibold))
+                .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
                 .frame(minHeight: 36)
 
             case .permission:
                 Text("切换当前 Bot 审批与沙盒档位")
-                    .font(.system(size: 11, weight: .semibold))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.inkTertiary)
                 let modes: [(String, String, String)] = [
                     ("ask", "标准审批", "写入与执行均需逐次确认"),
@@ -391,8 +395,8 @@ struct ChatSessionQuickPalette: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(mode.1).font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.inkPrimary)
-                                Text(mode.2).font(.system(size: 11)).foregroundStyle(DS.Color.inkTertiary)
+                                Text(mode.1).dsFont(.intentTitle).foregroundStyle(DS.Color.inkPrimary)
+                                Text(mode.2).dsFont(.captionRegular).foregroundStyle(DS.Color.inkTertiary)
                             }
                             Spacer()
                             if permissionMode == mode.0 {
@@ -410,44 +414,47 @@ struct ChatSessionQuickPalette: View {
                     activeDrilldown = nil
                     onSelect(.settings)
                 }
-                .font(.system(size: 12, weight: .semibold))
+                .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
                 .frame(minHeight: 36)
 
             case .file:
                 Text("最近工作区文件（点按直接附加）")
-                    .font(.system(size: 11, weight: .semibold))
+                    .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.inkTertiary)
                 ForEach(recentWorkspaceFiles.prefix(4), id: \.self) { path in
+                    let isAlreadyAttached = attachedWorkspacePaths.contains(path)
                     Button {
+                        guard !isAlreadyAttached else { return }
                         onQuickAttachFile?(path)
-                        DSHaptics.impact(.light)
                         onDismiss()
                     } label: {
                         HStack(spacing: DS.Space.xs) {
-                            Image(systemName: "doc.text")
+                            Image(systemName: isAlreadyAttached ? "checkmark.circle.fill" : "doc.text")
                                 .font(.system(size: 12))
-                                .foregroundStyle(DS.Color.accent)
+                                .foregroundStyle(isAlreadyAttached ? DS.Color.statusSuccess : DS.Color.accent)
                             Text(path)
-                                .font(DS.Font.metaMono)
-                                .foregroundStyle(DS.Color.inkPrimary)
+                                .dsFont(.metaMono)
+                                .foregroundStyle(isAlreadyAttached ? DS.Color.inkSecondary : DS.Color.inkPrimary)
                                 .lineLimit(1)
                             Spacer()
-                            Text("附加")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(DS.Color.accent)
+                            Text(isAlreadyAttached ? "已附加" : "附加")
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(isAlreadyAttached ? DS.Color.inkTertiary : DS.Color.accent)
                         }
                         .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, 6)
                         .frame(minHeight: 38)
                         .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isAlreadyAttached)
                 }
                 Button("从系统文件选择器浏览…") {
                     activeDrilldown = nil
                     onSelect(.attachFile)
                 }
-                .font(.system(size: 12, weight: .semibold))
+                .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
                 .frame(minHeight: 36)
             }

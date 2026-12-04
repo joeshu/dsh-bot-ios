@@ -315,7 +315,7 @@ public struct SettingsAndExploreTabView: View {
     ) -> some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .fill(color.opacity(0.14))
                     .frame(width: 34, height: 34)
                 Image(systemName: icon)

@@ -76,8 +76,8 @@ struct ChatTrajectoryView: View {
     private var totalDurationText: String {
         let durations = activities.compactMap(\.durationMs).filter { $0 >= 0 }
         guard !durations.isEmpty else { return "—" }
-        let ms = durations.reduce(0.0) { $0 + Double($1) }
-        return ms < 1_000 ? String(format: "%.0fms", ms) : String(format: "%.1fs", ms / 1000.0)
+        let totalMs = durations.reduce(0, +)
+        return ToolIntentPresenter.formatCompactDuration(ms: totalMs)
     }
 
     private var successCount: Int {

@@ -209,22 +209,22 @@ public enum DS {
     }
 
     public enum Font {
-        public static let display: SwiftUI.Font = .system(size: 19, weight: .bold)
-        public static let navTitle: SwiftUI.Font = .system(size: 15, weight: .semibold)
-        public static let navMeta: SwiftUI.Font = .system(size: 11, weight: .medium)
-        public static let chatBody: SwiftUI.Font = .system(size: 14.5, weight: .regular)
-        public static let intentTitle: SwiftUI.Font = .system(size: 13, weight: .medium)
-        public static let thinkingBody: SwiftUI.Font = .system(size: 12.5, weight: .regular)
-        public static let codeBlock: SwiftUI.Font = .system(size: 12, weight: .regular, design: .monospaced)
-        public static let metaMono: SwiftUI.Font = .system(size: 11, weight: .regular, design: .monospaced)
-        public static let microBadge: SwiftUI.Font = .system(size: 10, weight: .semibold).monospacedDigit()
+        public static let display: SwiftUI.Font = .title3.weight(.bold)
+        public static let navTitle: SwiftUI.Font = .subheadline.weight(.semibold)
+        public static let navMeta: SwiftUI.Font = .caption2.weight(.medium)
+        public static let chatBody: SwiftUI.Font = .callout
+        public static let intentTitle: SwiftUI.Font = .footnote.weight(.medium)
+        public static let thinkingBody: SwiftUI.Font = .footnote
+        public static let codeBlock: SwiftUI.Font = .caption.monospaced()
+        public static let metaMono: SwiftUI.Font = .caption2.monospaced().monospacedDigit()
+        public static let microBadge: SwiftUI.Font = .caption2.weight(.semibold).monospacedDigit()
         public static let monoFootnote: SwiftUI.Font = .footnote.monospaced()
 
         public static func chatHeading(_ level: Int) -> SwiftUI.Font {
             switch level {
-            case ...1: return .system(size: 17, weight: .bold)
-            case 2: return .system(size: 15.5, weight: .bold)
-            default: return .system(size: 14.5, weight: .semibold)
+            case ...1: return .headline.weight(.bold)
+            case 2: return .subheadline.weight(.bold)
+            default: return .subheadline.weight(.semibold)
             }
         }
     }
@@ -1931,5 +1931,89 @@ private struct DSInteractivePressStyle: ButtonStyle {
         case .ghost:
             label.background(pressed ? Color.primary.opacity(0.08) : Color.clear, in: Capsule())
         }
+    }
+}
+
+
+/// Dynamic Type-aware precision font styles anchored to DesignSystem 4.0 baselines.
+/// Scales smoothly from xSmall through AX5 using `@ScaledMetric(relativeTo:)`.
+public enum DSFontStyle: Sendable {
+    case display       // 19 pt bold
+    case navTitle      // 15 pt semibold
+    case navMeta       // 11 pt medium
+    case chatBody      // 14.5 pt regular
+    case intentTitle   // 13 pt medium
+    case thinkingBody  // 12.5 pt regular
+    case codeBlock     // 12 pt monospaced
+    case metaMono      // 11 pt monospaced
+    case microBadge    // 10 pt semibold monospacedDigit
+    case captionSemibold // 12 pt semibold
+    case captionRegular  // 11.5 pt regular
+}
+
+private struct DSScaledFontModifier: ViewModifier {
+    let style: DSFontStyle
+    @ScaledMetric private var scaledSize: CGFloat
+
+    init(style: DSFontStyle) {
+        self.style = style
+        switch style {
+        case .display:
+            _scaledSize = ScaledMetric(wrappedValue: 19, relativeTo: .title2)
+        case .navTitle:
+            _scaledSize = ScaledMetric(wrappedValue: 15, relativeTo: .headline)
+        case .navMeta:
+            _scaledSize = ScaledMetric(wrappedValue: 11, relativeTo: .caption)
+        case .chatBody:
+            _scaledSize = ScaledMetric(wrappedValue: 14.5, relativeTo: .body)
+        case .intentTitle:
+            _scaledSize = ScaledMetric(wrappedValue: 13, relativeTo: .subheadline)
+        case .thinkingBody:
+            _scaledSize = ScaledMetric(wrappedValue: 12.5, relativeTo: .footnote)
+        case .codeBlock:
+            _scaledSize = ScaledMetric(wrappedValue: 12, relativeTo: .footnote)
+        case .metaMono:
+            _scaledSize = ScaledMetric(wrappedValue: 11, relativeTo: .caption)
+        case .microBadge:
+            _scaledSize = ScaledMetric(wrappedValue: 10, relativeTo: .caption2)
+        case .captionSemibold:
+            _scaledSize = ScaledMetric(wrappedValue: 12, relativeTo: .caption)
+        case .captionRegular:
+            _scaledSize = ScaledMetric(wrappedValue: 11.5, relativeTo: .caption)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        switch style {
+        case .display:
+            content.font(.system(size: scaledSize, weight: .bold))
+        case .navTitle:
+            content.font(.system(size: scaledSize, weight: .semibold))
+        case .navMeta:
+            content.font(.system(size: scaledSize, weight: .medium))
+        case .chatBody:
+            content.font(.system(size: scaledSize, weight: .regular))
+        case .intentTitle:
+            content.font(.system(size: scaledSize, weight: .medium))
+        case .thinkingBody:
+            content.font(.system(size: scaledSize, weight: .regular))
+        case .codeBlock:
+            content.font(.system(size: scaledSize, weight: .regular, design: .monospaced))
+        case .metaMono:
+            content.font(.system(size: scaledSize, weight: .regular, design: .monospaced).monospacedDigit())
+        case .microBadge:
+            content.font(.system(size: scaledSize, weight: .semibold).monospacedDigit())
+        case .captionSemibold:
+            content.font(.system(size: scaledSize, weight: .semibold))
+        case .captionRegular:
+            content.font(.system(size: scaledSize, weight: .regular))
+        }
+    }
+}
+
+public extension View {
+    /// Applies a DesignSystem 4.0 precision font that scales cleanly with Dynamic Type (xSmall -> AX5).
+    func dsFont(_ style: DSFontStyle) -> some View {
+        modifier(DSScaledFontModifier(style: style))
     }
 }

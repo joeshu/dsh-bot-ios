@@ -29,7 +29,7 @@ test('UI-1: DesignSystem 3.0 provides adaptive tokens, iOS 26 Liquid Glass with 
 })
 
 test('UI-2: All 3 new SwiftUI view modules are wired into host tabs/views (0 orphan UI files)', () => {
-  const chatView = read('ios/Sources/UI/ChatView.swift')
+  const chatView = ['ios/Sources/UI/ChatView.swift', 'ios/Sources/UI/ChatCockpitHeaderView.swift', 'ios/Sources/UI/ChatComposerBarView.swift'].map(read).join('\n')
   const settingsView = read('ios/Sources/UI/AgentSettingsView.swift')
   const skillsView = read('ios/Sources/UI/WorkspaceFilesAndSkillsView.swift')
   const standaloneView = read('ios/Sources/UI/StandaloneViews.swift')
@@ -45,7 +45,7 @@ test('UI-2: All 3 new SwiftUI view modules are wired into host tabs/views (0 orp
 })
 
 test('UI-3: L0/L1/L2 approval tiers, 30-min session lease, and session.tools.unmount are wired end-to-end across Swift and Node', () => {
-  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift')
+  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift') + '\n' + read('ios/Sources/UI/ChatApprovalDockViews.swift')
   const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
   const entry = read('kernel/runtime/dsh-ios-entry.mjs')
 
