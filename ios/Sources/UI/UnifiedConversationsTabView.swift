@@ -43,6 +43,10 @@ public struct UnifiedConversationsTabView: View {
 
     @State private var filter: ConversationFilter = .recent
     @State private var searchText = ""
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var splitSelectedBotId: String? = nil
+    @State private var splitSelectedAddress: SessionAddress? = nil
     @State private var showSearch = false
     @State private var activeSheet: ConversationsActiveSheet?
     @State private var presentedWebSession: WebSessionSummary?
@@ -192,7 +196,43 @@ public struct UnifiedConversationsTabView: View {
         }
     }
 
+    private var splitActiveBot: BotProfile? {
+        if let id = splitSelectedBotId, let found = host.bots.first(where: { $0.id == id }) {
+            return found
+        }
+        return filteredBots.first ?? host.bots.first
+    }
+
     public var body: some View {
+        if horizontalSize == .regular && !dynamicType.isAccessibilitySize {
+            NavigationSplitView {
+                conversationList
+                    .listStyle(.sidebar)
+                    .refreshable { await host.refreshSessionSummaries() }
+                    .navigationTitle("对话")
+                    .toolbar { toolbarContent }
+                    .navigationSplitViewColumnWidth(min: 250, ideal: 268, max: 300)
+            } detail: {
+                NavigationStack {
+                    if let activeBot = splitActiveBot {
+                        ChatView(bot: activeBot, host: host, initialAddress: splitSelectedAddress)
+                            .id(splitSelectedAddress?.canonicalSessionId ?? activeBot.id)
+                    } else {
+                        DSEmptyStateView(
+                            icon: "bubble.left.and.bubble.right",
+                            title: "选择一个对话",
+                            subtitle: "从左侧选择智能体或话题开始协作。"
+                        )
+                    }
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            compactBody
+        }
+    }
+
+    private var compactBody: some View {
         NavigationStack {
             conversationList
                 .listStyle(.insetGrouped)
@@ -285,7 +325,7 @@ public struct UnifiedConversationsTabView: View {
                 Section {
                     DSBannerCard(
                         icon: "square.and.arrow.down.fill",
-                        tint: DSTheme.brand,
+                        tint: DS.Color.accent,
                         message: importBanner,
                         actionTitle: "知道了"
                     ) {
@@ -304,7 +344,7 @@ public struct UnifiedConversationsTabView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "bell.badge.fill")
                                 .font(.title3)
-                                .foregroundStyle(DSTheme.warning)
+                                .foregroundStyle(DS.Color.statusWarning)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("有 \(pendingCount) 项待审批或智能体提问")
                                     .font(.subheadline.weight(.semibold))
@@ -382,7 +422,7 @@ public struct UnifiedConversationsTabView: View {
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
-                ForEach(ConversationFilter.allCases) { item in
+                ForEach(ConversationFilter.allCases.filter { $0 != .privateSpace }) { item in
                     Button {
                         filter = item
                         DSHaptics.impact(.light)
@@ -418,7 +458,7 @@ public struct UnifiedConversationsTabView: View {
                 SessionInboxView(host: host)
             } label: {
                 Image(systemName: pendingCount > 0 ? "tray.full.fill" : "tray")
-                    .foregroundStyle(pendingCount > 0 ? DSTheme.warning : .primary)
+                    .foregroundStyle(pendingCount > 0 ? DS.Color.statusWarning : .primary)
             }
             .accessibilityLabel("待处理收件箱")
 
@@ -448,11 +488,7 @@ public struct UnifiedConversationsTabView: View {
                 } label: {
                     Label("新建协作群聊", systemImage: "person.3.fill")
                 }
-                Button {
-                    activeSheet = .create(.privateSpace)
-                } label: {
-                    Label("新建私密会话 (Face ID)", systemImage: "lock.shield.fill")
-                }
+                // DesignSystem 4.0: Private session creation entry hidden (underlying model retained).
             } label: {
                 Image(systemName: "plus.circle.fill")
             }
@@ -498,11 +534,11 @@ public struct UnifiedConversationsTabView: View {
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(DSTheme.brand.opacity(0.14))
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                    .fill(DS.Color.accent.opacity(0.14))
                                     .frame(width: 40, height: 40)
                                 Image(systemName: "macwindow")
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack {
@@ -551,16 +587,16 @@ public struct UnifiedConversationsTabView: View {
             ChatView(bot: bot, host: host, initialAddress: thread.address)
         } label: {
             HStack(spacing: 12) {
-                DSBotAvatar(initials: bot.name, color: DSTheme.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 44)
+                DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 44)
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(spacing: 6) {
                         Text(bot.isPrivate ? bot.name : (thread.isDefault ? bot.name : thread.title))
                             .font(.body.weight(.medium)).lineLimit(1)
                         if thread.isPinned && !bot.isPrivate { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
                         Spacer(minLength: 4)
-                        if bot.isPrivate { Image(systemName: "lock.fill").foregroundStyle(DSTheme.warning) }
-                        else if pending > 0 { DSStatusBadge("\(pending) 待办", color: DSTheme.warning) }
-                        else if host.isSessionStreaming(thread.sessionId) { DSStatusBadge("运行中", color: DSTheme.brand) }
+                        if bot.isPrivate { Image(systemName: "lock.fill").foregroundStyle(DS.Color.statusWarning) }
+                        else if pending > 0 { DSStatusBadge("\(pending) 待办", color: DS.Color.statusWarning) }
+                        else if host.isSessionStreaming(thread.sessionId) { DSStatusBadge("运行中", color: DS.Color.accent) }
                         else if topic.activity > .distantPast {
                             Text(topic.activity.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
                         }
@@ -599,12 +635,12 @@ public struct UnifiedConversationsTabView: View {
         } label: {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    DSBotAvatar(initials: bot.name, color: DSTheme.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 46)
+                    DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 46)
                     if isBotStreaming {
                         Circle()
-                            .fill(DSTheme.brand)
+                            .fill(DS.Color.accent)
                             .frame(width: 12, height: 12)
-                            .overlay(Circle().stroke(DSTheme.surfacePrimary, lineWidth: 2))
+                            .overlay(Circle().stroke(DS.Color.canvas, lineWidth: 2))
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -613,17 +649,17 @@ public struct UnifiedConversationsTabView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         if bot.isMain {
-                            DSStatusBadge("主", color: DSTheme.brand)
+                            DSStatusBadge("主", color: DS.Color.accent)
                         } else if bot.isPrivate {
-                            DSStatusBadge("私密", color: DSTheme.warning, icon: "lock.fill")
+                            DSStatusBadge("私密", color: DS.Color.statusWarning, icon: "lock.fill")
                         } else if bot.isGroup {
-                            DSStatusBadge("群聊", color: DSTheme.success)
+                            DSStatusBadge("群聊", color: DS.Color.statusSuccess)
                         }
                         Spacer(minLength: 4)
                         if botPending > 0 {
-                            DSStatusBadge("\(botPending) 待办", color: DSTheme.warning)
+                            DSStatusBadge("\(botPending) 待办", color: DS.Color.statusWarning)
                         } else if isBotStreaming {
-                            DSStatusBadge("运行中", color: DSTheme.brand)
+                            DSStatusBadge("运行中", color: DS.Color.accent)
                         } else if !bot.isPrivate {
                             let lastDate = lastActivityDate(for: bot.id)
                             if lastDate > .distantPast {
@@ -673,10 +709,10 @@ public struct UnifiedConversationsTabView: View {
                                     Image(systemName: "chevron.down")
                                         .font(.system(size: 8, weight: .bold))
                                 }
-                                .foregroundStyle(DSTheme.brand)
+                                .foregroundStyle(DS.Color.accent)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(DSTheme.brandSoft)
+                                .background(DS.Color.accentSoft)
                                 .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
@@ -695,7 +731,7 @@ public struct UnifiedConversationsTabView: View {
                 } label: {
                     Label("新话题", systemImage: "plus.bubble")
                 }
-                .tint(DSTheme.brand)
+                .tint(DS.Color.accent)
             }
         }
         .swipeActions(edge: .trailing) {
@@ -709,7 +745,7 @@ public struct UnifiedConversationsTabView: View {
                 Button("编辑") {
                     activeSheet = .edit(bot)
                 }
-                .tint(DSTheme.brand)
+                .tint(DS.Color.accent)
                 Button("话题") {
                     activeSheet = .threads(bot)
                 }

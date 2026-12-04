@@ -49,7 +49,7 @@ test('UI-3: L0/L1/L2 approval tiers, 30-min session lease, and session.tools.unm
   const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
   const entry = read('kernel/runtime/dsh-ios-entry.mjs')
 
-  assert.ok(cards.includes('DSTheme3.riskBadge(for: riskTier)'))
+  assert.ok(cards.includes('DS.Style.riskBadge(for: tier)'))
   assert.ok(cards.includes('onApproveSessionLease'))
   assert.ok(cards.includes('确认批准 [L2]'))
   assert.ok(host.includes('func respondToApprovalWithLease('))

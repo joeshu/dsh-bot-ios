@@ -64,7 +64,7 @@ public struct PluginManagerView: View {
                 Section {
                     DSBannerCard(
                         icon: "exclamationmark.shield.fill",
-                        tint: DSTheme.danger,
+                        tint: DS.Color.statusDanger,
                         message: "DSH 当前处于安全恢复模式，所有第三方插件已暂停加载。你可以停用全部第三方插件后恢复正常启动。",
                         actionTitle: "停用全部并重启"
                     ) {
@@ -81,7 +81,7 @@ public struct PluginManagerView: View {
                 Section {
                     DSBannerCard(
                         icon: "arrow.triangle.2.circlepath.circle.fill",
-                        tint: DSTheme.warning,
+                        tint: DS.Color.statusWarning,
                         message: "检测到插件安装/更新、配置或开关变更，重启 DSH 引擎后即可生效。",
                         actionTitle: "立即重启"
                     ) {
@@ -295,10 +295,10 @@ public struct PluginManagerView: View {
             }
             ForEach(alpinePackages) { pkg in
                 let risk = ToolRiskTier(rawValue: pkg.riskTier) ?? .l2HighRiskSupplyChain
-                let badge = DSTheme3.riskBadge(for: risk)
+                let badge = DS.Style.riskBadge(for: risk)
                 let mounted = host.provisionerReadiness?.provisionedPackageNames.contains(pkg.name) == true
                 let pinned = pkg.installable && pkg.sha256Pinned && pkg.signerPinned
-                HStack(spacing: DSTheme3.s12) {
+                HStack(spacing: DS.Space.s12) {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(pkg.version.isEmpty ? pkg.name : "\(pkg.name) v\(pkg.version)")
@@ -316,10 +316,10 @@ public struct PluginManagerView: View {
                         HStack(spacing: 4) {
                             Image(systemName: mounted ? "checkmark.circle.fill" : (pinned ? "checkmark.shield.fill" : "exclamationmark.shield.fill"))
                                 .font(.caption2)
-                                .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : .orange)
+                                .foregroundStyle(mounted || pinned ? DS.Color.statusRunning : .orange)
                             Text(mounted ? "已装配到当前作用域" : (pinned ? "签名与摘要已钉定" : "包签名未完整，禁止装配"))
                                 .font(.caption2)
-                                .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : .orange)
+                                .foregroundStyle(mounted || pinned ? DS.Color.statusRunning : .orange)
                         }
                     }
                     Spacer(minLength: 8)
@@ -350,7 +350,7 @@ public struct PluginManagerView: View {
             Text("运行时签名 CLI 目录（\(host.provisionerReadiness?.packageCount ?? 0) 包）· 作用域：\(sessionId == "main" ? "默认话题" : "当前话题")")
         } footer: {
             if let alpineStatusNote {
-                Text(alpineStatusNote).foregroundStyle(alpineStatusIsSuccess == true ? DSTheme3.activeTeal : DSTheme.danger)
+                Text(alpineStatusNote).foregroundStyle(alpineStatusIsSuccess == true ? DS.Color.statusRunning : DS.Color.statusDanger)
             } else {
                 Text("目录由运行时签名清单提供。装配只影响此话题；解除仅释放此话题的引用，不会删除其他话题正在使用的共享包。")
             }
@@ -402,10 +402,10 @@ public struct PluginManagerView: View {
                     HStack(spacing: 8) {
                         DSStatusBadge(
                             host.redteamStatus.storeReady ? "SQLite 事实库就绪" : "事实库未加载",
-                            color: host.redteamStatus.storeReady ? DSTheme.success : .secondary
+                            color: host.redteamStatus.storeReady ? DS.Color.statusSuccess : .secondary
                         )
-                        DSStatusBadge("已挂载 \(host.redteamStatus.toolCount) 工具", color: DSTheme.brand)
-                        DSStatusBadge("沙盒补丁区可写", color: DSTheme.success)
+                        DSStatusBadge("已挂载 \(host.redteamStatus.toolCount) 工具", color: DS.Color.accent)
+                        DSStatusBadge("沙盒补丁区可写", color: DS.Color.statusSuccess)
                         if host.redteamStatus.skillCount > 0 {
                             DSStatusBadge("\(host.redteamStatus.skillCount) 演练技能", color: .indigo)
                         }
@@ -488,7 +488,7 @@ public struct PluginManagerView: View {
                             }
                             Text(builtin.enabled ? "运行中（内置钉版）" : (builtin.userDisabled ? "已由用户停用（重启后生效）" : "未激活（开启后重启引擎生效）"))
                                 .font(.caption)
-                                .foregroundStyle(builtin.enabled ? DSTheme.success : .secondary)
+                                .foregroundStyle(builtin.enabled ? DS.Color.statusSuccess : .secondary)
                         }
                         Spacer()
                         Toggle("", isOn: Binding(
@@ -519,11 +519,11 @@ public struct PluginManagerView: View {
                     } label: {
                         HStack(spacing: 12) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(DSTheme.brand.opacity(0.12))
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                    .fill(DS.Color.accent.opacity(0.12))
                                     .frame(width: 38, height: 38)
                                 Image(systemName: "puzzlepiece.fill")
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -538,11 +538,11 @@ public struct PluginManagerView: View {
                                 }
                                 HStack(spacing: 6) {
                                     Circle()
-                                        .fill(plugin.enabled ? DSTheme.success : Color.secondary)
+                                        .fill(plugin.enabled ? DS.Color.statusSuccess : Color.secondary)
                                         .frame(width: 7, height: 7)
                                     Text(plugin.enabled ? "运行中" : (plugin.desiredEnabled ? (host.isDSHRecoveryMode ? "恢复模式下未加载" : "等待生效") : "已停用"))
                                         .font(.caption)
-                                        .foregroundStyle(plugin.enabled ? DSTheme.success : .secondary)
+                                        .foregroundStyle(plugin.enabled ? DS.Color.statusSuccess : .secondary)
                                     if plugin.components.count > 1 {
                                         Text("· \(plugin.components.count) 个组件")
                                             .font(.caption)
@@ -658,7 +658,7 @@ public struct PluginManagerView: View {
                                     .tint(.orange)
                                     .disabled(isInstalling)
                                 } else {
-                                    DSStatusBadge("已安装 v\(installed.version)", color: DSTheme.success, icon: "checkmark.circle.fill")
+                                    DSStatusBadge("已安装 v\(installed.version)", color: DS.Color.statusSuccess, icon: "checkmark.circle.fill")
                                 }
                             } else {
                                 Button(item.installable ? "安装" : "仅浏览") {
@@ -717,7 +717,7 @@ public struct PluginManagerView: View {
                                 .lineLimit(2)
                         }
                     }
-                    .tint(DSTheme.brand)
+                    .tint(DS.Color.accent)
                     .swipeActions {
                         if !source.builtIn {
                             Button("移除", role: .destructive) { Task { await host.removePluginSource(id: source.id) } }
@@ -775,9 +775,9 @@ public struct PluginDetailView: View {
 
     private var riskBadge: (label: String, color: Color) {
         switch auditRiskLevel {
-        case "elevated": return ("需留意权限", DSTheme.warning)
-        case "standard": return ("常规网络能力", DSTheme.brand)
-        case "low": return ("低风险纯沙盒", DSTheme.success)
+        case "elevated": return ("需留意权限", DS.Color.statusWarning)
+        case "standard": return ("常规网络能力", DS.Color.accent)
+        case "low": return ("低风险纯沙盒", DS.Color.statusSuccess)
         default: return ("待体检", .secondary)
         }
     }
@@ -789,7 +789,7 @@ public struct PluginDetailView: View {
                     Section {
                         DSBannerCard(
                             icon: "arrow.triangle.2.circlepath.circle.fill",
-                            tint: DSTheme.warning,
+                            tint: DS.Color.statusWarning,
                             message: "当前插件状态或配置已变更，重启 DSH 引擎后立即生效。",
                             actionTitle: "立即重启"
                         ) {
@@ -809,7 +809,7 @@ public struct PluginDetailView: View {
                 Section {
                     HStack(spacing: 12) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                                 .fill(Color(.tertiarySystemFill))
                                 .frame(width: 48, height: 48)
                             Image(systemName: "puzzlepiece.extension")
@@ -969,11 +969,11 @@ public struct PluginDetailView: View {
                             }
                             HStack(spacing: 5) {
                                 Circle()
-                                    .fill(comp.active ? DSTheme.success : Color.secondary)
+                                    .fill(comp.active ? DS.Color.statusSuccess : Color.secondary)
                                     .frame(width: 7, height: 7)
                                 Text(comp.active ? "运行中" : "已关闭")
                                     .font(.caption)
-                                    .foregroundStyle(comp.active ? DSTheme.success : .secondary)
+                                    .foregroundStyle(comp.active ? DS.Color.statusSuccess : .secondary)
                             }
                         }
                         .padding(.vertical, 3)

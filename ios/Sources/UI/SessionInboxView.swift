@@ -36,7 +36,7 @@ struct SessionInboxView: View {
                                     HStack(spacing: 12) {
                                         DSBotAvatar(
                                             initials: bot.name,
-                                            color: DSTheme.botAvatarColor(bot),
+                                            color: DS.Style.botAvatarColor(bot),
                                             isPrivate: bot.isPrivate,
                                             size: 38
                                         )
@@ -50,7 +50,7 @@ struct SessionInboxView: View {
                                                         .foregroundStyle(.secondary)
                                                         .lineLimit(1)
                                                 }
-                                                DSStatusBadge(isHandling ? "处理中" : "待审批", color: DSTheme.warning, icon: "hand.raised.fill")
+                                                DSStatusBadge(isHandling ? "处理中" : "待审批", color: DS.Color.statusWarning, icon: "hand.raised.fill")
                                             }
                                             Text(bot.isPrivate ? "需解锁私密会话后查看并确认工具审批" : "工具：\(item.toolName ?? item.title) · \(item.detail)")
                                                 .font(.caption)
@@ -84,7 +84,7 @@ struct SessionInboxView: View {
                                 HStack(spacing: 12) {
                                     DSBotAvatar(
                                         initials: bot.name,
-                                        color: DSTheme.botAvatarColor(bot),
+                                        color: DS.Style.botAvatarColor(bot),
                                         isPrivate: bot.isPrivate,
                                         size: 38
                                     )
@@ -98,7 +98,7 @@ struct SessionInboxView: View {
                                                     .foregroundStyle(.secondary)
                                                     .lineLimit(1)
                                             }
-                                            DSStatusBadge(item.title, color: DSTheme.brand, icon: "questionmark.circle.fill")
+                                            DSStatusBadge(item.title, color: DS.Color.accent, icon: "questionmark.circle.fill")
                                         }
                                         Text(bot.isPrivate ? "需解锁私密会话后回答问题" : item.detail)
                                             .font(.caption)

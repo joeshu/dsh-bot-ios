@@ -52,14 +52,14 @@ public struct PluginDevStudioView: View {
                 }
                 if !generatedPreview.isEmpty {
                     Text(generatedPreview)
-                        .font(DSTheme3.monoFootnote)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .font(DS.Font.monoFootnote)
+                        .foregroundStyle(DS.Color.statusRunning)
                 }
             }
 
             Section("2. App 内加载与冒烟测试") {
                 TextField("本地插件目录路径", text: $localDirPath)
-                    .font(DSTheme3.monoFootnote)
+                    .font(DS.Font.monoFootnote)
                     .textInputAutocapitalization(.never)
                 DSActionButton("运行插件冒烟测试", icon: "play.circle.fill", variant: .glass) {
                     Task {
@@ -77,7 +77,7 @@ public struct PluginDevStudioView: View {
                 }
                 if !smokeReport.isEmpty {
                     Text(smokeReport)
-                        .font(DSTheme3.monoFootnote)
+                        .font(DS.Font.monoFootnote)
                         .foregroundStyle(.primary)
                 }
             }
@@ -91,8 +91,8 @@ public struct PluginDevStudioView: View {
                 }
                 if !packageReport.isEmpty {
                     Text(packageReport)
-                        .font(DSTheme3.monoFootnote)
-                        .foregroundStyle(DSTheme3.brandAdaptive)
+                        .font(DS.Font.monoFootnote)
+                        .foregroundStyle(DS.Color.accent)
                 }
                 Text("说明：已完成本地纯 JS 校验、SemVer 检查与 SHA-512 摘要生成；远端市场上架接口（marketplaceEndpoint）预留待后续接通。")
                     .font(.caption2)

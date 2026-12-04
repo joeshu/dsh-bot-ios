@@ -15,26 +15,26 @@ public struct TriEngineDashboardSection: View {
 
     public var body: some View {
         Section {
-            VStack(alignment: .leading, spacing: DSTheme3.s16) {
+            VStack(alignment: .leading, spacing: DS.Space.s16) {
                 // 3-Engine status rings
-                HStack(spacing: DSTheme3.s12) {
+                HStack(spacing: DS.Space.s12) {
                     engineRing(
                         title: "DSH",
                         subtitle: "Node 24",
                         ratio: engineRatio(.nodeWorker, ceiling: Double(max(1, memoryGovernor.snapshot.nodeHeapLimitMB))),
-                        color: DSTheme3.activeTeal
+                        color: DS.Color.statusRunning
                     )
                     engineRing(
                         title: "iSH",
                         subtitle: "ARM64",
                         ratio: engineRatio(.ishArm64, ceiling: 192),
-                        color: DSTheme3.brandAdaptive
+                        color: DS.Color.accent
                     )
                     engineRing(
                         title: "Pyodide",
                         subtitle: "WASM",
                         ratio: engineRatio(.pyodideWasm, ceiling: 256),
-                        color: DSTheme3.warningAmber
+                        color: DS.Color.statusWarning
                     )
                 }
 
@@ -55,12 +55,12 @@ public struct TriEngineDashboardSection: View {
                         memoryGovernor.snapshot.availableMB,
                         arbiter.activeLeases.count
                     ))
-                    .font(DSTheme3.monoFootnote)
+                    .font(DS.Font.monoFootnote)
                     .foregroundStyle(.secondary)
                 }
 
                 // L0 / L1 / L2 Risk Governance Matrix
-                VStack(alignment: .leading, spacing: DSTheme3.s8) {
+                VStack(alignment: .leading, spacing: DS.Space.s8) {
                     riskPolicyRow(tier: .l0ReadOnly, title: "只读与幂等查询", summary: "自动放行并记录轨迹")
                     riskPolicyRow(tier: .l1ScopedMutation, title: "工作区内受限变更", summary: "单次或 30 分钟会话租约")
                     riskPolicyRow(tier: .l2HighRiskSupplyChain, title: "供应链安装与越界操作", summary: "强制半屏审批（锁死）")
@@ -86,7 +86,7 @@ public struct TriEngineDashboardSection: View {
                 if let lastEvictNote {
                     Text(lastEvictNote)
                         .font(.caption)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(DS.Color.statusRunning)
                 }
             }
             .padding(.vertical, 6)
@@ -138,10 +138,10 @@ public struct TriEngineDashboardSection: View {
 
     private func jetsamSegmentedBar(tier: MemoryPressureTier) -> some View {
         let zones: [(MemoryPressureTier, Color)] = [
-            (.normal, DSTheme3.activeTeal),
-            (.warning, DSTheme3.brandAdaptive),
-            (.urgent, DSTheme3.warningAmber),
-            (.critical, DSTheme3.dangerCrimson),
+            (.normal, DS.Color.statusRunning),
+            (.warning, DS.Color.accent),
+            (.urgent, DS.Color.statusWarning),
+            (.critical, DS.Color.statusDanger),
         ]
         return HStack(spacing: 4) {
             ForEach(zones, id: \.0) { zone, color in
@@ -154,8 +154,8 @@ public struct TriEngineDashboardSection: View {
     }
 
     private func riskPolicyRow(tier: ToolRiskTier, title: String, summary: String) -> some View {
-        let badge = DSTheme3.riskBadge(for: tier)
-        return HStack(spacing: DSTheme3.s8) {
+        let badge = DS.Style.riskBadge(for: tier)
+        return HStack(spacing: DS.Space.s8) {
             Image(systemName: badge.icon)
                 .foregroundStyle(badge.color)
                 .frame(width: 20)
@@ -180,10 +180,10 @@ public struct TriEngineDashboardSection: View {
 
     private func tierColor(_ tier: MemoryPressureTier) -> Color {
         switch tier {
-        case .normal: return DSTheme3.activeTeal
-        case .warning: return DSTheme3.brandAdaptive
-        case .urgent: return DSTheme3.warningAmber
-        case .critical: return DSTheme3.dangerCrimson
+        case .normal: return DS.Color.statusRunning
+        case .warning: return DS.Color.accent
+        case .urgent: return DS.Color.statusWarning
+        case .critical: return DS.Color.statusDanger
         }
     }
 }
@@ -202,9 +202,9 @@ public struct GlobalMemoryCrisisBanner: View {
     public var body: some View {
         if memoryGovernor.tier != .normal && dismissedTier != memoryGovernor.tier {
             let isCritical = memoryGovernor.tier == .critical
-            HStack(spacing: DSTheme3.s8) {
+            HStack(spacing: DS.Space.s8) {
                 Image(systemName: isCritical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(isCritical ? DSTheme3.dangerCrimson : DSTheme3.warningAmber)
+                    .foregroundStyle(isCritical ? DS.Color.statusDanger : DS.Color.statusWarning)
                 Text(String(
                     format: "内存%@（余量 %.0f MB）· 已启动分级回收",
                     memoryGovernor.tier.displayName,
@@ -226,11 +226,11 @@ public struct GlobalMemoryCrisisBanner: View {
                 }
                 .accessibilityLabel("关闭内存提示")
             }
-            .padding(.horizontal, DSTheme3.s12)
-            .padding(.vertical, DSTheme3.s8)
-            .dsLiquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .padding(.horizontal, DSTheme3.s16)
-            .padding(.top, DSTheme3.s8)
+            .padding(.horizontal, DS.Space.s12)
+            .padding(.vertical, DS.Space.s8)
+            .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+            .padding(.horizontal, DS.Space.s16)
+            .padding(.top, DS.Space.s8)
             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
     }

@@ -52,10 +52,17 @@ struct ChatProcessEntry: Identifiable {
         return result
     }
     private static func tool(_ activity: DSHToolActivity, snapshot: ChatTranscriptProjection.Snapshot, target: String? = nil) -> Self {
-        Self(id: "tool-" + activity.id, targetID: target ?? "tool-" + activity.id, partID: nil,
-             kind: .tool, title: activity.displayLabel,
-             preview: [activity.phaseLabel, activity.actionSummary].compactMap { $0 }.joined(separator: " · "),
-             number: snapshot.toolStepNumbers[activity.id], isCurrent: snapshot.toolStepNumbers[activity.id] != nil)
+        let intent = ToolIntentPresenter.present(activity)
+        return Self(
+            id: "tool-" + activity.id,
+            targetID: target ?? "tool-" + activity.id,
+            partID: nil,
+            kind: .tool,
+            title: intent.title,
+            preview: [intent.outcomeSummary, intent.errorSnippet ?? activity.actionSummary].compactMap { $0 }.joined(separator: " · "),
+            number: snapshot.toolStepNumbers[activity.id],
+            isCurrent: snapshot.toolStepNumbers[activity.id] != nil
+        )
     }
 }
 
@@ -91,10 +98,10 @@ struct ChatProcessTimelineView: View {
                     Button { onLocate(entry) } label: {
                         HStack(alignment: .top, spacing: 12) {
                             Text(entry.number.map { String($0) } ?? "—")
-                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                                .font(DS.Font.metaMono).foregroundStyle(.secondary)
                                 .frame(minWidth: 24)
                             VStack(alignment: .leading, spacing: 5) {
-                                Text(entry.title).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                Text(entry.title).font(DS.Font.intentTitle).foregroundStyle(.primary)
                                 Text(entry.preview).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                             }
                             Spacer(minLength: 0)

@@ -103,7 +103,7 @@ struct ChatTrajectoryView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(DSTheme.surfaceSecondary.opacity(0.6))
+            .background(DS.Color.surface.opacity(0.6))
 
             // Filter pills
             ScrollView(.horizontal, showsIndicators: false) {
@@ -115,10 +115,10 @@ struct ChatTrajectoryView: View {
                         } label: {
                             Text(item == .approvals && !audits.isEmpty ? "\(item.rawValue) (\(audits.count))" : item.rawValue)
                                 .font(.caption.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? DSTheme3.onAccent : .primary)
+                                .foregroundStyle(selected ? DS.Color.onAccent : .primary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(selected ? DSTheme.brand : DSTheme.surfaceSecondary)
+                                .background(selected ? DS.Color.accent : DS.Color.surface)
                                 .clipShape(Capsule())
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
@@ -149,7 +149,7 @@ struct ChatTrajectoryView: View {
                                     let approved = audit.outcome == "allowed-once" || audit.outcome == "allowed-session"
                                     let rejected = audit.outcome == "rejected"
                                     Image(systemName: approved ? "checkmark.shield.fill" : rejected ? "xmark.shield.fill" : "shield")
-                                        .foregroundStyle(approved ? DSTheme.success : rejected ? DSTheme.danger : Color.secondary)
+                                        .foregroundStyle(approved ? DS.Color.statusSuccess : rejected ? DS.Color.statusDanger : Color.secondary)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(audit.toolName)
                                             .font(.subheadline.weight(.semibold))
@@ -163,8 +163,8 @@ struct ChatTrajectoryView: View {
                                         .foregroundStyle(.tertiary)
                                 }
                                 .padding(12)
-                                .background(DSTheme.surfaceSecondary)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(DS.Color.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                             }
                         }
                         .padding(14)
@@ -191,7 +191,7 @@ struct ChatTrajectoryView: View {
             }
             if let retry, filter != .approvals { retryFooter(retry) }
         }
-        .background(DSTheme.surfacePrimary)
+        .background(DS.Color.canvas)
     }
 
     private func retryFooter(_ retry: RetryAction) -> some View {
@@ -216,7 +216,7 @@ struct ChatTrajectoryView: View {
     private func retryLabel(_ retry: RetryAction) -> some View {
         Label(retry.receiptUnconfirmed ? "重试回执未到" : "模型中断 · 可重试本步", systemImage: "exclamationmark.circle")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(DSTheme.warning)
+            .foregroundStyle(DS.Color.statusWarning)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -226,7 +226,7 @@ struct ChatTrajectoryView: View {
                 .frame(minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
-        .tint(DSTheme.brand)
+        .tint(DS.Color.accent)
         .disabled(retry.isSubmitting)
         .accessibilityHint("尝试继续本轮中断的模型步骤")
     }
@@ -238,9 +238,9 @@ struct ChatTrajectoryView: View {
     private func trajectoryRow(step: Int?, item: DSHToolActivity) -> some View {
         let isExpanded = expandedID == item.id
         let statusColor: Color = switch item.phase {
-        case "completed": DSTheme.success
-        case "failed": DSTheme.danger
-        case "started": DSTheme.brand
+        case "completed": DS.Color.statusSuccess
+        case "failed": DS.Color.statusDanger
+        case "started": DS.Color.accent
         default: .secondary
         }
         return HStack(alignment: .top, spacing: 8) {
@@ -250,7 +250,7 @@ struct ChatTrajectoryView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .frame(minWidth: 26, minHeight: 23)
-                    .background(DSTheme.surfaceSecondary, in: Capsule())
+                    .background(DS.Color.surface, in: Capsule())
                     .padding(.top, 10)
                     .accessibilityHidden(true)
             }
@@ -300,7 +300,7 @@ struct ChatTrajectoryView: View {
                     trajectoryDetail(item)
                 }
             }
-            .background(DSTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
     }
 
@@ -349,10 +349,10 @@ struct ChatTrajectoryView: View {
             Button { detailTab = tab } label: {
                 Text(tab.rawValue)
                     .font(.caption.weight(selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? DSTheme.brand : .secondary)
+                    .foregroundStyle(selected ? DS.Color.accent : .secondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)
-                    .background(selected ? DSTheme.brand.opacity(0.11) : Color.clear, in: Capsule())
+                    .background(selected ? DS.Color.accent.opacity(0.11) : Color.clear, in: Capsule())
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
             }
@@ -372,7 +372,7 @@ struct ChatTrajectoryView: View {
             .lineLimit(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
-            .background(DSTheme.surfacePrimary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(DS.Color.canvas, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
     }
 
     @ViewBuilder
@@ -383,7 +383,7 @@ struct ChatTrajectoryView: View {
                     .frame(minHeight: 44)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(DSTheme.brand)
+            .foregroundStyle(DS.Color.accent)
             .font(.footnote.weight(.medium))
         }
         if let onViewFullTool {
@@ -392,7 +392,7 @@ struct ChatTrajectoryView: View {
                     .frame(minHeight: 44)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(DSTheme.brand)
+            .foregroundStyle(DS.Color.accent)
             .font(.footnote.weight(.medium))
         }
     }
@@ -684,7 +684,7 @@ struct SessionRulesEditorSheet: View {
                 if !statusMessage.isEmpty {
                     Text(statusMessage)
                         .font(.caption)
-                        .foregroundStyle(DSTheme.brand)
+                        .foregroundStyle(DS.Color.accent)
                         .padding(.horizontal, 14)
                         .padding(.bottom, 8)
                 }
@@ -747,7 +747,7 @@ struct SessionSkillsSheet: View {
                     Section {
                         Text(statusMessage)
                             .font(.caption)
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                     }
                 }
                 if skills.isEmpty {
@@ -986,10 +986,10 @@ struct MessageWorkspaceFileCards: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(DSTheme.surfaceSecondary)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(DS.Color.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                             .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.75)
                     )
                 }
@@ -1024,7 +1024,7 @@ struct MessageWorkspaceFileCards: View {
             .foregroundStyle(.white)
             .frame(width: 34, height: 34)
             .background(color.gradient)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
     }
 
     private func shareFile(_ url: URL) {
@@ -1072,10 +1072,10 @@ struct MessageFooterActionBar: View {
                             .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
                     }
                 }
-                .foregroundStyle(copied ? DSTheme.success : Color.secondary)
+                .foregroundStyle(copied ? DS.Color.statusSuccess : Color.secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(copied ? DSTheme.success.opacity(0.12) : DSTheme.surfaceSecondary.opacity(0.55))
+                .background(copied ? DS.Color.statusSuccess.opacity(0.12) : DS.Color.surface.opacity(0.55))
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -1092,7 +1092,7 @@ struct MessageFooterActionBar: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
-                    .background(DSTheme.surfaceSecondary.opacity(0.55))
+                    .background(DS.Color.surface.opacity(0.55))
                     .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1107,7 +1107,7 @@ struct MessageFooterActionBar: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
-                    .background(DSTheme.surfaceSecondary.opacity(0.55))
+                    .background(DS.Color.surface.opacity(0.55))
                     .clipShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -1120,7 +1120,7 @@ struct MessageFooterActionBar: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
-                        .background(DSTheme.surfaceSecondary.opacity(0.55))
+                        .background(DS.Color.surface.opacity(0.55))
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1188,19 +1188,19 @@ public struct SelectableMessageTextSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "text.cursor")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(DSTheme.brand)
+                        .foregroundStyle(DS.Color.accent)
                     Text(
                         selectedExcerpt.isEmpty
                             ? "长按或双击任意文字，拖动蓝色选区句柄即可自由选择复制"
                             : "已选中 \(selectedExcerpt.count) 字"
                     )
                     .font(.caption)
-                    .foregroundStyle(selectedExcerpt.isEmpty ? Color.secondary : DSTheme.brand)
+                    .foregroundStyle(selectedExcerpt.isEmpty ? Color.secondary : DS.Color.accent)
                     Spacer()
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 7)
-                .background(DSTheme.surfaceSecondary.opacity(0.65))
+                .background(DS.Color.surface.opacity(0.65))
                 .overlay(alignment: .bottom) { Divider() }
 
                 #if canImport(UIKit)
@@ -1219,7 +1219,7 @@ public struct SelectableMessageTextSheet: View {
                 if let copiedBanner {
                     Text(copiedBanner)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(DSTheme.success)
+                        .foregroundStyle(DS.Color.statusSuccess)
                         .padding(.vertical, 6)
                 }
 
@@ -1235,8 +1235,8 @@ public struct SelectableMessageTextSheet: View {
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(DSTheme.surfaceSecondary)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(DS.Color.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
                     .buttonStyle(.plain)
 
@@ -1255,18 +1255,18 @@ public struct SelectableMessageTextSheet: View {
                             systemImage: "checkmark.circle.fill"
                         )
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSTheme3.onAccent)
+                        .foregroundStyle(DS.Color.onAccent)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(selectedExcerpt.isEmpty ? DSTheme.brand.opacity(0.45) : DSTheme.brand)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .background(selectedExcerpt.isEmpty ? DS.Color.accent.opacity(0.45) : DS.Color.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(selectedExcerpt.isEmpty)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(DSTheme.surfacePrimary)
+                .background(DS.Color.canvas)
                 .overlay(alignment: .top) { Divider() }
             }
             .navigationTitle("自由选字复制")
@@ -1390,7 +1390,7 @@ struct ChatAtMentionPalette: View {
                                     HStack(spacing: 8) {
                                         Image(systemName: "doc.text")
                                             .font(.caption)
-                                            .foregroundStyle(DSTheme.brand)
+                                            .foregroundStyle(DS.Color.accent)
                                         Text(rel)
                                             .font(.subheadline)
                                             .foregroundStyle(.primary)
@@ -1438,10 +1438,10 @@ struct ChatAtMentionPalette: View {
                     .padding(.vertical, 6)
                 }
                 .frame(maxHeight: 200)
-                .background(DSTheme.surfaceSecondary)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(DS.Color.surface)
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                         .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 0.75)
                 )
                 .padding(.horizontal, 12)
@@ -1505,7 +1505,7 @@ struct BotThreadsSheet: View {
                 topicSections
                 Section {
                     Toggle("显示已归档话题", isOn: $showArchived)
-                        .tint(DSTheme.brand)
+                        .tint(DS.Color.accent)
                 }
             }
             .listStyle(.insetGrouped)
@@ -1531,8 +1531,8 @@ struct BotThreadsSheet: View {
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .foregroundStyle(DSTheme3.onAccent)
-                            .background(DSTheme.brand, in: Capsule())
+                            .foregroundStyle(DS.Color.onAccent)
+                            .background(DS.Color.accent, in: Capsule())
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -1644,10 +1644,10 @@ struct BotThreadsSheet: View {
                 HStack(alignment: .center, spacing: 11) {
                     Image(systemName: thread.isPinned ? "pin.fill" : (thread.isDefault ? "bubble.left.and.bubble.right.fill" : "bubble.left"))
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isCurrent ? DSTheme.brand : Color.secondary)
+                        .foregroundStyle(isCurrent ? DS.Color.accent : Color.secondary)
                         .frame(width: 34, height: 34)
-                        .background(isCurrent ? DSTheme.brandSoft : DSTheme.surfaceGrouped,
-                                    in: RoundedRectangle(cornerRadius: 10))
+                        .background(isCurrent ? DS.Color.accentSoft : DS.Color.surfaceGrouped,
+                                    in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(thread.title)
@@ -1657,7 +1657,7 @@ struct BotThreadsSheet: View {
                         if isCurrent {
                             Text("当前话题")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(DSTheme.brand)
+                                .foregroundStyle(DS.Color.accent)
                         } else if !thread.isDefault {
                             Text("创建于 \(thread.createdAt.formatted(date: .abbreviated, time: .omitted))")
                                 .font(.caption)
@@ -1684,14 +1684,14 @@ struct BotThreadsSheet: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("「\(thread.title)」更多操作")
         }
-        .listRowBackground(isCurrent ? DSTheme.brandSoft : DSTheme.surfaceSecondary)
+        .listRowBackground(isCurrent ? DS.Color.accentSoft : DS.Color.surface)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             Button {
                 threadStore.togglePin(botId: bot.id, threadId: thread.id)
             } label: {
                 Label(thread.isPinned ? "取消置顶" : "置顶", systemImage: thread.isPinned ? "pin.slash" : "pin")
             }
-            .tint(DSTheme.brand)
+            .tint(DS.Color.accent)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if !thread.isDefault {

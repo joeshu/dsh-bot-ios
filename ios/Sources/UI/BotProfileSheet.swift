@@ -163,7 +163,7 @@ public struct BotProfileSheet: View {
                 if !refreshStatus.isEmpty {
                     Text(refreshStatus)
                         .font(.caption2)
-                        .foregroundStyle(DSTheme.brand)
+                        .foregroundStyle(DS.Color.accent)
                 }
                 NavigationLink {
                     MemoryVaultView(host: host, botId: liveBot.id)
@@ -199,7 +199,7 @@ public struct BotProfileSheet: View {
                 if liveBot.isPrivate {
                     Label("私密会话不在此开放共享工作区入口。请返回工作台管理共享资源。", systemImage: "lock.shield")
                         .font(.caption)
-                        .foregroundStyle(DSTheme.warning)
+                        .foregroundStyle(DS.Color.statusWarning)
                 }
                 if !liveBot.isPrivate {
                     NavigationLink {

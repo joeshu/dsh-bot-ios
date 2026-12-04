@@ -126,7 +126,7 @@ public struct ProviderSettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
                             Image(systemName: defHasKey ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(defHasKey ? DSTheme3.activeTeal : .orange)
+                                .foregroundStyle(defHasKey ? DS.Color.statusRunning : .orange)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(def.name)
                                     .font(.subheadline.weight(.semibold))
@@ -141,7 +141,7 @@ public struct ProviderSettingsView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .buttonStyle(.borderedProminent)
-                            .tint(defHasKey ? DSTheme3.activeTeal : .orange)
+                            .tint(defHasKey ? DS.Color.statusRunning : .orange)
                             .controlSize(.small)
                         }
                         Text("API Key 统一存于 iOS Keychain 并自动同步到所有会话、模型选择器与自检引擎，无需在多处重复填写。")
@@ -155,7 +155,7 @@ public struct ProviderSettingsView: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "lock.shield.fill")
                             .font(.subheadline)
-                            .foregroundStyle(DSTheme3.activeTeal)
+                            .foregroundStyle(DS.Color.statusRunning)
                             .padding(.top, 1)
                         Text("所有厂商 API Key 均写入 iOS Keychain 并自动同步至会话路由，支持自动拉取 /models、连通性测速与按会话独立切模型。")
                             .font(.caption)
@@ -168,7 +168,7 @@ public struct ProviderSettingsView: View {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(DSTheme3.activeTeal)
+                            .foregroundStyle(DS.Color.statusRunning)
                         Text(SecretRedactor.redactCommonTokens(statusBanner))
                             .font(.caption)
                             .foregroundStyle(.primary)
@@ -249,7 +249,7 @@ public struct ProviderSettingsView: View {
                     .padding(.vertical, 2)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
                 if provider.isDefault {
-                    DSStatusBadge("默认", color: DSTheme3.activeTeal, icon: "star.fill")
+                    DSStatusBadge("默认", color: DS.Color.statusRunning, icon: "star.fill")
                 }
                 Spacer()
                 HStack(spacing: 3) {
@@ -258,14 +258,14 @@ public struct ProviderSettingsView: View {
                     Text(hasKey ? "已配密钥" : "未配密钥")
                         .font(.caption2.weight(.semibold))
                 }
-                .foregroundStyle(hasKey ? DSTheme3.activeTeal : .orange)
+                .foregroundStyle(hasKey ? DS.Color.statusRunning : .orange)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background((hasKey ? DSTheme3.activeTeal : Color.orange).opacity(0.12), in: Capsule())
+                .background((hasKey ? DS.Color.statusRunning : Color.orange).opacity(0.12), in: Capsule())
             }
 
             Text(provider.baseUrl)
-                .font(DSTheme3.monoFootnote)
+                .font(DS.Font.monoFootnote)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -295,15 +295,15 @@ public struct ProviderSettingsView: View {
                                 if isCurrentGlobal {
                                     Image(systemName: "checkmark.circle.fill")
                                         .font(.system(size: 9))
-                                        .foregroundStyle(DSTheme3.activeTeal)
+                                        .foregroundStyle(DS.Color.statusRunning)
                                 }
                                 Text(m)
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(isCurrentGlobal ? DSTheme3.activeTeal : Color.primary)
+                                    .foregroundStyle(isCurrentGlobal ? DS.Color.statusRunning : Color.primary)
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3.5)
-                            .background(isCurrentGlobal ? DSTheme3.activeTeal.opacity(0.14) : Color.secondary.opacity(0.10), in: Capsule())
+                            .background(isCurrentGlobal ? DS.Color.statusRunning.opacity(0.14) : Color.secondary.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }
@@ -313,7 +313,7 @@ public struct ProviderSettingsView: View {
             if let probe = probeStatusById[provider.id] {
                 Text(probe)
                     .font(.caption2)
-                    .foregroundStyle(probe.hasPrefix("✓") ? DSTheme3.activeTeal : .orange)
+                    .foregroundStyle(probe.hasPrefix("✓") ? DS.Color.statusRunning : .orange)
             }
 
             // Compact action bar
@@ -325,8 +325,8 @@ public struct ProviderSettingsView: View {
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(DSTheme3.brandAdaptive.opacity(0.12), in: Capsule())
-                        .foregroundStyle(DSTheme3.brandAdaptive)
+                        .background(DS.Color.accent.opacity(0.12), in: Capsule())
+                        .foregroundStyle(DS.Color.accent)
                 }
                 .buttonStyle(.plain)
 
@@ -488,8 +488,8 @@ private struct ProviderEditorSheet: View {
                                             .font(.caption.weight(.semibold))
                                             .padding(.horizontal, 10)
                                             .padding(.vertical, 6)
-                                            .background(DSTheme3.brandAdaptive.opacity(0.12), in: Capsule())
-                                            .foregroundStyle(DSTheme3.brandAdaptive)
+                                            .background(DS.Color.accent.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(DS.Color.accent)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -548,14 +548,14 @@ private struct ProviderEditorSheet: View {
                             }
                             Text(isFetchingModels ? "正在拉取 /models…" : "自动拉取远端模型列表 (/models)")
                         }
-                        .foregroundStyle(DSTheme3.brandAdaptive)
+                        .foregroundStyle(DS.Color.accent)
                     }
                     .disabled(isFetchingModels || baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                     if let fetchFeedback {
                         Text(fetchFeedback)
                             .font(.caption2)
-                            .foregroundStyle(fetchFeedback.hasPrefix("✓") ? DSTheme3.activeTeal : .orange)
+                            .foregroundStyle(fetchFeedback.hasPrefix("✓") ? DS.Color.statusRunning : .orange)
                     }
 
                     if !discoveredModels.isEmpty {
@@ -582,8 +582,8 @@ private struct ProviderEditorSheet: View {
                                             }
                                             .padding(.horizontal, 8)
                                             .padding(.vertical, 4)
-                                            .background(selected ? DSTheme3.activeTeal.opacity(0.18) : Color.secondary.opacity(0.10), in: Capsule())
-                                            .foregroundStyle(selected ? DSTheme3.activeTeal : .primary)
+                                            .background(selected ? DS.Color.statusRunning.opacity(0.18) : Color.secondary.opacity(0.10), in: Capsule())
+                                            .foregroundStyle(selected ? DS.Color.statusRunning : .primary)
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -904,7 +904,7 @@ public struct ModelPickerSheet: View {
                     Spacer(minLength: 4)
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(DSTheme3.activeTeal)
+                            .foregroundStyle(DS.Color.statusRunning)
                     }
                 }
                 .contentShape(Rectangle())
@@ -946,7 +946,7 @@ public struct ModelPickerSheet: View {
                 }
                 if modelBindFailed {
                     Text("未确认模型切换，请检查服务商配置后重试。")
-                        .foregroundStyle(DSTheme.danger)
+                        .foregroundStyle(DS.Color.statusDanger)
                 }
                 if !favoriteEntries.isEmpty {
                     Section("常用模型（一键切换）") {
@@ -985,7 +985,7 @@ public struct ModelPickerSheet: View {
                                 if provider.isDefault {
                                     Text("默认")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DSTheme3.activeTeal)
+                                        .foregroundStyle(DS.Color.statusRunning)
                                 }
                                 Text("· \(protocolDisplayName(provider.protocolKind))")
                                     .font(.caption2)
@@ -994,7 +994,7 @@ public struct ModelPickerSheet: View {
                                 if hasKey {
                                     Text("密钥已配置")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DSTheme3.activeTeal)
+                                        .foregroundStyle(DS.Color.statusRunning)
                                 } else {
                                     Button("去配密钥") {
                                         quickEditProvider = QuickEditTarget(existing: provider)

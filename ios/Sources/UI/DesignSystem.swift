@@ -5,44 +5,332 @@ import UIKit
 import UniformTypeIdentifiers
 #endif
 
-/// Unified visual design system for DS-Bot iOS Standalone (DesignSystem 2.0).
-public enum DSTheme {
-    #if canImport(UIKit)
-    public static let brand = Color(UIColor { traits in
-        if traits.accessibilityContrast == .high {
-            return traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.576, green: 0.773, blue: 0.992, alpha: 1)
-                : UIColor(red: 0.118, green: 0.227, blue: 0.541, alpha: 1)
-        }
-        return traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1)
-            : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1)
-    })
-    public static let success = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1)
-            : UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1)
-    })
-    public static let warning = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1)
-            : UIColor(red: 0.573, green: 0.251, blue: 0.055, alpha: 1)
-    })
-    public static let danger = Color(UIColor.systemRed)
-    #else
-    public static let brand = Color.blue
-    public static let success = Color.green
-    public static let warning = Color.orange
-    public static let danger = Color.red
-    #endif
-    public static let brandSoft = brand.opacity(0.12)
-    public static let surfacePrimary = Color(.systemBackground)
-    public static let surfaceSecondary = Color(.secondarySystemBackground)
-    public static let surfaceGrouped = Color(.systemGroupedBackground)
+// MARK: - DesignSystem 4.0 (Retina Precision · Unified Single Source of Truth)
 
-    public static let cornerCard: CGFloat = 16
-    public static let cornerBubble: CGFloat = 18
-    public static let cornerPill: CGFloat = 999
+public enum DS {
+    public enum Color {
+        #if canImport(UIKit)
+        public static let accent = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.576, green: 0.773, blue: 0.992, alpha: 1.0) // #93C5FD
+                    : UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1.0) // #1D4ED8
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0)     // #60A5FA
+                : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0)     // #2563EB
+        })
+
+        public static let accentSoft = SwiftUI.Color(UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let isHigh = traits.accessibilityContrast == .high
+            let base = isDark
+                ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0)
+                : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0)
+            let alpha: CGFloat = isHigh ? (isDark ? 0.24 : 0.18) : (isDark ? 0.14 : 0.08)
+            return base.withAlphaComponent(alpha)
+        })
+
+        public static let canvas = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark ? .black : .white
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.039, green: 0.051, blue: 0.071, alpha: 1.0)     // #0A0D12
+                : .white
+        })
+
+        public static let surface = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.114, green: 0.141, blue: 0.196, alpha: 1.0) // #1D2432
+                    : UIColor(red: 0.910, green: 0.925, blue: 0.953, alpha: 1.0) // #E8ECF3
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.075, green: 0.094, blue: 0.133, alpha: 1.0)     // #131822
+                : UIColor(red: 0.961, green: 0.969, blue: 0.980, alpha: 1.0)     // #F5F7FA
+        })
+
+        public static let surfaceElevated = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.141, green: 0.173, blue: 0.239, alpha: 1.0) // #242C3D
+                    : .white
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.102, green: 0.125, blue: 0.176, alpha: 1.0)     // #1A202D
+                : .white
+        })
+
+        public static let surfaceGrouped = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return .systemGroupedBackground
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.039, green: 0.051, blue: 0.071, alpha: 1.0)     // #0A0D12
+                : UIColor(red: 0.949, green: 0.957, blue: 0.973, alpha: 1.0)     // #F2F4F8
+        })
+
+        public static let inkPrimary = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark ? .white : .black
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.945, green: 0.961, blue: 0.976, alpha: 1.0)     // #F1F5F9
+                : UIColor(red: 0.059, green: 0.090, blue: 0.165, alpha: 1.0)     // #0F172A
+        })
+
+        public static let inkSecondary = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.796, green: 0.835, blue: 0.882, alpha: 1.0) // #CBD5E1
+                    : UIColor(red: 0.118, green: 0.161, blue: 0.231, alpha: 1.0) // #1E293B
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 1.0)     // #94A3B8
+                : UIColor(red: 0.278, green: 0.333, blue: 0.412, alpha: 1.0)     // #475569
+        })
+
+        public static let inkTertiary = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 1.0) // #94A3B8
+                    : UIColor(red: 0.200, green: 0.255, blue: 0.333, alpha: 1.0) // #334155
+            }
+            return UIColor(red: 0.392, green: 0.455, blue: 0.545, alpha: 1.0)     // #64748B
+        })
+
+        public static let hairline = SwiftUI.Color(UIColor { traits in
+            let isDark = traits.userInterfaceStyle == .dark
+            let isHigh = traits.accessibilityContrast == .high
+            if isDark {
+                return UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: isHigh ? 0.28 : 0.09)
+            }
+            return UIColor(red: 0.059, green: 0.090, blue: 0.165, alpha: isHigh ? 0.24 : 0.07)
+        })
+
+        public static let statusSuccess = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.431, green: 0.906, blue: 0.718, alpha: 1.0) // #6EE7B7
+                    : UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1.0) // #047857
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1.0)     // #34D399
+                : UIColor(red: 0.020, green: 0.588, blue: 0.412, alpha: 1.0)     // #059669
+        })
+
+        public static let statusRunning = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.369, green: 0.918, blue: 0.831, alpha: 1.0) // #5EEAD4
+                    : UIColor(red: 0.059, green: 0.463, blue: 0.431, alpha: 1.0) // #0F766E
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.176, green: 0.831, blue: 0.749, alpha: 1.0)     // #2DD4BF
+                : UIColor(red: 0.051, green: 0.580, blue: 0.533, alpha: 1.0)     // #0D9488
+        })
+
+        public static let statusThinking = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.647, green: 0.706, blue: 0.988, alpha: 1.0) // #A5B4FC
+                    : UIColor(red: 0.216, green: 0.188, blue: 0.639, alpha: 1.0) // #3730A3
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.506, green: 0.549, blue: 0.973, alpha: 1.0)     // #818CF8
+                : UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 1.0)     // #4F46E5
+        })
+
+        public static let statusWarning = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.992, green: 0.902, blue: 0.541, alpha: 1.0) // #FDE68A
+                    : UIColor(red: 0.573, green: 0.251, blue: 0.055, alpha: 1.0) // #92400E
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1.0)     // #FBBF24
+                : UIColor(red: 0.851, green: 0.467, blue: 0.024, alpha: 1.0)     // #D97706
+        })
+
+        public static let statusDanger = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.988, green: 0.647, blue: 0.647, alpha: 1.0) // #FCA5A5
+                    : UIColor(red: 0.725, green: 0.110, blue: 0.110, alpha: 1.0) // #B91C1C
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.973, green: 0.443, blue: 0.443, alpha: 1.0)     // #F87171
+                : UIColor(red: 0.863, green: 0.149, blue: 0.149, alpha: 1.0)     // #DC2626
+        })
+
+        public static let userBubble = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0) // #2563EB
+                    : UIColor(red: 0.118, green: 0.227, blue: 0.541, alpha: 1.0) // #1E3A8A
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.114, green: 0.306, blue: 0.847, alpha: 1.0)     // #1D4ED8
+                : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0)     // #2563EB
+        })
+
+        public static let codeSurface = SwiftUI.Color(UIColor { traits in
+            if traits.accessibilityContrast == .high {
+                return traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 0.031, green: 0.043, blue: 0.063, alpha: 1.0) // #080B10
+                    : UIColor(red: 0.945, green: 0.961, blue: 0.976, alpha: 1.0) // #F1F5F9
+            }
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.059, green: 0.075, blue: 0.106, alpha: 1.0)     // #0F131B
+                : UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)     // #F8FAFC
+        })
+        #else
+        public static let accent = SwiftUI.Color.blue
+        public static let accentSoft = SwiftUI.Color.blue.opacity(0.10)
+        public static let canvas = SwiftUI.Color(.systemBackground)
+        public static let surface = SwiftUI.Color(.secondarySystemBackground)
+        public static let surfaceElevated = SwiftUI.Color(.systemBackground)
+        public static let surfaceGrouped = SwiftUI.Color(.systemGroupedBackground)
+        public static let inkPrimary = SwiftUI.Color.primary
+        public static let inkSecondary = SwiftUI.Color.secondary
+        public static let inkTertiary = SwiftUI.Color.secondary.opacity(0.7)
+        public static let hairline = SwiftUI.Color.secondary.opacity(0.14)
+        public static let statusSuccess = SwiftUI.Color.green
+        public static let statusRunning = SwiftUI.Color.teal
+        public static let statusThinking = SwiftUI.Color.indigo
+        public static let statusWarning = SwiftUI.Color.orange
+        public static let statusDanger = SwiftUI.Color.red
+        public static let userBubble = SwiftUI.Color.blue
+        public static let codeSurface = SwiftUI.Color(.secondarySystemBackground)
+        #endif
+
+        public static let onAccent = SwiftUI.Color(.systemBackground)
+    }
+
+    public enum Font {
+        public static let display: SwiftUI.Font = .system(size: 19, weight: .bold)
+        public static let navTitle: SwiftUI.Font = .system(size: 15, weight: .semibold)
+        public static let navMeta: SwiftUI.Font = .system(size: 11, weight: .medium)
+        public static let chatBody: SwiftUI.Font = .system(size: 14.5, weight: .regular)
+        public static let intentTitle: SwiftUI.Font = .system(size: 13, weight: .medium)
+        public static let thinkingBody: SwiftUI.Font = .system(size: 12.5, weight: .regular)
+        public static let codeBlock: SwiftUI.Font = .system(size: 12, weight: .regular, design: .monospaced)
+        public static let metaMono: SwiftUI.Font = .system(size: 11, weight: .regular, design: .monospaced)
+        public static let microBadge: SwiftUI.Font = .system(size: 10, weight: .semibold).monospacedDigit()
+        public static let monoFootnote: SwiftUI.Font = .footnote.monospaced()
+
+        public static func chatHeading(_ level: Int) -> SwiftUI.Font {
+            switch level {
+            case ...1: return .system(size: 17, weight: .bold)
+            case 2: return .system(size: 15.5, weight: .bold)
+            default: return .system(size: 14.5, weight: .semibold)
+            }
+        }
+    }
+
+    public enum Space {
+        public static let xxs: CGFloat = 3
+        public static let xs: CGFloat = 6
+        public static let sm: CGFloat = 10
+        public static let md: CGFloat = 14
+        public static let lg: CGFloat = 18
+        public static let xl: CGFloat = 22
+        public static let minTap: CGFloat = 44
+        public static let maxReadingWidth: CGFloat = 740
+        public static let s4: CGFloat = 4
+        public static let s8: CGFloat = 8
+        public static let s12: CGFloat = 12
+        public static let s16: CGFloat = 16
+        public static let s24: CGFloat = 24
+    }
+
+    public enum Radius {
+        public static let xs: CGFloat = 6
+        public static let sm: CGFloat = 10
+        public static let md: CGFloat = 16
+        public static let lg: CGFloat = 20
+        public static let pill: CGFloat = 999
+
+        public static func concentric(outer: CGFloat, padding: CGFloat) -> CGFloat {
+            max(6, outer - padding)
+        }
+    }
+
+    public enum Border {
+        public static var hairline: CGFloat {
+            #if canImport(UIKit)
+            return 1.0 / max(1.0, UIScreen.main.scale)
+            #else
+            return 0.5
+            #endif
+        }
+    }
+
+    public enum Motion {
+        public static let micro: Animation = .spring(response: 0.20, dampingFraction: 0.86)
+        public static let expand: Animation = .spring(response: 0.26, dampingFraction: 0.88)
+        public static let dock: Animation = .spring(response: 0.32, dampingFraction: 0.90)
+        public static let pulse: Animation = .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
+        public static let highlight: Animation = .easeOut(duration: 0.55)
+    }
+
+    public enum Style {
+        public static func presetColor(_ presetId: String) -> SwiftUI.Color {
+            switch presetId {
+            case "cordis": return .indigo
+            case "ptc-python": return .teal
+            case "minimal": return .secondary
+            case "redteam": return DS.Color.statusDanger
+            default: return DS.Color.accent
+            }
+        }
+
+        public static func presetIcon(_ presetId: String) -> String {
+            switch presetId {
+            case "cordis": return "sparkles"
+            case "ptc-python": return "terminal.fill"
+            case "minimal": return "leaf.fill"
+            case "redteam": return "shield.lefthalf.filled"
+            default: return "wrench.and.screwdriver.fill"
+            }
+        }
+
+        public static func botAvatarColor(_ bot: BotProfile) -> SwiftUI.Color {
+            if bot.isMain { return DS.Color.accent }
+            if bot.isGroup { return .indigo }
+            if bot.isPrivate { return DS.Color.statusWarning }
+            return presetColor(bot.agentPreset)
+        }
+
+        /// Risk-tier semantic color + icon + mandatory text prefix (never color-only)
+        public static func riskBadge(for tier: ToolRiskTier) -> (prefix: String, icon: String, color: SwiftUI.Color) {
+            switch tier {
+            case .l0ReadOnly:
+                return ("[L0]", "checkmark.shield.fill", DS.Color.statusRunning)
+            case .l1ScopedMutation:
+                return ("[L1]", "lock.shield.fill", DS.Color.accent)
+            case .l2HighRiskSupplyChain:
+                return ("[L2]", "exclamationmark.triangle.fill", DS.Color.statusDanger)
+            }
+        }
+    }
+}
+
+/// Legacy compatibility facade forwarding to DesignSystem 4.0 (`DS.*`).
+public enum DSTheme {
+    public static let brand = DS.Color.accent
+    public static let success = DS.Color.statusSuccess
+    public static let warning = DS.Color.statusWarning
+    public static let danger = DS.Color.statusDanger
+    public static let brandSoft = DS.Color.accentSoft
+    public static let surfacePrimary = DS.Color.canvas
+    public static let surfaceSecondary = DS.Color.surface
+    public static let surfaceGrouped = DS.Color.surfaceGrouped
+
+    public static let cornerCard: CGFloat = DS.Radius.md
+    public static let cornerBubble: CGFloat = DS.Radius.md
+    public static let cornerPill: CGFloat = DS.Radius.pill
 
     public static func presetColor(_ presetId: String) -> Color {
         switch presetId {
@@ -533,10 +821,13 @@ public struct DSMarkdownText: View, Equatable {
                 .buttonStyle(.plain)
             }
         }
-        .padding(10)
-        .background(DSTheme.surfacePrimary.opacity(0.92))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.18), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(DS.Space.sm)
+        .background(DS.Color.codeSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
     }
 
     private func saveCodeSnippetToWorkspace(lang: String, body: String, blockId: Int) {
@@ -1393,59 +1684,28 @@ public final class NativeDocumentPicker: NSObject, UIDocumentPickerDelegate {
 // MARK: - DesignSystem 3.0 (iOS 26 Liquid Glass · Concentric Geometry · 5x5 Button States · Accessibility)
 
 public enum DSTheme3 {
-    // 8 pt spatial grid
+    // Spatial grid forwarded to DesignSystem 4.0
     public static let s4: CGFloat = 4
     public static let s8: CGFloat = 8
     public static let s12: CGFloat = 12
     public static let s16: CGFloat = 16
     public static let s24: CGFloat = 24
-    public static let minTapTarget: CGFloat = 44
+    public static let minTapTarget: CGFloat = DS.Space.minTap
 
-    // Adaptive Light / Dark / High-Contrast semantic tokens
-    #if canImport(UIKit)
-    public static let brandAdaptive = Color(UIColor { traits in
-        if traits.accessibilityContrast == .high {
-            return traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.576, green: 0.773, blue: 0.992, alpha: 1.0) // #93C5FD
-                : UIColor(red: 0.118, green: 0.227, blue: 0.541, alpha: 1.0) // #1E3A8A (AAA)
-        }
-        return traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0)     // #60A5FA
-            : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1.0)     // #2563EB (DSTheme.brand)
-    })
-
-    public static let activeTeal = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.176, green: 0.831, blue: 0.749, alpha: 1.0)     // #2DD4BF
-            : UIColor(red: 0.024, green: 0.420, blue: 0.380, alpha: 1.0)     // #066B61
-    })
-
-    public static let warningAmber = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1.0)     // #FBBF24
-            : UIColor(red: 0.573, green: 0.251, blue: 0.055, alpha: 1.0)     // #92400E
-    })
-
-    public static let dangerCrimson = Color(UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.973, green: 0.443, blue: 0.443, alpha: 1.0)     // #F87171
-            : UIColor(red: 0.863, green: 0.149, blue: 0.149, alpha: 1.0)     // #DC2626
-    })
-    #else
-    public static let brandAdaptive = DSTheme.brand
-    public static let activeTeal = DSTheme.success
-    public static let warningAmber = DSTheme.warning
-    public static let dangerCrimson = DSTheme.danger
-    #endif
+    // Unified semantic tokens forwarded to DS.Color
+    public static let brandAdaptive = DS.Color.accent
+    public static let activeTeal = DS.Color.statusRunning
+    public static let warningAmber = DS.Color.statusWarning
+    public static let dangerCrimson = DS.Color.statusDanger
 
     // Strictly opaque high-contrast surfaces for Content Layer (never glass-on-content)
-    public static let contentSurface = DSTheme.surfacePrimary
-    public static let contentSecondary = DSTheme.surfaceSecondary
-    public static let onAccent = Color(.systemBackground)
+    public static let contentSurface = DS.Color.canvas
+    public static let contentSecondary = DS.Color.surface
+    public static let onAccent = DS.Color.onAccent
 
-    /// Concentric corner radius formula: R_inner = max(8, R_outer - padding)
+    /// Concentric corner radius formula: R_inner = max(6, R_outer - padding)
     public static func concentricRadius(outer: CGFloat, padding: CGFloat) -> CGFloat {
-        max(8, outer - padding)
+        DS.Radius.concentric(outer: outer, padding: padding)
     }
 
     // Dynamic Type semantic typography (scales cleanly from xSmall to AX5)
@@ -1506,8 +1766,8 @@ public struct DSLiquidGlassModifier<S: InsettableShape>: ViewModifier {
     public func body(content: Content) -> some View {
         if reduceTransparency || contrast == .increased {
             content
-                .background(DSTheme3.contentSecondary, in: shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.22), lineWidth: 1))
+                .background(DS.Color.surfaceElevated, in: shape)
+                .overlay(shape.strokeBorder(DS.Color.inkPrimary.opacity(0.26), lineWidth: 1))
         } else {
             #if compiler(>=6.2)
             if #available(iOS 26.0, *) {
@@ -1515,13 +1775,15 @@ public struct DSLiquidGlassModifier<S: InsettableShape>: ViewModifier {
                     .glassEffect(.regular, in: shape)
             } else {
                 content
-                    .background(.regularMaterial, in: shape)
-                    .overlay(shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
+                    .background(.ultraThinMaterial, in: shape)
+                    .overlay(shape.strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    .shadow(color: Color.black.opacity(0.07), radius: 12, y: 4)
             }
             #else
             content
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(shape.strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                .shadow(color: Color.black.opacity(0.07), radius: 12, y: 4)
             #endif
         }
     }
@@ -1642,7 +1904,7 @@ private struct DSInteractivePressStyle: ButtonStyle {
                     )
             )
             .animation(
-                reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82),
+                reduceMotion ? nil : DS.Motion.micro,
                 value: pressed
             )
     }

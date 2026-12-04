@@ -182,7 +182,7 @@ struct CapabilityCenterView: View {
                             Text(plugin.name).font(.body)
                             Text("\(plugin.version) · \(plugin.enabled ? "已启用" : "未启用") · \(plugin.sourceLabel)")
                                 .font(.footnote).foregroundStyle(.secondary)
-                            if plugin.enabled != plugin.desiredEnabled { Text("配置等待运行时应用").font(.footnote).foregroundStyle(DSTheme.warning) }
+                            if plugin.enabled != plugin.desiredEnabled { Text("配置等待运行时应用").font(.footnote).foregroundStyle(DS.Color.statusWarning) }
                         }
                     }
                     NavigationLink("插件管理") { PluginManagerView(host: host, sessionId: sessionID ?? "main") }

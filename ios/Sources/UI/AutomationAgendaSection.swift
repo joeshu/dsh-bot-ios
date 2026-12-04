@@ -69,7 +69,7 @@ public struct AutomationAgendaSection: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(DSTheme3.dangerCrimson)
+                                    .foregroundStyle(DS.Color.statusDanger)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(fail.displayLabel).font(.caption.weight(.semibold))
                                     if let message = fail.errorMessage {
@@ -78,7 +78,7 @@ public struct AutomationAgendaSection: View {
                                 }
                                 Spacer()
                             }
-                            HStack(spacing: DSTheme3.s8) {
+                            HStack(spacing: DS.Space.s8) {
                                 DSActionButton("知道了", variant: .ghost) {
                                     Task {
                                         await host.acknowledgeAutomationFailure(execId: fail.id)
@@ -108,13 +108,13 @@ public struct AutomationAgendaSection: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(tasks) { task in
-                        HStack(spacing: DSTheme3.s12) {
+                        HStack(spacing: DS.Space.s12) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(task.title).font(.subheadline.weight(.semibold))
                                 Text(task.prompt).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                 Text("重复：\(task.repeatRule) · 下次 \(Date(timeIntervalSince1970: Double(task.nextRunAt) / 1000.0).formatted(date: .abbreviated, time: .shortened))")
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(DSTheme3.brandAdaptive)
+                                    .foregroundStyle(DS.Color.accent)
                             }
                             Spacer()
                             Toggle("", isOn: Binding(
@@ -159,10 +159,10 @@ public struct AutomationAgendaSection: View {
                     Text("暂无执行记录").font(.caption).foregroundStyle(.secondary)
                 } else {
                     ForEach(executions.prefix(15)) { rec in
-                        HStack(spacing: DSTheme3.s8) {
+                        HStack(spacing: DS.Space.s8) {
                             Image(systemName: rec.displayStatus == "success" ? "checkmark.circle.fill" :
                                     (rec.displayStatus == "failed" ? "xmark.circle.fill" : "clock.badge.exclamationmark"))
-                                .foregroundStyle(rec.displayStatus == "success" ? DSTheme3.activeTeal : DSTheme3.dangerCrimson)
+                                .foregroundStyle(rec.displayStatus == "success" ? DS.Color.statusRunning : DS.Color.statusDanger)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(rec.displayLabel).font(.caption.weight(.semibold))
                                 let detail = rec.displayStatus == "unconfirmed"
@@ -182,7 +182,7 @@ public struct AutomationAgendaSection: View {
             }
 
             if let statusBanner {
-                Section { Text(statusBanner).font(.caption).foregroundStyle(DSTheme3.activeTeal) }
+                Section { Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning) }
             }
         }
         .sheet(isPresented: $showCreateSheet) {
@@ -201,7 +201,7 @@ public struct AutomationAgendaSection: View {
                     if let creationError {
                         Text(creationError)
                             .font(.caption)
-                            .foregroundStyle(DSTheme3.dangerCrimson)
+                            .foregroundStyle(DS.Color.statusDanger)
                     }
                 }
                 .navigationTitle("新建定时任务")

@@ -19,9 +19,9 @@ public struct DSHUserQuestionCard: View {
             HStack {
                 Label("DSH 需要你的回答", systemImage: "questionmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSTheme.brand)
+                    .foregroundStyle(DS.Color.accent)
                 Spacer()
-                DSStatusBadge("\(request.questions.count) 项提问", color: DSTheme.brand)
+                DSStatusBadge("\(request.questions.count) 项提问", color: DS.Color.accent)
             }
 
             ForEach(request.questions) { item in
@@ -55,7 +55,7 @@ public struct DSHUserQuestionCard: View {
                                 Image(systemName: isSelected
                                       ? (item.multiSelect ? "checkmark.square.fill" : "largecircle.fill.circle")
                                       : (item.multiSelect ? "square" : "circle"))
-                                    .foregroundStyle(isSelected ? DSTheme.brand : Color.secondary)
+                                    .foregroundStyle(isSelected ? DS.Color.accent : Color.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.label).font(.callout.weight(.medium))
                                     if !option.description.isEmpty {
@@ -65,8 +65,8 @@ public struct DSHUserQuestionCard: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .background(isSelected ? DSTheme.brand.opacity(0.08) : DSTheme.surfacePrimary.opacity(0.6))
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(isSelected ? DS.Color.accent.opacity(0.08) : DS.Color.canvas.opacity(0.6))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -79,8 +79,8 @@ public struct DSHUserQuestionCard: View {
                     .textFieldStyle(.roundedBorder)
                 }
                 .padding(10)
-                .background(DSTheme.surfacePrimary.opacity(0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(DS.Color.canvas.opacity(0.75))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             Button {
@@ -103,12 +103,12 @@ public struct DSHUserQuestionCard: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(14)
-        .background(DSTheme.brand.opacity(0.10))
+        .background(DS.Color.accent.opacity(0.10))
         .overlay(
-            RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous)
-                .stroke(DSTheme.brand.opacity(0.24), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .stroke(DS.Color.accent.opacity(0.24), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
     }
 }
 
@@ -202,7 +202,7 @@ private struct ToolCardDetails: View {
                                     .font(.caption.weight(.medium))
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                         }
                     }
                 }
@@ -247,7 +247,7 @@ private struct ToolCardDetails: View {
                     .font(.caption.weight(.medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(copiedField == field ? DSTheme.success : DSTheme.brand)
+            .foregroundStyle(copiedField == field ? DS.Color.statusSuccess : DS.Color.accent)
             #endif
         }
     }
@@ -258,7 +258,7 @@ private struct ToolCardDetails: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
-            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
     }
 }
 
@@ -319,10 +319,10 @@ public struct DSHToolActivityCard: View {
 
     private var statusTint: Color {
         switch activity.phase {
-        case "started": return DSTheme.brand
-        case "completed": return DSTheme.success
-        case "failed": return DSTheme.danger
-        case "cancelled": return DSTheme.warning
+        case "started": return DS.Color.accent
+        case "completed": return DS.Color.statusSuccess
+        case "failed": return DS.Color.statusDanger
+        case "cancelled": return DS.Color.statusWarning
         default: return .secondary
         }
     }
@@ -363,27 +363,27 @@ public struct DSHToolActivityCard: View {
                         HStack(spacing: 5) {
                             Image(systemName: activity.categoryIcon)
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(DSTheme.brand)
+                                .foregroundStyle(DS.Color.accent)
                             Text(actionSummary)
                                 .font(DSTypographySettings.shared.metaCaptionFont.monospaced())
-                                .foregroundStyle(DSTheme.brand)
+                                .foregroundStyle(DS.Color.accent)
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Image(systemName: "arrow.up.right.square")
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(DSTheme.brand)
+                                .foregroundStyle(DS.Color.accent)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(DSTheme.brand.opacity(0.08))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(DS.Color.accent.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 } else {
                     HStack(spacing: 5) {
                         Image(systemName: activity.phase == "started" ? "play.fill" : activity.categoryIcon)
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(activity.phase == "started" ? DSTheme.brand : Color.secondary)
+                            .foregroundStyle(activity.phase == "started" ? DS.Color.accent : Color.secondary)
                         Text(actionSummary)
                             .font(DSTypographySettings.shared.metaCaptionFont.monospaced())
                             .foregroundStyle(.primary.opacity(0.85))
@@ -392,8 +392,8 @@ public struct DSHToolActivityCard: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(DSTheme.surfacePrimary.opacity(0.7))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(DS.Color.canvas.opacity(0.7))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                 }
             } else if let workspacePathSummary {
                 Label {
@@ -402,7 +402,7 @@ public struct DSHToolActivityCard: View {
                     Image(systemName: "doc.badge.gearshape")
                 }
                 .font(DSTypographySettings.shared.metaCaptionFont)
-                .foregroundStyle(activity.phase == "completed" ? DSTheme.brand : Color.secondary)
+                .foregroundStyle(activity.phase == "completed" ? DS.Color.accent : Color.secondary)
             }
             if let approvalSummary, !approvalSummary.isEmpty {
                 Label("审批：\(approvalSummary)", systemImage: "checkmark.shield")
@@ -413,7 +413,7 @@ public struct DSHToolActivityCard: View {
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(DSTheme.success)
+                        .foregroundStyle(DS.Color.statusSuccess)
                     Text(resultSummary)
                         .font(DSTypographySettings.shared.metaCaptionFont)
                         .foregroundStyle(.secondary)
@@ -423,18 +423,18 @@ public struct DSHToolActivityCard: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DSTheme.success.opacity(0.07))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(DS.Color.statusSuccess.opacity(0.07))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             } else if showsDetails, activity.phase == "failed", !activity.result.isEmpty {
                 Text(ToolCardPreviewSummary.result(activity) ?? "执行失败，展开查看工具结果")
                     .font(DSTypographySettings.shared.metaCaptionFont)
-                    .foregroundStyle(DSTheme.danger)
+                    .foregroundStyle(DS.Color.statusDanger)
                     .lineLimit(2)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DSTheme.danger.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(DS.Color.statusDanger.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             }
             if !activity.arguments.isEmpty || !activity.result.isEmpty || activity.startedAt != nil || activity.finishedAt != nil {
                 DisclosureGroup("查看时间与结果", isExpanded: $showsDetails) {
@@ -463,7 +463,7 @@ public struct DSHToolActivityCard: View {
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
 
     }
 }
@@ -516,9 +516,9 @@ public struct DSHToolBurstCard: View {
 
     private func stepTint(_ step: DSHToolActivity) -> Color {
         switch step.phase {
-        case "started": return DSTheme.brand
-        case "completed": return DSTheme.success
-        case "failed": return DSTheme.danger
+        case "started": return DS.Color.accent
+        case "completed": return DS.Color.statusSuccess
+        case "failed": return DS.Color.statusDanger
         default: return .secondary
         }
     }
@@ -565,10 +565,10 @@ public struct DSHToolBurstCard: View {
     }
 
     private var statusTint: Color {
-        if runningActivity != nil { return DSTheme.brand }
-        if failedCount > 0 && completedCount == 0 { return DSTheme.danger }
-        if failedCount > 0 || cancelledCount > 0 || unknownCount > 0 { return DSTheme.warning }
-        return allCompleted ? DSTheme.success : .secondary
+        if runningActivity != nil { return DS.Color.accent }
+        if failedCount > 0 && completedCount == 0 { return DS.Color.statusDanger }
+        if failedCount > 0 || cancelledCount > 0 || unknownCount > 0 { return DS.Color.statusWarning }
+        return allCompleted ? DS.Color.statusSuccess : .secondary
     }
 
     public var body: some View {
@@ -650,11 +650,11 @@ public struct DSHToolBurstCard: View {
                                         HStack(spacing: 4) {
                                             Text("↳")
                                                 .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(step.phase == "failed" ? DSTheme.danger : Color.secondary.opacity(0.65))
+                                                .foregroundStyle(step.phase == "failed" ? DS.Color.statusDanger : Color.secondary.opacity(0.65))
                                                 .padding(.leading, 14)
                                             Text(resSummary)
                                                 .font(.system(size: 10))
-                                                .foregroundStyle(step.phase == "failed" ? DSTheme.danger : Color.secondary)
+                                                .foregroundStyle(step.phase == "failed" ? DS.Color.statusDanger : Color.secondary)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
                                         }
@@ -664,7 +664,7 @@ public struct DSHToolBurstCard: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .background(DSTheme.surfacePrimary.opacity(0.68))
+                        .background(DS.Color.canvas.opacity(0.68))
                         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
 
@@ -682,7 +682,7 @@ public struct DSHToolBurstCard: View {
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 3.5)
-                                    .background(DSTheme.surfacePrimary.opacity(0.9))
+                                    .background(DS.Color.canvas.opacity(0.9))
                                     .overlay(
                                         Capsule()
                                             .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.6)
@@ -720,12 +720,12 @@ public struct DSHToolBurstCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(DSTheme.surfaceSecondary.opacity(0.75))
+        .background(DS.Color.surface.opacity(0.75))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .strokeBorder(statusTint.opacity(0.24), lineWidth: 0.75)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
 
     }
 }
@@ -794,9 +794,10 @@ private struct StreamingTextSegmentCard: View {
     let isComplete: Bool
     let controlTextFiltered: Bool
     let phaseAccent: Color
+    var onSelectToSteer: ((String) -> Void)? = nil
 
     private func inlineMarkdownText(_ raw: String) -> Text {
-        let cursor = isComplete ? Text("") : Text(" ▏").foregroundColor(phaseAccent)
+        let cursor = isComplete ? Text("") : Text(" ▎").foregroundColor(phaseAccent)
         if let attr = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
@@ -818,38 +819,70 @@ private struct StreamingTextSegmentCard: View {
                 .lineSpacing(DSTypographySettings.shared.lineSpacing)
                 .textSelection(.enabled)
         case .plain(let text):
-            (Text(verbatim: text) + Text(" ▏").foregroundColor(phaseAccent))
+            (Text(verbatim: text) + (isComplete ? Text("") : Text(" ▎").foregroundColor(phaseAccent)))
                 .font(DSTypographySettings.shared.chatBodyFont)
                 .lineSpacing(DSTypographySettings.shared.lineSpacing)
                 .textSelection(.enabled)
         case .code(let code):
-            VStack(alignment: .leading, spacing: 5) {
-                Label(code.language.isEmpty ? "正在生成代码" : "\(code.language) · 正在生成", systemImage: "chevron.left.forwardslash.chevron.right")
-                    .font(DSTypographySettings.shared.metaCaptionFont)
-                    .foregroundStyle(.secondary)
+            // Zero-jump unified code shell matching DSMarkdownText.codeBlockView
+            let lineCount = max(1, code.body.components(separatedBy: .newlines).count)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.caption2)
+                        Text(code.language.isEmpty ? "CODE" : code.language.uppercased())
+                            .font(.caption2.weight(.semibold))
+                        Text("· \(lineCount) 行 · 生成中")
+                            .font(DS.Font.microBadge)
+                            .foregroundStyle(DS.Color.statusRunning)
+                    }
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    Spacer()
+                }
+                .frame(minHeight: 20)
+                Divider().opacity(0.45)
                 if !code.body.isEmpty {
-                    Text(verbatim: code.body)
-                        .font(DSTypographySettings.shared.codeBlockFont)
-                        .textSelection(.enabled)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(verbatim: code.body)
+                            .font(DSTypographySettings.shared.codeBlockFont)
+                            .lineSpacing(2)
+                            .textSelection(.enabled)
+                    }
                 }
             }
-            .padding(.vertical, 6)
+            .padding(DS.Space.sm)
+            .background(DS.Color.codeSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
             ForEach(stableBlocks.indices, id: \.self) { index in
                 DSMarkdownText(stableBlocks[index]).equatable()
             }
             if !liveTail.isEmpty {
                 evolvingTail
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DS.Color.inkPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         #if canImport(UIKit)
         .contextMenu {
+            if let onSelectToSteer, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    let snippet = String(rawText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+                    onSelectToSteer(snippet)
+                    DSHaptics.impact(.soft)
+                } label: {
+                    Label("引用此句插话", systemImage: "arrow.triangle.turn.up.right.circle")
+                }
+            }
             Button {
                 UIPasteboard.general.string = rawText
                 DSHaptics.impact(.light)
@@ -928,8 +961,10 @@ public struct StreamingTurnRow: View {
     let showsBotIdentity: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
+    let onSelectToSteer: ((String) -> Void)?
     let onStreamGrowth: () -> Void
 
+    @State private var lastProgressDate: Date = Date()
 
     public init(
         botName: String,
@@ -939,6 +974,7 @@ public struct StreamingTurnRow: View {
         showsBotIdentity: Bool = true,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
+        onSelectToSteer: ((String) -> Void)? = nil,
         onStreamGrowth: @escaping () -> Void
     ) {
         self.botName = botName
@@ -948,15 +984,16 @@ public struct StreamingTurnRow: View {
         self.showsBotIdentity = showsBotIdentity
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
+        self.onSelectToSteer = onSelectToSteer
         self.onStreamGrowth = onStreamGrowth
     }
 
     private var phaseAccent: Color {
         switch liveStream.phase {
         case .thinking: return .indigo
-        case .preparingTool, .toolRunning: return DSTheme3.activeTeal
+        case .preparingTool, .toolRunning: return DS.Color.statusRunning
         case .awaitingApproval, .cancelling: return .orange
-        case .connecting, .generating: return DSTheme.brand
+        case .connecting, .generating: return DS.Color.accent
         }
     }
 
@@ -967,6 +1004,46 @@ public struct StreamingTurnRow: View {
     public var body: some View {
         if !showsOnlyPendingText || !liveStream.segments.isEmpty {
             provisionalTimeline
+        }
+    }
+
+    @ViewBuilder
+    private func segmentView(_ segment: StreamingSegment, activitiesByID: [String: DSHToolActivity]) -> some View {
+        switch segment.kind {
+        case .thinking(let text, let isComplete, let durationSeconds):
+            ChatThinkingDisclosure(
+                content: text,
+                presentationID: liveStream.presentationID(for: segment),
+                isComplete: isComplete,
+                durationSeconds: durationSeconds,
+                isCurrentTurn: true
+            )
+        case .text(let rawText, let blocks, let tail, let isComplete):
+            let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
+            if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let filtered = visible != rawText
+                StreamingTextSegmentCard(
+                    rawText: visible,
+                    fullTurnText: liveStream.content,
+                    stableBlocks: filtered ? (isComplete ? [visible] : []) : blocks,
+                    liveTail: filtered ? (isComplete ? "" : visible) : tail,
+                    isComplete: isComplete,
+                    controlTextFiltered: filtered,
+                    phaseAccent: phaseAccent,
+                    onSelectToSteer: onSelectToSteer
+                )
+            }
+        case .toolGroup(let callIds):
+            let items = callIds.compactMap { activitiesByID[$0] }
+            if !items.isEmpty {
+                ChatParallelToolClusterView(
+                    activities: items,
+                    sessionID: liveStream.sessionId ?? "",
+                    isCurrentTurn: true,
+                    onOpen: { activity in onViewToolFull?(activity) },
+                    onOpenFile: onOpenFile
+                )
+            }
         }
     }
 
@@ -986,7 +1063,7 @@ public struct StreamingTurnRow: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Color.orange.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
 
             if showsBotIdentity { streamHeader }
@@ -994,44 +1071,7 @@ public struct StreamingTurnRow: View {
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
                 ForEach(liveStream.segments) { segment in
-                    switch segment.kind {
-                    case .thinking(let text, let isComplete, let durationSeconds):
-                        ChatThinkingDisclosure(
-                            content: text,
-                            presentationID: liveStream.presentationID(for: segment),
-                            isComplete: isComplete,
-                            durationSeconds: durationSeconds,
-                            isCurrentTurn: true
-                        )
-                    case .text(let rawText, let blocks, let tail, let isComplete):
-                        let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
-                        if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            let filtered = visible != rawText
-                            StreamingTextSegmentCard(
-                                rawText: visible,
-                                fullTurnText: liveStream.content,
-                                stableBlocks: filtered ? (isComplete ? [visible] : []) : blocks,
-                                liveTail: filtered ? (isComplete ? "" : visible) : tail,
-                                isComplete: isComplete,
-                                controlTextFiltered: filtered,
-                                phaseAccent: phaseAccent
-                            )
-                        }
-                    case .toolGroup(let callIds):
-                        let items = callIds.compactMap { activitiesByID[$0] }
-                        if !items.isEmpty {
-                            ForEach(items) { activity in
-                                ChatTimelineProcessTool(
-                                    activity: activity, approval: nil,
-                                    sessionID: activity.sessionId, isCurrentTurn: true,
-                                    onOpen: { onViewToolFull?(activity) },
-                                    onOpenFile: activity.phase == "completed" ? onOpenFile.flatMap { open in
-                                        activity.fileSummary.map { path in { open(path) } }
-                                    } : nil
-                                )
-                            }
-                        }
-                    }
+                    segmentView(segment, activitiesByID: activitiesByID)
                 }
             }
 
@@ -1068,12 +1108,16 @@ public struct StreamingTurnRow: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
+            // Stall & Resume Clarity: isolated 1s timer only shown when >8s silent
+            StreamStallNoticeRow(lastProgressDate: lastProgressDate)
         }
-        .padding(8)
+        .padding(.vertical, DS.Space.xs)
         .onChange(of: liveStream.contentByteCount) { _ in
+            lastProgressDate = Date()
             onStreamGrowth()
         }
         .onChange(of: liveStream.reasoningByteCount) { _ in
+            lastProgressDate = Date()
             onStreamGrowth()
         }
         .onChange(of: liveStream.segments.count) { _ in
@@ -1099,9 +1143,9 @@ public struct DSHApprovalAuditCard: View {
 
     private var tint: Color {
         switch audit.outcome {
-        case "allowed-once": return DSTheme.brand
-        case "rejected", "unavailable": return DSTheme.danger
-        case "cancelled": return DSTheme.warning
+        case "allowed-once": return DS.Color.accent
+        case "rejected", "unavailable": return DS.Color.statusDanger
+        case "cancelled": return DS.Color.statusWarning
         default: return .secondary
         }
     }
@@ -1132,7 +1176,7 @@ public struct DSHApprovalAuditCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(tint.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -1183,12 +1227,12 @@ public struct DSHPendingApprovalCard: View {
             return ("代码/命令执行", .orange)
         }
         if lower == "web_search" || lower == "web_fetch" || lower.hasPrefix("remote_mcp") {
-            return ("联网/外部调用", DSTheme.brand)
+            return ("联网/外部调用", DS.Color.accent)
         }
         if lower.contains("write") || lower.contains("edit") || lower.contains("patch") || lower.contains("delete") {
-            return ("工作区写入", DSTheme.warning)
+            return ("工作区写入", DS.Color.statusWarning)
         }
-        return (approval.isDSH ? "DSH 插件/工具" : "iOS 沙盒", DSTheme.warning)
+        return (approval.isDSH ? "DSH 插件/工具" : "iOS 沙盒", DS.Color.statusWarning)
     }
 
     public var body: some View {
@@ -1196,7 +1240,7 @@ public struct DSHPendingApprovalCard: View {
             HStack {
                 Image(systemName: "hand.raised.fill")
                     .foregroundColor(riskBadge.color)
-                let tierBadge = DSTheme3.riskBadge(for: riskTier)
+                let tierBadge = DS.Style.riskBadge(for: riskTier)
                 Text("\(tierBadge.prefix) 需要审批：\(approval.tool)")
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
@@ -1220,8 +1264,8 @@ public struct DSHPendingApprovalCard: View {
                 }
                 .frame(maxHeight: 280)
                 .padding(8)
-                .background(DSTheme.surfacePrimary.opacity(0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .background(DS.Color.canvas.opacity(0.75))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             } else if approval.tool == "run_code" || approval.tool == "python_job_start" {
                 Text(approval.tool == "run_code"
                      ? "本次运行将在本机隔离 Python Worker 中执行；嵌套文件修改、联网等工具仍会按各自规则审批。"
@@ -1245,8 +1289,8 @@ public struct DSHPendingApprovalCard: View {
                     .textSelection(.enabled)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DSTheme.surfacePrimary.opacity(0.75))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .background(DS.Color.canvas.opacity(0.75))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             }
             Text("工具结果会返回当前模型服务。")
                 .font(.caption2)
@@ -1279,11 +1323,11 @@ public struct DSHPendingApprovalCard: View {
             }
         }
         .padding(14)
-        .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous))
+        .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .stroke(
-                    (riskTier == .l2HighRiskSupplyChain ? DSTheme3.dangerCrimson : DSTheme3.brandAdaptive).opacity(0.45),
+                    (riskTier == .l2HighRiskSupplyChain ? DS.Color.statusDanger : DS.Color.accent).opacity(0.45),
                     lineWidth: riskTier == .l2HighRiskSupplyChain ? 1.5 : 1
                 )
         )
@@ -1299,6 +1343,335 @@ public struct DSHPendingApprovalCard: View {
             icon: riskTier == .l2HighRiskSupplyChain ? "exclamationmark.shield.fill" : "checkmark.circle.fill",
             variant: riskTier == .l2HighRiskSupplyChain ? .dangerL2 : .prominent
         ) { onRespond(true) }
+    }
+}
+
+
+/// Isolated stall notice row: never invalidates parent streaming transcript.
+private struct StreamStallNoticeRow: View {
+    let lastProgressDate: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: lastProgressDate, by: 2)) { context in
+            let silent = Int(context.date.timeIntervalSince(lastProgressDate))
+            if silent >= 8 {
+                HStack(spacing: DS.Space.xs) {
+                    Circle()
+                        .fill(DS.Color.statusWarning)
+                        .frame(width: 5, height: 5)
+                    Text(silent >= 20 ? "连接保持中 · 距上次响应 \(silent)s（可检查网络或停止）" : "等待模型响应 · \(silent)s")
+                        .font(DS.Font.metaMono)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                }
+                .padding(.top, 2)
+                .accessibilityLabel("已等待模型响应 \(silent) 秒")
+            }
+        }
+    }
+}
+
+/// DesignSystem 4.0 Thumb-Zone Bottom Approval & Question Dock.
+/// Anchored directly above the composer so readers inspecting history can approve/deny
+/// without scrolling the transcript or losing context. Zero height when idle.
+struct BottomApprovalDockView: View {
+    let approvals: [PendingApproval]
+    let questions: [PendingDSHQuestion]
+    let onRespondApproval: (PendingApproval, Bool) -> Void
+    let onApproveAndTrustSandbox: (PendingApproval) -> Void
+    let onApproveSessionLease: (PendingApproval) -> Void
+    let onSubmitQuestion: (PendingDSHQuestion, [[String: Any]]) -> Void
+    let onOpenFullSheet: () -> Void
+
+    @State private var selectedIndex: Int = 0
+    @State private var isCollapsed: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var totalCount: Int { approvals.count + questions.count }
+
+    private func intentTitle(for approval: PendingApproval) -> String {
+        let lower = approval.tool.lowercased()
+        switch lower {
+        case "terminal_exec": return "允许在终端执行命令吗？"
+        case "run_code", "python_exec": return "允许在沙盒运行 Python 吗？"
+        case "python_job_start": return "允许启动后台 Python 作业吗？"
+        case "write", "workspace_write": return "允许写入工作区文件吗？"
+        case "edit", "workspace_edit", "apply_patch", "patch": return "允许修改工作区代码吗？"
+        case "web_search": return "允许发送此次联网搜索吗？"
+        case "web_fetch": return "允许抓取外部网页吗？"
+        default: return "允许执行「\(approval.tool)」吗？"
+        }
+    }
+
+    private func riskTier(for approval: PendingApproval) -> ToolRiskTier {
+        let lower = approval.tool.lowercased()
+        let sum = approval.summary.lowercased()
+        if lower.hasPrefix("redteam_") || lower.contains("install") || lower.contains("provision")
+            || lower == "terminal_exec" || lower == "curl" || sum.contains("[l2]") || sum.contains("..") {
+            return .l2HighRiskSupplyChain
+        }
+        if lower == "read" || lower == "glob" || lower == "grep" || lower == "tool_search" || sum.contains("[l0]") {
+            return .l0ReadOnly
+        }
+        return .l1ScopedMutation
+    }
+
+    var body: some View {
+        if totalCount > 0 {
+            if isCollapsed {
+                collapsedPill
+                    .padding(.horizontal, DS.Space.sm)
+                    .padding(.bottom, DS.Space.xs)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            } else {
+                expandedDock
+                    .padding(.horizontal, DS.Space.sm)
+                    .padding(.bottom, DS.Space.xs)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var collapsedPill: some View {
+        Button {
+            withAnimation(reduceMotion ? nil : DS.Motion.dock) {
+                isCollapsed = false
+            }
+            DSHaptics.impact(.soft)
+        } label: {
+            HStack(spacing: DS.Space.xs) {
+                Image(systemName: approvals.isEmpty ? "questionmark.bubble.fill" : "hand.raised.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.Color.statusWarning)
+                Text(approvals.isEmpty ? "等待回答（\(questions.count) 项）· 点此展开" : "等待审批（\(approvals.count) 项）· 点此处理")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkPrimary)
+                Spacer()
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
+            }
+            .padding(.horizontal, DS.Space.sm)
+            .frame(height: 34)
+            .dsLiquidGlass(in: Capsule())
+            .overlay(Capsule().strokeBorder(DS.Color.statusWarning.opacity(0.42), lineWidth: DS.Border.hairline))
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: DS.Space.minTap)
+    }
+
+    @ViewBuilder
+    private var expandedDock: some View {
+        let clamped = min(max(0, selectedIndex), max(0, totalCount - 1))
+        if clamped < approvals.count {
+            approvalDockCard(approvals[clamped], index: clamped)
+        } else if (clamped - approvals.count) < questions.count {
+            questionDockCard(questions[clamped - approvals.count], index: clamped)
+        }
+    }
+
+    private func approvalDockCard(_ approval: PendingApproval, index: Int) -> some View {
+        let tier = riskTier(for: approval)
+        let badge = DS.Style.riskBadge(for: tier)
+        let isL2 = (tier == .l2HighRiskSupplyChain)
+        let isCodeLike = ["terminal_exec", "run_code", "python_job_start", "python_exec"].contains(approval.tool.lowercased())
+
+        return VStack(alignment: .leading, spacing: DS.Space.xs) {
+            // Top bar: risk badge + intent title + pagination + collapse
+            HStack(spacing: DS.Space.xs) {
+                Text(badge.prefix)
+                    .font(DS.Font.microBadge)
+                    .foregroundStyle(badge.color)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(badge.color.opacity(0.12), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+
+                Text(intentTitle(for: approval))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if totalCount > 1 {
+                    HStack(spacing: 2) {
+                        Button {
+                            selectedIndex = max(0, index - 1)
+                        } label: {
+                            Image(systemName: "chevron.left").font(.system(size: 10, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                        }
+                        .disabled(index <= 0)
+                        Text("\(index + 1)/\(totalCount)")
+                            .font(DS.Font.microBadge)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                        Button {
+                            selectedIndex = min(totalCount - 1, index + 1)
+                        } label: {
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                                .frame(width: 24, height: 24)
+                        }
+                        .disabled(index >= totalCount - 1)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.dock) {
+                        isCollapsed = true
+                    }
+                    DSHaptics.impact(.soft)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起审批面板")
+            }
+
+            // Bounded inspectable preview (never blind approval)
+            VStack(alignment: .leading, spacing: 3) {
+                if isCodeLike {
+                    HStack {
+                        Text(approval.tool.lowercased() == "terminal_exec"
+                             ? "终端命令需逐条批准（免打扰不会跳过）"
+                             : "隔离 Python Worker 执行 · 请核对源码")
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Color.inkSecondary)
+                        Spacer()
+                        Button("全屏审阅", action: onOpenFullSheet)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DS.Color.accent)
+                            .buttonStyle(.plain)
+                    }
+                } else {
+                    Text(approval.confirmationReason)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                ScrollView(.vertical, showsIndicators: true) {
+                    Text(approval.summary)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 92)
+                .padding(7)
+                .background(DS.Color.codeSurface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                        .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                )
+            }
+
+            // Thumb-zone action row
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DS.Space.xs) {
+                    Button {
+                        DSHaptics.impact(.medium)
+                        onRespondApproval(approval, false)
+                    } label: {
+                        Text("拒绝")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(DS.Color.inkPrimary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(DS.Color.surface, in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: DS.Space.minTap)
+
+                    Button {
+                        DSHaptics.impact(.medium)
+                        onRespondApproval(approval, true)
+                    } label: {
+                        Text(isL2 ? "确认批准 [L2]" : "仅本次允许")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 36)
+                            .background(isL2 ? DS.Color.statusDanger : DS.Color.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: DS.Space.minTap)
+
+                    if !isL2 && approval.tool.lowercased() != "terminal_exec" {
+                        Menu {
+                            if tier == .l1ScopedMutation {
+                                Button("本会话信任该工具（30 分钟）") {
+                                    onApproveSessionLease(approval)
+                                }
+                            }
+                            Button("批准并切至「沙盒免打扰」") {
+                                onApproveAndTrustSandbox(approval)
+                            }
+                            Button("查看完整审批详情", action: onOpenFullSheet)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .frame(width: 36, height: 36)
+                                .background(DS.Color.surface, in: Circle())
+                                .overlay(Circle().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        }
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .accessibilityLabel("更多审批选项")
+                    }
+                }
+
+                VStack(spacing: DS.Space.xs) {
+                    DSActionButton(isL2 ? "确认批准 [L2]" : "仅本次允许", variant: isL2 ? .dangerL2 : .prominent) {
+                        onRespondApproval(approval, true)
+                    }
+                    DSActionButton("拒绝", variant: .glass) {
+                        onRespondApproval(approval, false)
+                    }
+                }
+            }
+        }
+        .padding(DS.Space.sm)
+        .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(
+                    (isL2 ? DS.Color.statusDanger : DS.Color.statusWarning).opacity(0.45),
+                    lineWidth: isL2 ? 1.2 : DS.Border.hairline
+                )
+        )
+    }
+
+    private func questionDockCard(_ question: PendingDSHQuestion, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            HStack {
+                Label("待回答问题", systemImage: "questionmark.bubble.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DS.Color.accent)
+                Spacer()
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.dock) { isCollapsed = true }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+            }
+            DSHUserQuestionCard(request: question) { answers in
+                onSubmitQuestion(question, answers)
+            }
+        }
+        .padding(DS.Space.sm)
+        .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(DS.Color.accent.opacity(0.35), lineWidth: DS.Border.hairline)
+        )
     }
 }
 
@@ -1363,20 +1736,20 @@ public struct CreateBotSheet: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
                                             Image(systemName: preset.icon)
-                                                .foregroundStyle(isChosen ? DSTheme3.onAccent : DSTheme.brand)
+                                                .foregroundStyle(isChosen ? DS.Color.onAccent : DS.Color.accent)
                                             Text(preset.title)
                                                 .font(.caption.weight(.semibold))
-                                                .foregroundStyle(isChosen ? DSTheme3.onAccent : .primary)
+                                                .foregroundStyle(isChosen ? DS.Color.onAccent : .primary)
                                         }
                                         Text(preset.role)
                                             .font(.caption2)
-                                            .foregroundStyle(isChosen ? DSTheme3.onAccent.opacity(0.85) : .secondary)
+                                            .foregroundStyle(isChosen ? DS.Color.onAccent.opacity(0.85) : .secondary)
                                             .lineLimit(1)
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
-                                    .background(isChosen ? DSTheme.brand : DSTheme.surfaceSecondary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .background(isChosen ? DS.Color.accent : DS.Color.surface)
+                                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }

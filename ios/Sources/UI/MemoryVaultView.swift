@@ -79,15 +79,15 @@ public struct MemoryVaultView: View {
                                 } label: {
                                     HStack(spacing: 6) {
                                         Circle()
-                                            .fill(selected ? DSTheme3.onAccent : DSTheme.botAvatarColor(bot))
+                                            .fill(selected ? DS.Color.onAccent : DS.Style.botAvatarColor(bot))
                                             .frame(width: 8, height: 8)
                                         Text(bot.name)
                                             .font(.caption.weight(selected ? .semibold : .medium))
                                     }
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .background(selected ? DSTheme.brand : DSTheme.surfaceSecondary)
-                                    .foregroundStyle(selected ? DSTheme3.onAccent : .primary)
+                                    .background(selected ? DS.Color.accent : DS.Color.surface)
+                                    .foregroundStyle(selected ? DS.Color.onAccent : .primary)
                                     .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -238,7 +238,7 @@ public struct MemoryVaultView: View {
                 Text(row.title).font(.subheadline.weight(.semibold))
                 DSStatusBadge(
                     row.layer == "pinned" ? "常驻" : "本机",
-                    color: row.layer == "pinned" ? DSTheme.brand : .secondary
+                    color: row.layer == "pinned" ? DS.Color.accent : .secondary
                 )
             }
             Text(row.content)

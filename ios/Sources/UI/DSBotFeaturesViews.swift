@@ -45,9 +45,9 @@ public struct LongReplyReadingPill: View {
             Button(action: onJumpTop) {
                 Image(systemName: "arrow.up.to.line")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(DSTheme.brand)
+                    .foregroundStyle(DS.Color.accent)
                     .frame(width: 24, height: 24)
-                    .background(DSTheme.brand.opacity(0.10))
+                    .background(DS.Color.accent.opacity(0.10))
                     .clipShape(Circle())
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
@@ -67,7 +67,7 @@ public struct LongReplyReadingPill: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(DSTheme.surfaceSecondary)
+                        .background(DS.Color.surface)
                         .clipShape(Capsule())
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -83,10 +83,10 @@ public struct LongReplyReadingPill: View {
         .padding(.vertical, 6)
         .background(.regularMaterial)
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .sheet(isPresented: $showOutline) {
@@ -189,8 +189,8 @@ public struct SideChatSheet: View {
                                             .foregroundColor(.secondary)
                                         DSMarkdownText(msg.text)
                                             .padding(10)
-                                            .background(msg.role == "You" ? DSTheme.brand.opacity(0.14) : Color(.secondarySystemBackground))
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .background(msg.role == "You" ? DS.Color.accent.opacity(0.14) : Color(.secondarySystemBackground))
+                                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                                             .contextMenu {
                                                 Button {
                                                     #if canImport(UIKit)
@@ -328,7 +328,7 @@ public struct GroupWorkspaceSheet: View {
                 Section("当前群 Goal 目标") {
                     HStack(spacing: 10) {
                         Image(systemName: "target")
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                             .font(.title3)
                         Text(goalTitle)
                             .font(.subheadline.weight(.semibold))
@@ -384,7 +384,7 @@ public struct GroupWorkspaceSheet: View {
                     ForEach(todos, id: \.id) { todo in
                         HStack(spacing: 10) {
                             Image(systemName: todo.done ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(todo.done ? DSTheme.success : .secondary)
+                                .foregroundColor(todo.done ? DS.Color.statusSuccess : .secondary)
                             Text(todo.text)
                                 .strikethrough(todo.done)
                                 .foregroundStyle(todo.done ? .secondary : .primary)
@@ -467,7 +467,7 @@ public struct WidgetBlueprintCardView: View {
                 Spacer()
                 Image(systemName: "waveform.path.ecg")
                     .font(.caption)
-                    .foregroundStyle(DSTheme.brand)
+                    .foregroundStyle(DS.Color.accent)
             }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 ForEach(metrics) { item in
@@ -480,14 +480,14 @@ public struct WidgetBlueprintCardView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(DSTheme.surfaceSecondary)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(DS.Color.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 }
             }
         }
         .padding(14)
-        .background(DSTheme.surfacePrimary)
-        .clipShape(RoundedRectangle(cornerRadius: DSTheme.cornerCard, style: .continuous))
+        .background(DS.Color.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
     }
 }

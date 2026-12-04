@@ -16,7 +16,7 @@ public struct ScheduleBotPickerView: View {
                         ScheduleManagerView(host: host, botId: bot.id)
                     } label: {
                         HStack(spacing: 10) {
-                            DSBotAvatar(initials: bot.name, color: DSTheme.botAvatarColor(bot),
+                            DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot),
                                         isPrivate: false, size: 36)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
@@ -201,7 +201,7 @@ private struct ScheduleTaskRow: View {
                 Spacer()
                 Text(status == "active" ? "运行中" : status == "paused" ? "已暂停" : "已结束")
                     .font(.caption.weight(.medium))
-                    .foregroundColor(isActive ? DSTheme.success : Color.secondary)
+                    .foregroundColor(isActive ? DS.Color.statusSuccess : Color.secondary)
             }
             if let scheduledAt = task["scheduledAt"] as? String, !scheduledAt.isEmpty {
                 Label(scheduledAt, systemImage: "clock")
@@ -384,7 +384,7 @@ private struct ScheduleDeliveryHistoryView: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Label("已写入会话", systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSTheme.success)
+                        .foregroundStyle(DS.Color.statusSuccess)
                     if let scheduledAt = record["scheduledAt"] as? String {
                         LabeledContent("计划时间", value: scheduledAt)
                     }

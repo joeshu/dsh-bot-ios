@@ -35,7 +35,7 @@ public struct WorkspaceFilesView: View {
             if ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif"].contains(ext) { return .pink }
             if ext == "pdf" { return .red }
             if ["zip", "tar", "gz", "tgz", "rar", "7z"].contains(ext) { return .purple }
-            return DSTheme.brand
+            return DS.Color.accent
         }
     }
 
@@ -78,7 +78,7 @@ public struct WorkspaceFilesView: View {
                     Text("图片/PDF").tag("media")
                 }
                 .pickerStyle(.segmented)
-                HStack(spacing: DSTheme3.s8) {
+                HStack(spacing: DS.Space.s8) {
                     NavigationLink {
                         TerminalWorkspaceView(host: host, initialDirectory: "/workspace")
                     } label: {
