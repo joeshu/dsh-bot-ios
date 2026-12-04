@@ -88,10 +88,10 @@ test('active dependency notices are packaged and the independent component recor
 });
 
 test('Independent modules: iOS 16.4 compatibility, privacy rules, and hard constraints hold', () => {
-  // 1. Candidate version lock 2.6.34 / 88 & no ALLOW_EXEC_CORE
+  // 1. Candidate version lock 2.6.35 / 89 & no ALLOW_EXEC_CORE
   const projectYml = fs.readFileSync(path.join(repoRoot, 'ios/project.yml'), 'utf8');
-  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.34"'));
-  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "88"'));
+  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.35"'));
+  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "89"'));
 
   // 2. No iOS 17-only @Observable or two-parameter .onChange(of:initial:) in new/ported Swift files
   const swiftFiles = [
