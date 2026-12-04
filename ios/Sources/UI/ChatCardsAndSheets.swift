@@ -134,7 +134,7 @@ enum ToolCardPreviewSummary {
     }
 }
 
-private struct ToolElapsedLabel: View {
+struct ToolElapsedLabel: View {
     let startedAt: Date
     var body: some View {
         TimelineView(.periodic(from: startedAt, by: 1)) { context in
@@ -732,151 +732,6 @@ public struct DSHToolBurstCard: View {
 
 // MARK: - 2c. Isolated High-Frequency Streaming Turn Row
 
-private struct StreamingThinkingSegmentCard: View {
-    let text: String
-    let isComplete: Bool
-    let durationSeconds: Int?
-    let collapseByDefault: Bool
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded: Bool
-    @State private var userToggled = false
-
-    init(text: String, isComplete: Bool, durationSeconds: Int?, collapseByDefault: Bool) {
-        self.text = text
-        self.isComplete = isComplete
-        self.durationSeconds = durationSeconds
-        self.collapseByDefault = collapseByDefault
-        _isExpanded = State(initialValue: !collapseByDefault && !isComplete)
-    }
-
-    private var liveReasoningTailPreview: String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let suffix = trimmed.count > 120 ? "…" + String(trimmed.suffix(120)) : trimmed
-        return suffix.replacingOccurrences(of: "\n", with: " ")
-    }
-
-    private var completedTitle: String {
-        if let dur = durationSeconds, dur >= 1 {
-            return "已思考 \(dur)s"
-        }
-        return "已完成思考"
-    }
-
-    var body: some View {
-        Group {
-            if isComplete && !isExpanded {
-                // Ultra-compact single-line pill for completed thinking steps so multi-round turns stay airy & scannable
-                Button {
-                    userToggled = true
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                        isExpanded = true
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "lightbulb")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.indigo.opacity(0.85))
-                        Text(completedTitle)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text("· \(text.count) 字")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary.opacity(0.85))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .frame(minHeight: 44)
-                    .background(DSTheme.brand.opacity(0.09))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(DSTheme.brand.opacity(0.12), lineWidth: 0.6)
-                    )
-                }
-                .buttonStyle(.plain)
-            } else {
-                HStack(alignment: .top, spacing: 8) {
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(DSTheme.brand.opacity(isComplete ? 0.30 : 0.78))
-                        .frame(width: 2.5)
-                        .padding(.vertical, 2)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        DisclosureGroup(
-                            isExpanded: Binding(
-                                get: { isExpanded },
-                                set: { next in
-                                    userToggled = true
-                                    isExpanded = next
-                                }
-                            )
-                        ) {
-                            Text(text)
-                                .font(DSTypographySettings.shared.metaCaptionFont)
-                                .lineSpacing(3.5)
-                                .foregroundColor(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 5)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "lightbulb")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(DSTheme.brand)
-                                Text(isComplete ? completedTitle : "深度思考中…")
-                                    .font(DSTypographySettings.shared.metaCaptionFont.weight(.semibold))
-                                    .foregroundStyle(isComplete ? Color.secondary : Color.primary.opacity(0.88))
-                                Text("\(text.count) 字")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(DSTheme.brand)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(DSTheme.brand.opacity(0.10))
-                                    .clipShape(Capsule())
-                            }
-                        }
-
-                        if !isExpanded && !isComplete && !liveReasoningTailPreview.isEmpty {
-                            Button {
-                                userToggled = true
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                                    isExpanded = true
-                                }
-                            } label: {
-                                Text(liveReasoningTailPreview + " ●")
-                                    .font(DSTypographySettings.shared.metaCaptionFont)
-                                    .foregroundStyle(.secondary.opacity(0.85))
-                                    .lineLimit(2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, isComplete ? 7 : 9)
-                .background(DSTheme.brand.opacity(isComplete ? 0.07 : 0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(DSTheme.brand.opacity(isComplete ? 0.10 : 0.22), lineWidth: 0.65)
-                )
-            }
-        }
-        .onChange(of: isComplete) { completed in
-            if completed && !userToggled && isExpanded {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isExpanded = false
-                }
-            }
-        }
-    }
-}
-
 // Purely a presentation filter. No marker dispatches a skill or proves it ran.
 enum DSChatControlText {
     static func assistantDisplay(_ raw: String, live: Bool = false) -> String {
@@ -993,9 +848,6 @@ private struct StreamingTextSegmentCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(phaseAccent.opacity(isComplete ? 0 : 0.03), in: RoundedRectangle(cornerRadius: 12))
         #if canImport(UIKit)
         .contextMenu {
             Button {
@@ -1071,7 +923,6 @@ struct StreamingTurnTelemetry: View {
 public struct StreamingTurnRow: View {
     let botName: String
     @ObservedObject var liveStream: StreamingTurnState
-    let collapseThinkingByDefault: Bool
     let activeTurnActivities: [DSHToolActivity]
     let showsOnlyPendingText: Bool
     let showsBotIdentity: Bool
@@ -1079,12 +930,10 @@ public struct StreamingTurnRow: View {
     let onOpenFile: ((String) -> Void)?
     let onStreamGrowth: () -> Void
 
-    @State private var copiedDraft = false
 
     public init(
         botName: String,
         liveStream: StreamingTurnState,
-        collapseThinkingByDefault: Bool,
         activeTurnActivities: [DSHToolActivity] = [],
         showsOnlyPendingText: Bool = false,
         showsBotIdentity: Bool = true,
@@ -1094,7 +943,6 @@ public struct StreamingTurnRow: View {
     ) {
         self.botName = botName
         self.liveStream = liveStream
-        self.collapseThinkingByDefault = collapseThinkingByDefault
         self.activeTurnActivities = activeTurnActivities
         self.showsOnlyPendingText = showsOnlyPendingText
         self.showsBotIdentity = showsBotIdentity
@@ -1112,39 +960,8 @@ public struct StreamingTurnRow: View {
         }
     }
 
-    private var identityLabel: some View {
-        Text(botName)
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-    }
-
     private var streamHeader: some View {
-        HStack(alignment: .top, spacing: 8) {
-            if showsBotIdentity {
-                identityLabel.frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Spacer(minLength: 0)
-            }
-
-            #if canImport(UIKit)
-            if !liveStream.content.isEmpty {
-                Button {
-                    UIPasteboard.general.string = DSChatControlText.assistantDisplay(liveStream.content, live: true)
-                    DSHaptics.impact(.light)
-                    copiedDraft = true
-                } label: {
-                    Image(systemName: copiedDraft ? "checkmark" : "doc.on.doc")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(copiedDraft ? DSTheme.success : Color.secondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copiedDraft ? "已复制" : "复制当前流式内容")
-            }
-            #endif
-        }
+        ChatAssistantIdentity(name: botName, timestamp: liveStream.startedAt)
     }
 
     public var body: some View {
@@ -1179,11 +996,12 @@ public struct StreamingTurnRow: View {
                 ForEach(liveStream.segments) { segment in
                     switch segment.kind {
                     case .thinking(let text, let isComplete, let durationSeconds):
-                        StreamingThinkingSegmentCard(
-                            text: text,
+                        ChatThinkingDisclosure(
+                            content: text,
+                            presentationID: liveStream.presentationID(for: segment),
                             isComplete: isComplete,
                             durationSeconds: durationSeconds,
-                            collapseByDefault: collapseThinkingByDefault
+                            isCurrentTurn: true
                         )
                     case .text(let rawText, let blocks, let tail, let isComplete):
                         let visible = DSChatControlText.assistantDisplay(rawText, live: !isComplete)
@@ -1202,12 +1020,16 @@ public struct StreamingTurnRow: View {
                     case .toolGroup(let callIds):
                         let items = callIds.compactMap { activitiesByID[$0] }
                         if !items.isEmpty {
-                            DSHToolBurstCard(
-                                activities: items,
-                                onViewFull: { act in onViewToolFull?(act) },
-                                onOpenFile: onOpenFile,
-                                compactLive: true
-                            )
+                            ForEach(items) { activity in
+                                ChatTimelineProcessTool(
+                                    activity: activity, approval: nil,
+                                    sessionID: activity.sessionId, isCurrentTurn: true,
+                                    onOpen: { onViewToolFull?(activity) },
+                                    onOpenFile: activity.phase == "completed" ? onOpenFile.flatMap { open in
+                                        activity.fileSummary.map { path in { open(path) } }
+                                    } : nil
+                                )
+                            }
                         }
                     }
                 }
@@ -1247,12 +1069,7 @@ public struct StreamingTurnRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
         }
-        .task(id: copiedDraft) {
-            guard copiedDraft else { return }
-            do { try await Task.sleep(nanoseconds: 1_500_000_000) }
-            catch { return }
-            copiedDraft = false
-        }
+        .padding(8)
         .onChange(of: liveStream.contentByteCount) { _ in
             onStreamGrowth()
         }
@@ -1546,14 +1363,14 @@ public struct CreateBotSheet: View {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
                                             Image(systemName: preset.icon)
-                                                .foregroundStyle(isChosen ? .white : DSTheme.brand)
+                                                .foregroundStyle(isChosen ? DSTheme3.onAccent : DSTheme.brand)
                                             Text(preset.title)
                                                 .font(.caption.weight(.semibold))
-                                                .foregroundStyle(isChosen ? .white : .primary)
+                                                .foregroundStyle(isChosen ? DSTheme3.onAccent : .primary)
                                         }
                                         Text(preset.role)
                                             .font(.caption2)
-                                            .foregroundStyle(isChosen ? .white.opacity(0.85) : .secondary)
+                                            .foregroundStyle(isChosen ? DSTheme3.onAccent.opacity(0.85) : .secondary)
                                             .lineLimit(1)
                                     }
                                     .padding(.horizontal, 12)

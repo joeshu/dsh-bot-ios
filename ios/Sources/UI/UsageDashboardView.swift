@@ -22,6 +22,17 @@ public struct LedgerBudgetSnapshot: Equatable, Sendable {
     public let message: String?
 }
 
+enum UsageBudgetInput {
+    static func parse(_ text: String, decimalSeparator: String = Locale.current.decimalSeparator ?? ".") -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return 0 }
+        let value = decimalSeparator == "." ? trimmed : trimmed.replacingOccurrences(of: decimalSeparator, with: ".")
+        guard value.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }),
+              value.filter({ $0 == "." }).count <= 1, let amount = Double(value), amount.isFinite, amount >= 0 else { return nil }
+        return amount
+    }
+}
+
 /// Feature 2: SQLite-backed Usage & Cost Dashboard with Swift Charts visualization,
 /// input/output token breakdown, and daily/monthly budget alerts & optional interception.
 public struct UsageDashboardView: View {
@@ -35,6 +46,12 @@ public struct UsageDashboardView: View {
     @State private var monthlyBudgetInput = ""
     @State private var blockOnExceed = false
     @State private var statusBanner: String?
+    @State private var statusIsError = false
+    @State private var saving = false
+    @State private var loading = false
+    @State private var summaryAvailable = false
+    @State private var loadedDimension: String?
+    @State private var loadTicket = UUID()
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -42,6 +59,11 @@ public struct UsageDashboardView: View {
 
     public var body: some View {
         List {
+            Section("用量与预算") {
+                NavigationLink { ConnectorsAndUsageView(host: host) } label: {
+                    Label("详细用量与本机预算保护", systemImage: "slider.horizontal.3")
+                }
+            }
             if let budgetStatus, budgetStatus.status != "ok", let msg = budgetStatus.message {
                 Section {
                     HStack(spacing: DSTheme3.s8) {
@@ -62,16 +84,13 @@ public struct UsageDashboardView: View {
                     Text("按模型").tag("model")
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: dimension) { _ in
-                    Task { await reload() }
-                }
 
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("累计 Token")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("\(totalTokens)")
+                        Text(summaryAvailable ? "\(totalTokens)" : "未读取")
                             .font(.title3.monospacedDigit().bold())
                     }
                     Spacer()
@@ -79,7 +98,7 @@ public struct UsageDashboardView: View {
                         Text("累计预估花费")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(String(format: "$%.4f", totalCostUsd))
+                        Text(summaryAvailable ? String(format: "$%.4f", totalCostUsd) : "未读取")
                             .font(.title3.monospacedDigit().bold())
                             .foregroundStyle(DSTheme3.brandAdaptive)
                     }
@@ -102,7 +121,7 @@ public struct UsageDashboardView: View {
                     .frame(height: 180)
                     .padding(.vertical, 6)
                 } else {
-                    Text("暂无 LLM 记账记录")
+                    Text(loading ? "正在读取用量…" : summaryAvailable ? "暂无 LLM 记账记录" : "未能读取用量，请下拉重试。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -144,34 +163,61 @@ public struct UsageDashboardView: View {
                         .frame(width: 110)
                 }
                 Toggle("超预算时强制拦截请求", isOn: $blockOnExceed)
-                DSActionButton("保存预算策略", icon: "checkmark.shield.fill", variant: .prominent) {
-                    let daily = Double(dailyBudgetInput) ?? 0
-                    let monthly = Double(monthlyBudgetInput) ?? 0
+                DSActionButton("保存预算策略", icon: "checkmark.shield.fill", variant: .prominent, isLoading: saving) {
+                    guard !saving else { return }
+                    guard let daily = UsageBudgetInput.parse(dailyBudgetInput), let monthly = UsageBudgetInput.parse(monthlyBudgetInput) else {
+                        statusBanner = "请输入有效的非负金额；留空或 0 表示不限。"
+                        statusIsError = true
+                        return
+                    }
+                    let block = blockOnExceed
+                    saving = true
                     Task {
-                        budgetStatus = await host.saveUsageBudget(
-                            dailyUsd: daily,
-                            monthlyUsd: monthly,
-                            blockOnExceed: blockOnExceed
-                        )
-                        CostBudgetGovernor.shared.dailyBudgetUSD = daily
-                        CostBudgetGovernor.shared.budgetAction = blockOnExceed ? .stop : .warn
-                        statusBanner = "已保存日/月预算并同步至 SQLite 记账器"
+                        defer { saving = false }
+                        guard let receipt = await host.saveUsageBudget(dailyUsd: daily, monthlyUsd: monthly, blockOnExceed: block) else {
+                            statusBanner = "未确认保存，请刷新核对后重试。"
+                            statusIsError = true
+                            return
+                        }
+                        budgetStatus = receipt
+                        CostBudgetGovernor.shared.dailyBudgetUSD = receipt.dailyBudgetUsd
+                        CostBudgetGovernor.shared.budgetAction = receipt.blockOnExceed ? .stop : .warn
+                        statusBanner = "预算策略已保存"
+                        statusIsError = false
                         DSHaptics.notify(.success)
                     }
+                }.disabled(budgetStatus == nil)
+                if budgetStatus == nil {
+                    Text("尚未读取预算策略，请先刷新核对。").font(.footnote).foregroundStyle(.secondary)
                 }
                 if let statusBanner {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(statusIsError ? DSTheme.danger : DSTheme3.activeTeal)
                 }
             }
         }
         .navigationTitle("用量与成本")
-        .task { await reload() }
+        .task(id: dimension) { await reload(dimension) }
+        .refreshable { await reload(dimension) }
     }
 
-    private func reload() async {
-        let summary = await host.fetchUsageLedgerSummary(dimension: dimension)
+    private func reload(_ requestedDimension: String) async {
+        let ticket = UUID()
+        loadTicket = ticket
+        loading = true
+        if loadedDimension != requestedDimension { summaryAvailable = false; buckets = [] }
+        defer { if loadTicket == ticket { loading = false } }
+        let summary = await host.fetchUsageLedgerSummary(dimension: requestedDimension)
+        guard !Task.isCancelled, loadTicket == ticket, dimension == requestedDimension else { return }
+        guard summary.available else {
+            statusBanner = summaryAvailable ? "刷新失败，当前保留上次读取的用量。" : "尚未读取到用量回执，请重试。"
+            statusIsError = true
+            return
+        }
+        summaryAvailable = true
+        loadedDimension = requestedDimension
+        if statusIsError { statusBanner = nil; statusIsError = false }
         buckets = summary.buckets
         totalTokens = summary.totalTokens
         totalCostUsd = summary.totalCostUsd

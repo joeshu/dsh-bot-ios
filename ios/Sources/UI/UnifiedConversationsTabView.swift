@@ -110,6 +110,33 @@ public struct UnifiedConversationsTabView: View {
         }
     }
 
+    private struct RecentTopic: Identifiable {
+        let bot: BotProfile
+        let thread: BotThread
+        let activity: Date
+        var id: String { thread.sessionId }
+    }
+
+    private var recentTopics: [RecentTopic] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let topics = host.bots.flatMap { bot -> [RecentTopic] in
+            let threads = bot.isPrivate ? [threadStore.activeThread(for: bot.id)] : threadStore.threads(for: bot.id)
+            return threads.compactMap { thread in
+                guard query.isEmpty || bot.name.localizedStandardContains(query)
+                    || bot.roleLabel.localizedStandardContains(query)
+                    || (!bot.isPrivate && thread.title.localizedStandardContains(query)) else { return nil }
+                let date = bot.isPrivate ? Date.distantPast
+                    : host.sessionActivityDate(for: thread.sessionId) ?? (thread.isDefault ? .distantPast : thread.createdAt)
+                return RecentTopic(bot: bot, thread: thread, activity: date)
+            }
+        }
+        return Array(topics.sorted {
+            if $0.thread.isPinned != $1.thread.isPinned { return $0.thread.isPinned }
+            if $0.activity != $1.activity { return $0.activity > $1.activity }
+            return $0.id < $1.id
+        }.prefix(200))
+    }
+
     private var groupedSections: [(title: String, bots: [BotProfile])] {
         let order = ["核心团队", "默认团队", "协作群聊", "私密空间"]
         var map: [String: [BotProfile]] = [:]
@@ -316,6 +343,11 @@ public struct UnifiedConversationsTabView: View {
             let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             if filter == .webSessions {
                 webSessionsSection
+            } else if filter == .recent && host.unifiedNavigationV2 {
+                Section("最近话题") {
+                    if recentTopics.isEmpty { emptyStateSection }
+                    ForEach(recentTopics) { topic in recentTopicRow(topic) }
+                }
             } else if filter == .teams || !host.unifiedNavigationV2 {
                 if groupedSections.isEmpty {
                     emptyStateSection
@@ -507,6 +539,50 @@ public struct UnifiedConversationsTabView: View {
             Text("Web 工作台独立会话（\(filteredWebSessions.count)）")
         } footer: {
             Text("私密空间会话已自动隔离，不会出现在 Web 会话列表中。")
+        }
+    }
+
+    private func recentTopicRow(_ topic: RecentTopic) -> some View {
+        let bot = topic.bot
+        let thread = topic.thread
+        let pending = host.pendingApprovals.filter { $0.sessionId == thread.sessionId }.count
+            + host.pendingDSHQuestions.filter { $0.sessionId == thread.sessionId }.count
+        return NavigationLink {
+            ChatView(bot: bot, host: host, initialAddress: thread.address)
+        } label: {
+            HStack(spacing: 12) {
+                DSBotAvatar(initials: bot.name, color: DSTheme.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 44)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(bot.isPrivate ? bot.name : (thread.isDefault ? bot.name : thread.title))
+                            .font(.body.weight(.medium)).lineLimit(1)
+                        if thread.isPinned && !bot.isPrivate { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary) }
+                        Spacer(minLength: 4)
+                        if bot.isPrivate { Image(systemName: "lock.fill").foregroundStyle(DSTheme.warning) }
+                        else if pending > 0 { DSStatusBadge("\(pending) 待办", color: DSTheme.warning) }
+                        else if host.isSessionStreaming(thread.sessionId) { DSStatusBadge("运行中", color: DSTheme.brand) }
+                        else if topic.activity > .distantPast {
+                            Text(topic.activity.formatted(date: .omitted, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if bot.isPrivate {
+                        Text("解锁后查看话题内容").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text(thread.isDefault ? "\(bot.name) · 主会话" : bot.name)
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(host.sessionPreview(for: thread.sessionId) ?? "开始这个话题")
+                            .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                }
+            }.padding(.vertical, 4)
+        }
+        .contextMenu {
+            Button { activeSheet = .threads(bot) } label: { Label("管理此 Bot 的话题", systemImage: "square.stack") }
+            if !bot.isPrivate {
+                Button { threadStore.togglePin(botId: bot.id, threadId: thread.id) } label: {
+                    Label(thread.isPinned ? "取消置顶" : "置顶话题", systemImage: "pin")
+                }
+            }
         }
     }
 

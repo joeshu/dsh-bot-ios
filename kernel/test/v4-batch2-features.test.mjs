@@ -141,7 +141,8 @@ test('Batch2-Audit: All 4 new SwiftUI files are wired (0 orphans), brace-balance
     assert.equal((src.match(/\{/g) ?? []).length, (src.match(/\}/g) ?? []).length, `Unbalanced braces in ${rel}`)
   }
 
-  assert.ok(read('ios/Sources/UI/StandaloneViews.swift').includes('TerminalWorkspaceView(host: host)'))
+  assert.ok(read('ios/Sources/UI/StandaloneViews.swift').includes('WorkbenchDestinationView(host: host, destination: .terminal)'))
+  assert.ok(read('ios/Sources/UI/WorkbenchRecentDestinations.swift').includes('case .terminal: TerminalWorkspaceView(host: host)'))
   assert.ok(read('ios/Sources/UI/MemoryVaultView.swift').includes('KnowledgeBaseAndTimelineSection('))
   assert.ok(read('ios/Sources/UI/ScheduleManagerView.swift').includes('AutomationAgendaSection('))
   const wf = read('ios/Sources/UI/WorkspaceFilesAndSkillsView.swift')

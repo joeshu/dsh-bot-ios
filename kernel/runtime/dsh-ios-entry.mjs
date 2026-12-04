@@ -34,6 +34,8 @@ import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persis
 import { assembleAssistantStream, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from './ipc-protocol.mjs'
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
+import { searchNativeTopicEvents } from './native-topic-search.mjs'
+import { capabilityCatalogPage } from './capability-catalog.mjs'
 import { ChatToolCalls, chatToolID, chatToolOutcome } from './chat-tool-outcome.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
@@ -2703,7 +2705,10 @@ rpc.handle('plugins.builtin.setEnabled', async ({ name, enabled } = {}) => {
 // undefined, silently disabling its DSH #10348 scope guard.
 async function wireV4Services() {
   if (v4Lifecycle) return
-  v4Lifecycle = new SessionLifecycleManager({ rootCtx: ctx })
+  v4Lifecycle = new SessionLifecycleManager({
+    rootCtx: ctx,
+    onReleaseRef: (packageRef, sessionId) => v4Provisioner?.releaseForSession(packageRef, sessionId),
+  })
   v4Hydrator = new LazyHydrator()
   v4ToolSearch = new ToolSearchEngine()
   v4IntentRouter = new IntentRouter()
@@ -2918,23 +2923,46 @@ rpc.handle('session.tools.provision', async (params = {}) => {
   requireV4Services()
   const sessionId = String(params.sessionId ?? '')
   const name = String(params.name ?? '')
-  return v4WorkspaceIsolator.withMutationLock(() => v4Provisioner.provision({ name, sessionId }))
+  return v4WorkspaceIsolator.withMutationLock(async () => ({
+    ...(await v4Provisioner.provision({ name, sessionId })),
+    sessionId,
+    name,
+  }))
 })
 
-rpc.handle('session.tools.provisionStatus', async () => {
+rpc.handle('session.tools.provisionStatus', async (params = {}) => {
+  const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
   return getProvisionerReadiness({
     runtime,
     apkCatalog: runtime.apkCatalog,
     apkCatalogError: runtime.apkCatalogError,
+    provisioner: v4Provisioner,
+    sessionId,
   })
 })
 
 rpc.handle('session.tools.unmount', async (params = {}) => {
   const sessionId = String(params.sessionId ?? '')
   const toolId = String(params.toolId ?? params.name ?? '')
-  const reg = sessionId ? v4Lifecycle.getOrCreate(sessionId) : null
-  const removed = reg ? await reg.unmount(toolId, 'user') : false
-  return { ok: true, sessionId, toolId, removed }
+  const kind = typeof params.kind === 'string' ? params.kind : null
+  if (!sessionId.trim() || sessionId.length > 300 || !toolId.trim() || toolId.length > 160
+      || (kind !== null && kind !== 'tool' && kind !== 'package')) {
+    throw new Error('Invalid session ID or tool/package name')
+  }
+  return v4WorkspaceIsolator.withMutationLock(async () => {
+    const reg = kind === 'package' ? null : v4Lifecycle.getOrCreate(sessionId)
+    const removedTool = reg ? await reg.unmount(toolId, 'user') : false
+    const receipt = removedTool || kind === 'tool' ? null : v4Provisioner?.unprovision({ name: toolId, sessionId })
+    const removed = removedTool || receipt?.removed === true
+    return {
+      ok: true,
+      sessionId,
+      toolId,
+      removed,
+      kind: removedTool ? 'tool' : (receipt?.removed ? 'package' : null),
+      refCount: receipt?.refCount ?? null,
+    }
+  })
 })
 
 rpc.handle('session.tools.archive', async (params = {}) => {
@@ -3244,6 +3272,29 @@ rpc.handle('session.tools.inventory', async ({ sessionId } = {}) => {
     throw new Error('Invalid session ID')
   }
   return { sessionId, tools: v4Lifecycle.listRegisteredTools(sessionId) }
+})
+
+rpc.handle('capabilities.catalog', async ({ sessionId, cursor, query = '' } = {}) => {
+  requireV4Services()
+  const id = sessionId === undefined ? undefined : nativeHistorySessionId(sessionId)
+  const privateScope = sessionId !== undefined && isPrivateBotOrThread(sessionId)
+  const agent = id === undefined ? undefined : runtime.activeAgents.get(id)?.agent ?? ctx?.agents?.get?.(id)
+  const sessionDefinitions = typeof agent?.ctx?.tools?.definitions === 'function' ? agent.ctx.tools.definitions() : []
+  const globalDefinitions = privateScope || typeof ctx?.tools?.definitions !== 'function' ? [] : ctx.tools.definitions()
+  const factories = []
+  if (!privateScope) {
+    for (const [factory, names] of [
+      [mountIOSPythonTool, ['python_exec']], [mountIOSPythonJobTool, ['python_job_start']],
+      [mountIOSPythonPkgTool, ['python_pkg']], [mountIOSNodeTools, ['node_exec', 'node_job_start']],
+      [mountIOSTerminalJobTool, ['terminal_job_start']],
+      [mountIOSScheduleTools, ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_history', 'schedule_edit']],
+      [ctx?.agentPresets?.mount, DEVELOPER_TOOL_NAMES],
+    ]) {
+      if (typeof factory === 'function') factories.push(...names.map(name => ({ name })))
+    }
+  }
+  const dynamicTools = sessionId === undefined ? [] : v4Lifecycle?.listRegisteredTools(sessionId) ?? []
+  return { sessionId: sessionId ?? null, ...capabilityCatalogPage({ globalDefinitions, sessionDefinitions, dynamicTools, factories, cursor, query }) }
 })
 
 rpc.handle('session.tools.stats', async () => {
@@ -4207,6 +4258,12 @@ rpc.handle('session.search', async ({ query, botIds, cursor } = {}) => {
   return { results, nextCursor: page.nextCursor }
 })
 
+rpc.handle('session.topic.search', async (params = {}) => searchNativeTopicEvents(params, {
+  resolve: nativeHistorySessionId,
+  isPrivate: isPrivateBotOrThread,
+  engine: ctx.get('sessionQuery'),
+}))
+
 rpc.handle('session.search.context', async ({ sessionId, sequence } = {}) => {
   const id = nativeHistorySessionId(sessionId)
   if (!Number.isSafeInteger(sequence) || sequence < 0 || isPrivateBotOrThread(sessionId)) {
@@ -4453,28 +4510,40 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
   }
 })
 
-rpc.handle('session.history.page', async ({ sessionId, beforeSeq } = {}) => {
+rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = {}) => {
   if (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 0)) {
     throw new TypeError('Invalid session history cursor')
+  }
+  if (aroundSeq !== undefined && (!Number.isSafeInteger(aroundSeq) || aroundSeq < 0 || beforeSeq !== undefined)) {
+    throw new TypeError('Invalid session history anchor')
   }
   const id = nativeHistorySessionId(sessionId)
   await runtime.persistence.flushSession(id)
   const summary = await runtime.persistence.stat(id)
-  const end = Math.min(beforeSeq ?? Infinity, summary?.eventCount ?? 0)
+  const end = aroundSeq === undefined
+    ? Math.min(beforeSeq ?? Infinity, summary?.eventCount ?? 0)
+    : Math.min(summary?.eventCount ?? 0, aroundSeq + 1 + Math.min(150, (summary?.eventCount ?? 0) - aroundSeq - 1))
   if (!summary || end <= 0) return { messages: [], toolActivities: [], hasMore: false }
+  if (aroundSeq !== undefined && aroundSeq >= summary.eventCount) throw new RangeError('History anchor is outside the session')
   const handle = await runtime.persistence.open(id, 'read')
   try {
-    let start = end
+    let start = aroundSeq === undefined ? end : Math.max(0, aroundSeq - 150)
     let events = []
     let visibleMessages = []
     const minVisible = 15
     const maxScan = 500
-    while (start > 0 && visibleMessages.length < minVisible && (end - start) < maxScan) {
-      const nextStart = Math.max(0, start - 50)
-      const chunk = await handle.read(nextStart, start - nextStart)
-      events = [...chunk.events, ...events]
-      start = nextStart
-      visibleMessages = [...eventMessages(chunk.events, sessionId), ...visibleMessages]
+    if (aroundSeq !== undefined) {
+      const chunk = await handle.read(start, end - start)
+      events = chunk.events
+      visibleMessages = eventMessages(events, sessionId)
+    } else {
+      while (start > 0 && visibleMessages.length < minVisible && (end - start) < maxScan) {
+        const nextStart = Math.max(0, start - 50)
+        const chunk = await handle.read(nextStart, start - nextStart)
+        events = [...chunk.events, ...events]
+        start = nextStart
+        visibleMessages = [...eventMessages(chunk.events, sessionId), ...visibleMessages]
+      }
     }
     // Reconstruct retried steps across chunk boundaries; a bounded look-ahead only
     // enriches this page, never adds newer rows or changes its cursor.

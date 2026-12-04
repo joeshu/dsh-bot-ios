@@ -1,5 +1,7 @@
 import { projectChatDeltas } from './ipc-protocol.mjs'
 
+const CHAT_DELTA_INTERVAL_MS = 33
+
 /**
  * Per-agent, single-turn wire relay. The clock and scheduler are injected in
  * tests. A stale timer or a rollover can never emit the previous turn's text.
@@ -35,14 +37,16 @@ export class ChatStreamRelay {
     this.#kind = kind
     this.#pieces.push(text)
     this.#length += text.length
-    if (this.#length >= 384 || this.clock() - this.#lastEmission >= 16) {
+    const now = this.clock()
+    if (this.#length >= 384 || now - this.#lastEmission >= CHAT_DELTA_INTERVAL_MS) {
       this.flush(turnId)
     } else if (this.#timer === null) {
       const token = {}
       this.#timer = token
+      const delay = Math.max(0, CHAT_DELTA_INTERVAL_MS - (now - this.#lastEmission))
       token.handle = this.schedule(() => {
         if (this.#timer === token) this.flush(turnId)
-      }, 16)
+      }, delay)
     }
   }
 

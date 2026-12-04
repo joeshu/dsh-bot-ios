@@ -7,11 +7,35 @@ import UniformTypeIdentifiers
 
 /// Unified visual design system for DS-Bot iOS Standalone (DesignSystem 2.0).
 public enum DSTheme {
-    public static let brand = Color(red: 0.145, green: 0.388, blue: 0.922)       // Cobalt #2563EB
+    #if canImport(UIKit)
+    public static let brand = Color(UIColor { traits in
+        if traits.accessibilityContrast == .high {
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.576, green: 0.773, blue: 0.992, alpha: 1)
+                : UIColor(red: 0.118, green: 0.227, blue: 0.541, alpha: 1)
+        }
+        return traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1)
+            : UIColor(red: 0.145, green: 0.388, blue: 0.922, alpha: 1)
+    })
+    public static let success = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 1)
+            : UIColor(red: 0.016, green: 0.471, blue: 0.341, alpha: 1)
+    })
+    public static let warning = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1)
+            : UIColor(red: 0.573, green: 0.251, blue: 0.055, alpha: 1)
+    })
+    public static let danger = Color(UIColor.systemRed)
+    #else
+    public static let brand = Color.blue
+    public static let success = Color.green
+    public static let warning = Color.orange
+    public static let danger = Color.red
+    #endif
     public static let brandSoft = brand.opacity(0.12)
-    public static let success = Color(red: 0.086, green: 0.639, blue: 0.290)     // Emerald
-    public static let warning = Color(red: 0.851, green: 0.467, blue: 0.024)     // Amber
-    public static let danger = Color(red: 0.863, green: 0.149, blue: 0.149)      // Crimson
     public static let surfacePrimary = Color(.systemBackground)
     public static let surfaceSecondary = Color(.secondarySystemBackground)
     public static let surfaceGrouped = Color(.systemGroupedBackground)
@@ -1393,13 +1417,13 @@ public enum DSTheme3 {
     public static let activeTeal = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.176, green: 0.831, blue: 0.749, alpha: 1.0)     // #2DD4BF
-            : UIColor(red: 0.051, green: 0.580, blue: 0.533, alpha: 1.0)     // #0D9488
+            : UIColor(red: 0.024, green: 0.420, blue: 0.380, alpha: 1.0)     // #066B61
     })
 
     public static let warningAmber = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.984, green: 0.749, blue: 0.141, alpha: 1.0)     // #FBBF24
-            : UIColor(red: 0.851, green: 0.467, blue: 0.024, alpha: 1.0)     // #D97706
+            : UIColor(red: 0.573, green: 0.251, blue: 0.055, alpha: 1.0)     // #92400E
     })
 
     public static let dangerCrimson = Color(UIColor { traits in
@@ -1417,6 +1441,7 @@ public enum DSTheme3 {
     // Strictly opaque high-contrast surfaces for Content Layer (never glass-on-content)
     public static let contentSurface = DSTheme.surfacePrimary
     public static let contentSecondary = DSTheme.surfaceSecondary
+    public static let onAccent = Color(.systemBackground)
 
     /// Concentric corner radius formula: R_inner = max(8, R_outer - padding)
     public static func concentricRadius(outer: CGFloat, padding: CGFloat) -> CGFloat {
@@ -1570,7 +1595,7 @@ public struct DSActionButton: View {
             }
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, variant == .chip ? DSTheme3.s12 : DSTheme3.s16)
-            .frame(minHeight: variant == .chip ? 34 : DSTheme3.minTapTarget)
+            .frame(minHeight: DSTheme3.minTapTarget)
             .contentShape(Capsule())
         }
         .buttonStyle(DSInteractivePressStyle(
@@ -1591,7 +1616,7 @@ public struct DSActionButton: View {
     private var foregroundColor: Color {
         if !isEnabled { return .secondary }
         switch variant {
-        case .prominent, .dangerL2: return .white
+        case .prominent, .dangerL2: return DSTheme3.onAccent
         case .glass, .chip, .ghost: return .primary
         }
     }

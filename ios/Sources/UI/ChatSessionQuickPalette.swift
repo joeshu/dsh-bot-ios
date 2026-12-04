@@ -128,6 +128,7 @@ struct ChatSessionQuickPalette: View {
     }
 
     private func supportingText(for item: ChatSessionMenu.Entry) -> String? {
+        if let reason = item.disabledReason { return reason }
         switch item.action {
         case .plan, .summarize: return item.subtitle
         case .model: return "仅当前话题"

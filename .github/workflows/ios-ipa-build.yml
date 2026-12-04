@@ -87,7 +87,7 @@ jobs:
     if: always() && github.repository == 'joeshu/dsh-bot-ios' && github.ref == 'refs/heads/main' && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 90
-    # Writes only for staging an unpublished release, with checkout credentials disabled.
+    # A main-branch, fully verified build may publish an unsigned prerelease.
     permissions:
       contents: write
     env:
@@ -258,8 +258,8 @@ jobs:
           retention-days: 30
           compression-level: 0
 
-      # The runner builds the real IPA, but the public job only uploads verification
-      # and package inventory until redistribution of the bundled rootfs is cleared.
+      # Ordinary main builds publish verification only. Release commits additionally
+      # attach the exact IPA and source/license materials after every native gate passes.
       - name: Upload public verification (no binaries)
         if: success() && github.event.repository.private == false
         uses: actions/upload-artifact@v4
@@ -271,12 +271,41 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Stage owner-only IPA release draft
-        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[stage owner draft]')
+      - name: Download pinned Alpine package sources
+        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/alpine-package-source"
+          gh release download v2.6.34-owner-preview-47114039559 \
+            --repo joeshu/dsh-bot-ios \
+            --pattern DS-Bot-v2.6.34-Alpine-source.tar.gz \
+            --dir "$RUNNER_TEMP/alpine-package-source"
+
+      - name: Package public IPA and corresponding source materials
+        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
+        env:
+          DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
+          DSBOT_ISH_OUT_DIR: ${{ runner.temp }}/ish-arm64-ios
+          DSBOT_ISH_BUILD_ROOT: ${{ runner.temp }}/ish-arm64-build
+          DSBOT_ALPINE_PACKAGE_SOURCE: ${{ runner.temp }}/alpine-package-source/DS-Bot-v2.6.34-Alpine-source.tar.gz
+        run: >-
+          python3 scripts/package-ios-unsigned-release.py
+          --candidate-dir "$DSBOT_OUT_DIR"
+          --ish-dir "$DSBOT_ISH_OUT_DIR"
+          --alpine-source-dir "$DSBOT_ISH_BUILD_ROOT/alpine-minirootfs-source"
+          --alpine-package-source "$DSBOT_ALPINE_PACKAGE_SOURCE"
+          --repo-dir .
+          --repo "$DSBOT_REPOSITORY"
+          --commit "$DSBOT_COMMIT"
+          --run "$GITHUB_RUN_ID"
+
+      - name: Publish verified unsigned IPA prerelease
+        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
         env:
           GH_TOKEN: ${{ github.token }}
           DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
-        run: python3 scripts/stage-ios-owner-draft.py "$DSBOT_OUT_DIR"
+        run: python3 scripts/publish-ios-unsigned-release.py "$DSBOT_OUT_DIR"
 
   verify-native-python-route-c:
     if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.verify_native_python

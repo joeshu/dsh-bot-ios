@@ -42,6 +42,32 @@ test('leading edge is immediate, switches preserve order, and each watermark is 
   assert.equal(relay.watermark('one'), 3)
 })
 
+test('trailing text batches at 30 Hz while keeping first token and semantic boundaries immediate', () => {
+  const { frames, relay, advance, timers } = fixture()
+  relay.append('paced', 'content', 'first')
+  assert.equal(frames.length, 1)
+  advance(10)
+  relay.append('paced', 'content', ' second')
+  assert.equal(timers.at(-1).at, 33)
+  advance(32)
+  assert.equal(frames.length, 1)
+  advance(33)
+  assert.equal(frames.length, 2)
+  assert.equal(frames[1].content, ' second')
+
+  advance(34)
+  relay.append('paced', 'content', ' third')
+  advance(35)
+  relay.append('paced', 'reasoning', 'think')
+  assert.equal(frames.length, 3, 'a content/reasoning boundary flushes queued text immediately')
+  assert.equal(frames[2].content, ' third')
+  relay.flush('paced')
+  assert.equal(frames[3].reasoning, 'think')
+
+  const source = readFileSync(new URL('../runtime/chat-stream-relay.mjs', import.meta.url), 'utf8')
+  assert.match(source, /CHAT_DELTA_INTERVAL_MS = 33/)
+})
+
 test('rolled-over timer cannot write into a newer turn and giant Unicode bursts are bounded', () => {
   const { frames, relay, timers } = fixture()
   relay.append('old', 'content', 'opening')

@@ -2,10 +2,13 @@ import SwiftUI
 
 /// Read-only view of declarations registered for this exact session.
 struct SessionToolItem: Identifiable, Equatable, Sendable {
+    let toolID: String
     let name: String
     let description: String
     let deferred: Bool
-    var id: String { name }
+    let source: String
+    let removable: Bool
+    var id: String { toolID }
 }
 
 /// Progressive-disclosure Top-3 intent recommendation bar floating 8 pt above the Chat composer.
@@ -66,7 +69,7 @@ public struct IntentRecommendationBar: View {
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
+                    .frame(width: 44, height: 44)
             }
             .dsLiquidGlass(in: Circle())
             .accessibilityLabel("收起工具推荐")
@@ -74,7 +77,7 @@ public struct IntentRecommendationBar: View {
     }
 }
 
-/// This inventory is not a permission grant or the app's global capability catalog.
+/// Shows actual registrations and the signed package catalog scoped to this topic.
 public struct SessionToolsDrawerView: View {
     let host: LocalAgentHost
     let sessionId: String
@@ -84,6 +87,9 @@ public struct SessionToolsDrawerView: View {
     @State private var isLoading = true
     @State private var failed = false
     @State private var refresh = 0
+    @State private var busyIDs: Set<String> = []
+    @State private var operationNote: String?
+    @State private var operationSucceeded: Bool?
 
     public init(host: LocalAgentHost, sessionId: String) {
         self.host = host
@@ -98,38 +104,112 @@ public struct SessionToolsDrawerView: View {
         }
     }
 
+    private var packages: [LocalAgentHost.ProvisionerPackage] {
+        guard host.provisionerReadiness?.sessionId == sessionId else { return [] }
+        let items = host.provisionerReadiness?.packages ?? []
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return items }
+        return items.filter {
+            $0.name.localizedStandardContains(term)
+                || $0.description.localizedStandardContains(term)
+                || $0.category.localizedStandardContains(term)
+        }
+    }
+
+    private var provisionerScopeLoaded: Bool {
+        host.state == .ready && host.provisionerReadiness?.sessionId == sessionId
+    }
+
+    private var provisionerReady: Bool {
+        provisionerScopeLoaded && host.provisionerReadiness?.ready == true
+    }
+
     public var body: some View {
         NavigationStack {
             List {
                 Section {
                     if tools != nil && filteredTools.isEmpty {
-                        Text(tools?.isEmpty == true ? "本话题没有登记的动态工具。" : "没有匹配的工具。")
+                        Text(tools?.isEmpty == true ? "本话题没有登记的动态工具。" : "没有匹配的已登记工具。")
                             .foregroundStyle(.secondary)
                     }
                     if isLoading { ProgressView("正在读取当前话题登记…") }
                     if failed {
-                        Text("未能读取登记，请确认引擎已就绪。").foregroundStyle(.secondary)
+                        Text(tools == nil ? "未能读取登记，请确认引擎已就绪。" : "刷新失败，下面保留上次读取的登记。").foregroundStyle(.secondary)
                         Button("重新读取") { refresh += 1 }
                     }
+                    if let operationNote {
+                        Text(operationNote)
+                            .font(.footnote)
+                            .foregroundStyle(operationSucceeded == true ? DSTheme3.activeTeal : DSTheme.danger)
+                    }
                 } footer: {
-                    Text("这里只显示当前话题的动态工具登记，不代表全部内置能力，也不代表已获审批。管理插件请前往「更多 → 工作区 → 插件管理」。")
+                    Text("当前作用域：此话题。已登记工具不代表已获审批；装配包仅建立本话题引用，共享包不会因解除本话题引用而影响其他话题。")
                 }
                 ForEach(filteredTools) { item in
-                    VStack(alignment: .leading, spacing: 5) {
-                        LabeledContent {
-                            Text(item.deferred ? "按需加载" : "已声明")
-                        } label: {
-                            Text(item.name).font(.headline)
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 7) {
+                                Text(item.name).font(.headline)
+                                Text(item.deferred ? "按需加载" : "已声明")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !item.description.isEmpty {
+                                Text(item.description).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Text(item.source).font(.caption2.monospaced()).foregroundStyle(.tertiary)
                         }
-                        if !item.description.isEmpty {
-                            Text(item.description).font(.footnote).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        if item.removable {
+                            Menu {
+                                Button(role: .destructive) {
+                                    Task { await unmountTool(item) }
+                                } label: {
+                                    Label("从本话题解除", systemImage: "minus.circle")
+                                }
+                                .disabled(busyIDs.contains(item.id))
+                            } label: {
+                                if busyIDs.contains(item.id) {
+                                    ProgressView().frame(width: 44, height: 44)
+                                } else {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.title3).frame(width: 44, height: 44)
+                                }
+                            }
+                            .accessibilityLabel("管理 \(item.name)")
                         }
                     }
                     .padding(.vertical, 4)
                 }
+
+                Section {
+                    if host.provisionerReadiness?.sessionId != sessionId && !isLoading {
+                        Label("正在读取运行时签名目录…", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if host.provisionerReadiness?.sessionId == sessionId && packages.isEmpty {
+                        Text(query.isEmpty ? "签名目录暂未提供可装配包。" : "没有匹配的签名包。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(packages) { package in
+                        packageRow(package)
+                    }
+                } header: {
+                    HStack {
+                        Text("签名 CLI 包")
+                        Spacer()
+                        Text("\(host.provisionerReadiness?.packageCount ?? 0)")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    if !provisionerReady {
+                        Text(host.provisionerReadiness?.reason ?? "运行时未就绪；目录仍只读显示。")
+                    } else {
+                        Text("安装和解除仅作用于当前话题，L2 包会在操作时请求明确审批。")
+                    }
+                }
             }
-            .searchable(text: $query, prompt: "筛选已登记工具")
-            .navigationTitle("会话工具状态")
+            .searchable(text: $query, prompt: "搜索工具或签名包")
+            .navigationTitle("当前话题工具")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -147,27 +227,86 @@ public struct SessionToolsDrawerView: View {
     @MainActor private func loadInventory() async {
         isLoading = true
         failed = false
-        tools = nil
         do {
-            guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-            let response = try await rpc.request("session.tools.inventory", params: ["sessionId": sessionId], timeoutSeconds: 8)
-            try Task.checkCancellation()
-            guard response["sessionId"] as? String == sessionId,
-                  let rows = response["tools"] as? [[String: Any]] else {
-                throw ModelProviderError.invalidResponse
-            }
-            var seen = Set<String>()
-            tools = rows.compactMap { row in
-                guard let name = row["name"] as? String, !name.isEmpty, seen.insert(name).inserted else { return nil }
-                return SessionToolItem(name: name, description: row["description"] as? String ?? "",
-                                       deferred: row["deferred"] as? Bool ?? false)
-            }
-            isLoading = false
+            let loaded = try await SessionToolItem.load(host: host, sessionID: sessionId)
+            guard !Task.isCancelled else { return }
+            tools = loaded
         } catch {
             if !Task.isCancelled {
-                isLoading = false
                 failed = true
             }
+        }
+        guard !Task.isCancelled else { return }
+        await host.refreshProvisionerReadiness(sessionId: sessionId)
+        if !Task.isCancelled { isLoading = false }
+    }
+
+    @ViewBuilder private func packageRow(_ package: LocalAgentHost.ProvisionerPackage) -> some View {
+        let risk = ToolRiskTier(rawValue: package.riskTier) ?? .l2HighRiskSupplyChain
+        let mounted = host.provisionerReadiness?.provisionedPackageNames.contains(package.name) == true
+        let pinned = package.installable && package.sha256Pinned && package.signerPinned
+        HStack(spacing: 10) {
+            Image(systemName: mounted ? "checkmark.circle.fill" : "shippingbox")
+                .font(.title3)
+                .foregroundStyle(mounted ? DSTheme3.activeTeal : DSTheme.brand)
+                .frame(width: 36, height: 36)
+                .background(DSTheme.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(package.name).font(.subheadline.weight(.semibold))
+                    Text(DSTheme3.riskBadge(for: risk).prefix)
+                        .font(.caption2.monospaced().weight(.semibold))
+                        .foregroundStyle(DSTheme3.riskBadge(for: risk).color)
+                }
+                Text([package.version.isEmpty ? nil : "v\(package.version)",
+                      package.description.isEmpty ? nil : package.description,
+                      package.estimatedDiskMB > 0 ? String(format: "%.1f MB", package.estimatedDiskMB) : nil]
+                    .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(mounted ? "已装配到当前话题" : (pinned ? "RSA 签名与 SHA-256 已钉定" : "签名校验不完整"))
+                    .font(.caption2)
+                    .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : DSTheme.warning)
+            }
+            Spacer(minLength: 4)
+            Button {
+                Task { await mutatePackage(package, mounted: mounted) }
+            } label: {
+                if busyIDs.contains(package.name) {
+                    ProgressView().frame(minWidth: 52, minHeight: 44)
+                } else {
+                    Text(mounted ? "解除" : "装配")
+                        .font(.caption.weight(.semibold))
+                        .frame(minWidth: 52, minHeight: 44)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(risk == .l2HighRiskSupplyChain && !mounted ? DSTheme.danger : DSTheme.brand)
+            .disabled(!provisionerScopeLoaded || (!mounted && (!provisionerReady || !pinned)) || busyIDs.contains(package.name))
+        }
+        .padding(.vertical, 4)
+    }
+
+    @MainActor private func mutatePackage(_ package: LocalAgentHost.ProvisionerPackage, mounted: Bool) async {
+        guard busyIDs.insert(package.name).inserted else { return }
+        let receipt = mounted
+            ? await host.unmountSessionToolReceipt(sessionId: sessionId, name: package.name, kind: "package")
+            : await host.provisionSessionToolReceipt(sessionId: sessionId, name: package.name)
+        busyIDs.remove(package.name)
+        operationNote = receipt.message
+        operationSucceeded = receipt.succeeded
+        await host.refreshProvisionerReadiness(sessionId: sessionId)
+    }
+
+    @MainActor private func unmountTool(_ item: SessionToolItem) async {
+        guard item.removable, busyIDs.insert(item.id).inserted else { return }
+        let receipt = await host.unmountSessionToolReceipt(sessionId: sessionId, name: item.toolID, kind: "tool")
+        busyIDs.remove(item.id)
+        operationNote = receipt.message
+        operationSucceeded = receipt.succeeded
+        if receipt.succeeded {
+            do { tools = try await SessionToolItem.load(host: host, sessionID: sessionId) }
+            catch { failed = true }
         }
     }
 }

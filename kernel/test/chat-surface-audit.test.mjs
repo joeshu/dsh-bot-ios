@@ -7,20 +7,24 @@ import { SessionOrganizerStore } from '../runtime/session-organizer-store.mjs'
 const read = name => readFileSync(new URL(`../../ios/Sources/UI/${name}.swift`, import.meta.url), 'utf8')
 
 test('read-only tool inventory neither creates a session nor exposes another session or its schemas', async () => {
-  const manager = new SessionLifecycleManager()
+  const releasedRefs = []
+  const manager = new SessionLifecycleManager({
+    onReleaseRef: async (packageRef, sessionId) => releasedRefs.push([packageRef, sessionId]),
+  })
   assert.deepEqual(manager.listRegisteredTools('missing'), [])
   assert.equal(manager.getStats().totalSessions, 0)
   const a = manager.getOrCreate('a')
   const b = manager.getOrCreate('b')
   await a.mount({ toolId: 'test-anchor', name: 'anchor', core: true, description: 'reference',
     inputSchema: { type: 'object', properties: { omitted: { type: 'string' } } } }, {})
-  await a.mount({ toolId: 'test-dynamic', name: 'dynamic', deferLoading: true }, {})
+  await a.mount({ toolId: 'test-dynamic', name: 'dynamic', deferLoading: true, packageRef: 'npm:dynamic' }, {})
   await b.mount({ toolId: 'other', name: 'other' }, {})
   assert.deepEqual(manager.listRegisteredTools('a'), [
-    { name: 'anchor', description: 'reference', deferred: false },
-    { name: 'dynamic', description: '', deferred: true },
+    { toolId: 'test-anchor', name: 'anchor', description: 'reference', deferred: false, source: 'session-dynamic', removable: false },
+    { toolId: 'test-dynamic', name: 'dynamic', description: '', deferred: true, source: 'session-dynamic', removable: true },
   ])
   await a.unmount('test-dynamic')
+  assert.deepEqual(releasedRefs, [['npm:dynamic', 'a']])
   assert.equal(manager.listRegisteredTools('a').length, 1)
   assert.equal(manager.listRegisteredTools('b')[0].name, 'other')
 })

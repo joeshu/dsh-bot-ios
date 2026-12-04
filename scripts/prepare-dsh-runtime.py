@@ -26,6 +26,8 @@ FILES = {
     "dsh-ios-entry.mjs": SOURCE / "dsh-ios-entry.mjs",
     "chat-tool-outcome.mjs": SOURCE / "chat-tool-outcome.mjs",
     "chat-stream-relay.mjs": SOURCE / "chat-stream-relay.mjs",
+    "native-topic-search.mjs": SOURCE / "native-topic-search.mjs",
+    "capability-catalog.mjs": SOURCE / "capability-catalog.mjs",
     "ios-plugin-manager.mjs": SOURCE / "ios-plugin-manager.mjs",
     "ios-openai-compat-adapter.mjs": SOURCE / "ios-openai-compat-adapter.mjs",
     "sqlite-session-persistence.mjs": SOURCE / "sqlite-session-persistence.mjs",

@@ -17,10 +17,10 @@ export class CapabilityRefTable {
     this.entries = new Map() // pkgKey -> { sessions: Set<string>, lastUsedAt: number, kind, diskMB }
   }
 
-  acquire(pkgKey, sessionId, { kind = 'unknown', diskMB = 0 } = {}) {
+  acquire(pkgKey, sessionId, { kind = 'unknown', diskMB = 0, name = '' } = {}) {
     let entry = this.entries.get(pkgKey)
     if (!entry) {
-      entry = { sessions: new Set(), lastUsedAt: Date.now(), kind, diskMB }
+      entry = { sessions: new Set(), lastUsedAt: Date.now(), kind, diskMB, name }
       this.entries.set(pkgKey, entry)
     }
     entry.sessions.add(sessionId)
@@ -38,6 +38,16 @@ export class CapabilityRefTable {
 
   refCount(pkgKey) {
     return this.entries.get(pkgKey)?.sessions.size ?? 0
+  }
+
+  listForSession(sessionId) {
+    const mounted = []
+    for (const [pkgKey, entry] of this.entries) {
+      if (entry.sessions.has(sessionId)) {
+        mounted.push({ pkgKey, name: entry.name || pkgKey, kind: entry.kind })
+      }
+    }
+    return mounted.sort((a, b) => a.name.localeCompare(b.name))
   }
 
   /**
@@ -119,6 +129,7 @@ export class CapabilityProvisioner {
       const refs = this.refTable.acquire(`offline:${name}`, sessionId, {
         kind: 'offline-pack',
         diskMB: resolved.entry.estimatedDiskMB ?? 0,
+        name,
       })
       return { status: 'mounted', source: 'offline-pack', pkgKey: `offline:${name}`, refCount: refs }
     }
@@ -161,6 +172,7 @@ export class CapabilityProvisioner {
       const refs = this.refTable.acquire(pkgKey, sessionId, {
         kind: 'alpine-apk',
         diskMB: resolved.entry.estimatedDiskMB ?? 2,
+        name,
       })
       return { status: 'mounted', source: 'alpine-apk', pkgKey, refCount: refs }
     }
@@ -183,8 +195,27 @@ export class CapabilityProvisioner {
       await this.pluginInstaller(name, sessionId)
     }
     const pkgKey = `npm:${name}`
-    const refs = this.refTable.acquire(pkgKey, sessionId, { kind: 'npm-plugin', diskMB: 4 })
+    const refs = this.refTable.acquire(pkgKey, sessionId, { kind: 'npm-plugin', diskMB: 4, name })
     return { status: 'mounted', source: 'npm-plugin', pkgKey, refCount: refs }
+  }
+
+  unprovision({ name, sessionId }) {
+    if (!name || !sessionId) {
+      throw new TypeError('unprovision() requires both name and sessionId')
+    }
+    const resolved = this.resolveSource(name)
+    const pkgKey = resolved.source === 'offline-pack'
+      ? `offline:${name}`
+      : resolved.source === 'alpine-apk'
+        ? `apk:${name}@${resolved.entry.version ?? 'pinned'}`
+        : `npm:${name}`
+    const before = this.refTable.refCount(pkgKey)
+    const refCount = this.refTable.release(pkgKey, sessionId)
+    return { status: before > refCount ? 'unmounted' : 'not-mounted', removed: before > refCount, pkgKey, refCount }
+  }
+
+  listProvisionedForSession(sessionId) {
+    return this.refTable.listForSession(sessionId)
   }
 
   releaseForSession(pkgKey, sessionId) {

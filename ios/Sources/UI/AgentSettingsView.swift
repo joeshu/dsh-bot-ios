@@ -11,10 +11,10 @@ public struct SettingsAndExploreTabView: View {
     @ObservedObject var host: LocalAgentHost
     @ObservedObject private var memoryGovernor = MemoryGovernor.shared
     @ObservedObject private var imageGenStore = ImageGenStore.shared
-    @ObservedObject private var budgetGovernor = CostBudgetGovernor.shared
     @ObservedObject private var safeModeGuard = SafeModeBootGuard.shared
     @ObservedObject private var typography = DSTypographySettings.shared
     @State private var keyConfigured = false
+    @AppStorage("dsbot.timeline.readingMode") private var timelineReadingMode = "standard"
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -87,6 +87,15 @@ public struct SettingsAndExploreTabView: View {
                     Text("按需手动触发，绝不启动自动运行、不后台定时、不弹窗申请权限，并支持一键复制脱敏 Markdown 诊断报告。")
                 }
 
+                Section("会话阅读") {
+                    Picker("过程展示", selection: $timelineReadingMode) {
+                        Text("标准 · 思考预览").tag("standard")
+                        Text("简洁 · 折叠思考").tag("compact")
+                        Text("详细 · 展开思考").tag("detailed")
+                    }
+                    Text("只调整展示，不改变工具权限。已打开的会话保留当前展开选择。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("高频核心配置") {
                     NavigationLink {
                         TypographySettingsView()
@@ -108,7 +117,7 @@ public struct SettingsAndExploreTabView: View {
                             color: keyConfigured ? DSTheme.success : DSTheme.warning,
                             title: "模型服务、厂商与凭据",
                             subtitle: host.usesOfficialModels ? "DeepSeek 官方 · 支持多厂商一键切换" : host.apiBaseURL,
-                            badge: keyConfigured ? "已就绪" : "待配置",
+                            badge: keyConfigured ? "已保存密钥" : "待配置",
                             badgeColor: keyConfigured ? DSTheme.success : DSTheme.warning
                         )
                     }
@@ -135,22 +144,6 @@ public struct SettingsAndExploreTabView: View {
                                 : "已启用 \(activePluginCount) / \(host.installedPlugins.count) 个 Cordis 插件",
                             badge: hasPendingPluginRestart ? "需重启" : (host.redteamModeEnabled ? "红队就绪" : nil),
                             badgeColor: hasPendingPluginRestart ? DSTheme.warning : DSTheme.danger
-                        )
-                    }
-
-                    NavigationLink {
-                        ConnectorsAndUsageView(host: host)
-                    } label: {
-                        let spendText = CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel
-                        settingsRow(
-                            icon: "chart.bar.xaxis",
-                            color: DSTheme.brand,
-                            title: "用量账本与预算熔断",
-                            subtitle: budgetGovernor.dailyBudgetUSD > 0
-                                ? "今日估算 \(spendText) / 上限 $\(String(format: "%.2f", budgetGovernor.dailyBudgetUSD))"
-                                : "今日估算 \(spendText) · 未设每日硬上限",
-                            badge: budgetGovernor.budgetAction == .stop ? "已熔断" : nil,
-                            badgeColor: DSTheme.danger
                         )
                     }
                 }
@@ -234,7 +227,8 @@ public struct SettingsAndExploreTabView: View {
 
                 Section("阅读与交互偏好") {
                     Toggle("消息气泡布局（关闭则为文档流）", isOn: $host.useBubbleLayout)
-                    Toggle("推理模型深度思考默认折叠", isOn: $host.collapseThinkingByDefault)
+                    Text("思考展开方式使用上方的过程展示偏好；不改变模型的推理设置。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
 
                 Section("系统诊断、DevTools 与备份") {
@@ -616,7 +610,7 @@ public struct ModelServiceSettingsView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(isSelected ? DSTheme.brand : DSTheme.surfaceSecondary)
-                .foregroundStyle(isSelected ? .white : .primary)
+                .foregroundStyle(isSelected ? DSTheme3.onAccent : .primary)
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)

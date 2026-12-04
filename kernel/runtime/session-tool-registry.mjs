@@ -339,11 +339,19 @@ export class SessionLifecycleManager {
 
   listRegisteredTools(sessionId) {
     const registry = this.sessions.get(sessionId)
-    return (registry?.listVisibleSchemas() ?? []).slice(0, 128).map((schema) => ({
-      name: String(schema.name).slice(0, 160),
-      description: String(schema.description ?? '').slice(0, 500),
-      deferred: Boolean(schema.defer_loading),
-    }))
+    if (!registry) return []
+    const visibleByName = new Map(registry.listVisibleSchemas().map((schema) => [schema.name, schema]))
+    return Array.from(registry.handles.values()).slice(0, 128).map((handle) => {
+      const visible = visibleByName.get(handle.name)
+      return {
+        toolId: String(handle.toolId).slice(0, 160),
+        name: String(handle.name).slice(0, 160),
+        description: String(handle.description ?? '').slice(0, 500),
+        deferred: Boolean(visible?.defer_loading ?? handle.deferLoading),
+        source: String(handle.source ?? 'session-dynamic').slice(0, 80),
+        removable: !handle.core,
+      }
+    }).sort((a, b) => a.name.localeCompare(b.name))
   }
 
   setForeground(sessionId) {

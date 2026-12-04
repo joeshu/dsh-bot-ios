@@ -33,3 +33,14 @@ test('stream refresh and checkpoint use byte counts without rescanning graphemes
   const view = read('UI/ChatCardsAndSheets.swift')
   assert.doesNotMatch(view, /liveStream\.(content|reasoning)\.count/)
 })
+
+test('process-first timeline expands only the active turn and uses full tool detail cards', () => {
+  const components = read('UI/ChatTimelineComponents.swift')
+  const view = read('UI/ChatView.swift')
+  const stream = read('UI/ChatCardsAndSheets.swift')
+  assert.match(components, /isCurrentTurn \|\| readingMode == "detailed"/)
+  assert.match(view, /timeline\.toolStepNumbers\[activity\.id\] != nil/)
+  assert.match(view, /ChatTimelineProcessTool\(/)
+  assert.match(stream, /isCurrentTurn: true/)
+  assert.match(stream, /ChatTimelineProcessTool\(/)
+})

@@ -137,7 +137,7 @@ struct SessionSearchResults: View {
     }
 }
 
-private struct SessionSearchContextView: View {
+struct SessionSearchContextView: View {
     @ObservedObject var host: LocalAgentHost
     let bot: BotProfile
     let sessionKey: String
@@ -149,7 +149,9 @@ private struct SessionSearchContextView: View {
     @State private var presentation: SessionHistoryPresentation?
 
     private var visible: Bool {
-        host.bots.contains { $0.id == bot.id && !$0.isPrivate }
+        guard host.bots.contains(where: { $0.id == bot.id && !$0.isPrivate }),
+              let address = host.resolveAddress(sessionKey) else { return false }
+        return address.botID == bot.id
     }
 
     private var targetMessageID: String {
@@ -200,6 +202,7 @@ private struct SessionSearchContextView: View {
                         bot: bot,
                         host: host,
                         targetMessageID: targetMessageID,
+                        targetSequence: sequence,
                         initialAddress: host.resolveAddress(sessionKey)
                     )
                 }

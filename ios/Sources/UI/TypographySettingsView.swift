@@ -287,7 +287,7 @@ public struct TypographySettingsView: View {
                     .overlay(
                         Image(systemName: "sparkles")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(DSTheme3.onAccent)
                     )
                 Text("Chief")
                     .font(settings.metaCaptionFont.weight(.semibold))

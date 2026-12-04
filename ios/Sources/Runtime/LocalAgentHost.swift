@@ -279,6 +279,19 @@ public final class LocalAgentHost: ObservableObject {
     @Published public private(set) var pluginStatus: String?
     @Published public private(set) var pluginInstallStage: String = ""
     @Published public private(set) var startupWaitingPlugins: [String] = []
+    public struct ProvisionerPackage: Identifiable, Equatable, Sendable {
+        public let name: String
+        public let version: String
+        public let description: String
+        public let category: String
+        public let riskTier: String
+        public let estimatedDiskMB: Double
+        public let installable: Bool
+        public let sha256Pinned: Bool
+        public let signerPinned: Bool
+        public var id: String { name }
+    }
+
     public struct ProvisionerReadiness: Equatable, Sendable {
         public let ready: Bool
         public let apkCatalogLoaded: Bool
@@ -286,6 +299,11 @@ public final class LocalAgentHost: ObservableObject {
         public let pluginManagerReady: Bool
         public let packageCount: Int
         public let reason: String?
+        public let alpineRelease: String?
+        public let architecture: String?
+        public let packages: [ProvisionerPackage]
+        public let sessionId: String?
+        public let provisionedPackageNames: Set<String>
     }
 
     public struct PendingProvisionApproval: Identifiable, Equatable, Sendable {
@@ -346,7 +364,7 @@ public final class LocalAgentHost: ObservableObject {
         return Array(NSOrderedSet(array: names)) as? [String] ?? names
     }
 
-    public func refreshProvisionerReadiness() async {
+    public func refreshProvisionerReadiness(sessionId: String? = nil) async {
         guard state == .ready, let rpcChannel = channel else {
             provisionerReadiness = ProvisionerReadiness(
                 ready: false,
@@ -354,23 +372,51 @@ public final class LocalAgentHost: ObservableObject {
                 installEnabled: false,
                 pluginManagerReady: false,
                 packageCount: 0,
-                reason: "引擎尚未就绪"
+                reason: "引擎尚未就绪",
+                alpineRelease: nil,
+                architecture: nil,
+                packages: [],
+                sessionId: sessionId,
+                provisionedPackageNames: []
             )
             return
         }
         do {
+            let target = sessionId ?? "main"
             let res = try await rpcChannel.request(
                 "session.tools.provisionStatus",
-                params: [:],
+                params: ["sessionId": target],
                 timeoutSeconds: 8
             )
+            let packages = (res["packages"] as? [[String: Any]] ?? []).compactMap { row -> ProvisionerPackage? in
+                guard let name = row["name"] as? String, !name.isEmpty else { return nil }
+                return ProvisionerPackage(
+                    name: name,
+                    version: row["version"] as? String ?? "",
+                    description: row["description"] as? String ?? "",
+                    category: row["category"] as? String ?? "",
+                    riskTier: row["riskTier"] as? String ?? "L2",
+                    estimatedDiskMB: row["estimatedDiskMB"] as? Double
+                        ?? (row["estimatedDiskMB"] as? Int).map { Double($0) } ?? 0,
+                    installable: row["installable"] as? Bool ?? false,
+                    sha256Pinned: row["sha256Pinned"] as? Bool ?? false,
+                    signerPinned: row["signerPinned"] as? Bool ?? false
+                )
+            }
+            let provisioned = (res["provisionedPackages"] as? [[String: Any]] ?? [])
+                .compactMap { $0["name"] as? String }
             provisionerReadiness = ProvisionerReadiness(
                 ready: res["ready"] as? Bool ?? false,
                 apkCatalogLoaded: res["apkCatalogLoaded"] as? Bool ?? false,
                 installEnabled: res["installEnabled"] as? Bool ?? false,
                 pluginManagerReady: res["pluginManagerReady"] as? Bool ?? false,
                 packageCount: res["packageCount"] as? Int ?? 0,
-                reason: res["reason"] as? String
+                reason: res["reason"] as? String,
+                alpineRelease: res["alpineRelease"] as? String,
+                architecture: res["architecture"] as? String,
+                packages: packages,
+                sessionId: res["sessionId"] as? String,
+                provisionedPackageNames: Set(provisioned)
             )
         } catch {
             provisionerReadiness = ProvisionerReadiness(
@@ -379,7 +425,12 @@ public final class LocalAgentHost: ObservableObject {
                 installEnabled: false,
                 pluginManagerReady: false,
                 packageCount: 0,
-                reason: "无法读取运行时 APK 目录状态"
+                reason: "无法读取运行时 APK 目录状态",
+                alpineRelease: nil,
+                architecture: nil,
+                packages: [],
+                sessionId: sessionId ?? "main",
+                provisionedPackageNames: []
             )
         }
     }
@@ -394,23 +445,36 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func provisionSessionTool(sessionId: String, name: String) async -> String {
-        guard let rpcChannel = channel else { return "运行时尚未就绪" }
+        await provisionSessionToolReceipt(sessionId: sessionId, name: name).message
+    }
+
+    public struct SessionToolOperationReceipt: Equatable, Sendable {
+        public let succeeded: Bool
+        public let message: String
+    }
+
+    public func provisionSessionToolReceipt(sessionId: String, name: String) async -> SessionToolOperationReceipt {
+        guard let rpcChannel = channel else { return .init(succeeded: false, message: "运行时尚未就绪") }
         do {
             let res = try await rpcChannel.request(
                 "session.tools.provision",
                 params: ["sessionId": sessionId, "name": name],
                 timeoutSeconds: 90
             )
+            guard res["sessionId"] as? String == sessionId,
+                  res["name"] as? String == name else {
+                return .init(succeeded: false, message: "装配回执与当前话题或包名不匹配")
+            }
             let status = res["status"] as? String ?? "unknown"
             if status == "mounted" {
-                return "已为当前会话热挂载 \(name)"
+                return .init(succeeded: true, message: "已为当前话题准备 \(name)")
             }
             if status == "denied" {
-                return "已取消：用户拒绝了高风险 L2 装配审批（\(name)）"
+                return .init(succeeded: false, message: "已取消：用户拒绝了高风险 L2 装配审批（\(name)）")
             }
-            return res["reason"] as? String ?? "挂载状态：\(status)"
+            return .init(succeeded: false, message: res["reason"] as? String ?? "装配未完成：\(status)")
         } catch {
-            return formatProvisionError(error, name: name)
+            return .init(succeeded: false, message: formatProvisionError(error, name: name))
         }
     }
 
@@ -726,13 +790,34 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func unmountSessionTool(sessionId: String, name: String) async -> String {
-        guard let rpcChannel = channel else { return "运行时尚未就绪" }
-        _ = try? await rpcChannel.request(
-            "session.tools.unmount",
-            params: ["sessionId": sessionId, "toolId": name],
-            timeoutSeconds: 8
-        )
-        return "已从当前会话卸载 \(name)"
+        await unmountSessionToolReceipt(sessionId: sessionId, name: name).message
+    }
+
+    public func unmountSessionToolReceipt(sessionId: String, name: String, kind: String? = nil) async -> SessionToolOperationReceipt {
+        guard let rpcChannel = channel else { return .init(succeeded: false, message: "运行时尚未就绪") }
+        do {
+            var params: [String: Any] = ["sessionId": sessionId, "toolId": name]
+            if let kind { params["kind"] = kind }
+            let res = try await rpcChannel.request(
+                "session.tools.unmount",
+                params: params,
+                timeoutSeconds: 8
+            )
+            guard res["ok"] as? Bool == true,
+                  res["sessionId"] as? String == sessionId,
+                  res["toolId"] as? String == name else {
+                return .init(succeeded: false, message: "卸载未收到当前话题的有效回执")
+            }
+            guard res["removed"] as? Bool == true else {
+                return .init(succeeded: false, message: "当前话题没有装配 \(name)")
+            }
+            if let kind, res["kind"] as? String != kind {
+                return .init(succeeded: false, message: "卸载回执类型与请求不匹配")
+            }
+            return .init(succeeded: true, message: "已从当前话题解除 \(name)")
+        } catch {
+            return .init(succeeded: false, message: "卸载失败：\(error.localizedDescription)")
+        }
     }
 
     public func respondToApprovalWithLease(id: String) async {
@@ -850,55 +935,65 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func fetchUsageLedgerSummary(dimension: String) async -> (buckets: [LedgerUsageBucket], totalTokens: Int, totalCostUsd: Double, budget: LedgerBudgetSnapshot?) {
-        guard let res = try? await channel?.request("usage.ledger.summary", params: ["dimension": dimension], timeoutSeconds: 10) else {
-            return ([], 0, 0, nil)
+    public func fetchUsageLedgerSummary(dimension: String) async -> (buckets: [LedgerUsageBucket], totalTokens: Int, totalCostUsd: Double, budget: LedgerBudgetSnapshot?, available: Bool) {
+        let generation = runtimeGeneration
+        guard let channel, let res = try? await channel.request("usage.ledger.summary", params: ["dimension": dimension], timeoutSeconds: 10),
+              generation == runtimeGeneration, let rawRows = res["rows"] as? [[String: Any]],
+              let totals = res["totals"] as? [String: Any], let totalTokens = totals["totalTokens"] as? Int,
+              let totalCostUsd = totals["costUsd"] as? Double, totalTokens >= 0, totalCostUsd.isFinite, totalCostUsd >= 0 else {
+            return ([], 0, 0, nil, false)
         }
-        let rows = (res["rows"] as? [[String: Any]] ?? []).map { r in
-            LedgerUsageBucket(
-                bucket: r["bucket"] as? String ?? "-",
-                calls: r["calls"] as? Int ?? 0,
-                inputTokens: r["inputTokens"] as? Int ?? 0,
-                cacheReadTokens: r["cacheReadTokens"] as? Int ?? 0,
-                outputTokens: r["outputTokens"] as? Int ?? 0,
-                totalTokens: r["totalTokens"] as? Int ?? 0,
-                costUsd: r["costUsd"] as? Double ?? 0
-            )
+        let rows = rawRows.compactMap { r -> LedgerUsageBucket? in
+            guard let bucket = r["bucket"] as? String,
+                  let calls = Self.nonnegativeUsageCount(r["calls"]),
+                  let inputTokens = Self.nonnegativeUsageCount(r["inputTokens"]),
+                  let cacheReadTokens = Self.nonnegativeUsageCount(r["cacheReadTokens"]),
+                  let outputTokens = Self.nonnegativeUsageCount(r["outputTokens"]),
+                  let tokens = Self.nonnegativeUsageCount(r["totalTokens"]),
+                  let costUsd = Self.nonnegativeUsageAmount(r["costUsd"]) else { return nil }
+            return LedgerUsageBucket(bucket: bucket, calls: calls, inputTokens: inputTokens,
+                                     cacheReadTokens: cacheReadTokens, outputTokens: outputTokens,
+                                     totalTokens: tokens, costUsd: costUsd)
         }
-        let totals = res["totals"] as? [String: Any] ?? [:]
-        let totalTokens = totals["totalTokens"] as? Int ?? 0
-        let totalCostUsd = totals["costUsd"] as? Double ?? 0
-        let budgetRes = try? await channel?.request("usage.budget.get", params: [:], timeoutSeconds: 8)
-        let budget = budgetRes.map { b in
-            LedgerBudgetSnapshot(
-                status: b["status"] as? String ?? "ok",
-                dailySpendUsd: b["dailySpendUsd"] as? Double ?? 0,
-                monthlySpendUsd: b["monthlySpendUsd"] as? Double ?? 0,
-                dailyBudgetUsd: b["dailyBudgetUsd"] as? Double ?? 0,
-                monthlyBudgetUsd: b["monthlyBudgetUsd"] as? Double ?? 0,
-                blockOnExceed: b["blockOnExceed"] as? Bool ?? false,
-                message: b["message"] as? String
-            )
-        }
-        return (rows, totalTokens, totalCostUsd, budget)
+        guard rows.count == rawRows.count else { return ([], 0, 0, nil, false) }
+        let budgetRes = try? await channel.request("usage.budget.get", params: [:], timeoutSeconds: 8)
+        let budget = budgetRes.flatMap(Self.decodeUsageBudget)
+        guard generation == runtimeGeneration else { return ([], 0, 0, nil, false) }
+        return (rows, totalTokens, totalCostUsd, budget, true)
     }
 
     public func saveUsageBudget(dailyUsd: Double, monthlyUsd: Double, blockOnExceed: Bool) async -> LedgerBudgetSnapshot? {
+        let generation = runtimeGeneration
+        guard dailyUsd.isFinite, monthlyUsd.isFinite, dailyUsd >= 0, monthlyUsd >= 0 else { return nil }
         guard let res = try? await channel?.request(
             "usage.budget.set",
             params: ["dailyBudgetUsd": dailyUsd, "monthlyBudgetUsd": monthlyUsd, "blockOnExceed": blockOnExceed],
             timeoutSeconds: 8
         ),
-        let b = res["status"] as? [String: Any] else { return nil }
-        return LedgerBudgetSnapshot(
-            status: b["status"] as? String ?? "ok",
-            dailySpendUsd: b["dailySpendUsd"] as? Double ?? 0,
-            monthlySpendUsd: b["monthlySpendUsd"] as? Double ?? 0,
-            dailyBudgetUsd: b["dailyBudgetUsd"] as? Double ?? dailyUsd,
-            monthlyBudgetUsd: b["monthlyBudgetUsd"] as? Double ?? monthlyUsd,
-            blockOnExceed: b["blockOnExceed"] as? Bool ?? blockOnExceed,
-            message: b["message"] as? String
-        )
+        generation == runtimeGeneration, let b = res["status"] as? [String: Any] else { return nil }
+        return Self.decodeUsageBudget(b)
+    }
+
+    private static func nonnegativeUsageCount(_ value: Any?) -> Int? {
+        guard let count = value as? Int, count >= 0 else { return nil }
+        return count
+    }
+
+    private static func nonnegativeUsageAmount(_ value: Any?) -> Double? {
+        guard let amount = value as? Double, amount.isFinite, amount >= 0 else { return nil }
+        return amount
+    }
+
+    private static func decodeUsageBudget(_ fields: [String: Any]) -> LedgerBudgetSnapshot? {
+        guard let status = fields["status"] as? String, ["ok", "warn", "block"].contains(status),
+              let dailySpend = nonnegativeUsageAmount(fields["dailySpendUsd"]),
+              let monthlySpend = nonnegativeUsageAmount(fields["monthlySpendUsd"]),
+              let dailyBudget = nonnegativeUsageAmount(fields["dailyBudgetUsd"]),
+              let monthlyBudget = nonnegativeUsageAmount(fields["monthlyBudgetUsd"]),
+              let blockOnExceed = fields["blockOnExceed"] as? Bool else { return nil }
+        return LedgerBudgetSnapshot(status: status, dailySpendUsd: dailySpend, monthlySpendUsd: monthlySpend,
+                                    dailyBudgetUsd: dailyBudget, monthlyBudgetUsd: monthlyBudget,
+                                    blockOnExceed: blockOnExceed, message: fields["message"] as? String)
     }
 
     public func listLLMProviders() async -> [LLMProviderRecord] {
@@ -4402,6 +4497,39 @@ public final class LocalAgentHost: ObservableObject {
         try await task.value
     }
 
+    public func loadSessionHistory(around sequence: Int, sessionId rawId: String) async throws {
+        guard sequence >= 0, let address = resolveAddress(rawId),
+              bot(for: address)?.isPrivate == false else {
+            throw IPCFrameError.channelClosed
+        }
+        let id = address.canonicalSessionId
+        if let pending = historyLoads[id] { try await pending.value }
+        guard let rpc = rpc() else { throw IPCFrameError.channelClosed }
+        let epoch = UUID()
+        let generation = runtimeGeneration
+        historyEpochs[id] = epoch
+        loadingHistoryIDs.insert(id)
+        let task = Task { @MainActor in
+            defer {
+                if self.historyEpochs[id] == epoch {
+                    self.historyLoads.removeValue(forKey: id)
+                    self.loadingHistoryIDs.remove(id)
+                }
+            }
+            let response = try await rpc.request(
+                "session.history.page", params: ["sessionId": id, "aroundSeq": sequence], timeoutSeconds: 15
+            )
+            try Task.checkCancellation()
+            guard self.historyEpochs[id] == epoch, self.runtimeGeneration == generation,
+                  Self.decodeHistoryMessages(response, sessionId: id).contains(where: { $0.sequence == sequence }) else {
+                throw IPCFrameError.invalidJSON
+            }
+            self.mergeHistoryPage(response, sessionId: id)
+        }
+        historyLoads[id] = task
+        try await task.value
+    }
+
     private func invalidateChatRepair(_ sessionId: String) {
         chatRepairTokens.removeValue(forKey: sessionId)
         pendingChatRepairRanges.removeValue(forKey: sessionId)
@@ -4634,16 +4762,16 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     func searchSessionContext(botId: String, sequence: Int) async throws -> [ChatMessageItem] {
-        guard bots.contains(where: { $0.id == botId && !$0.isPrivate }), let rpc = rpc() else {
-            throw IPCFrameError.channelClosed
-        }
+        guard let address = resolveAddress(botId), self.bot(for: address)?.isPrivate == false,
+              let rpc = rpc() else { throw IPCFrameError.channelClosed }
+        let session = address.canonicalSessionId
         let generation = runtimeGeneration
-        let response = try await rpc.request("session.search.context", params: ["sessionId": botId, "sequence": sequence])
+        let response = try await rpc.request("session.search.context", params: ["sessionId": session, "sequence": sequence])
         try Task.checkCancellation()
-        guard generation == runtimeGeneration, bots.contains(where: { $0.id == botId && !$0.isPrivate }) else {
+        guard generation == runtimeGeneration, self.bot(for: address)?.isPrivate == false else {
             throw IPCFrameError.invalidJSON
         }
-        return Self.decodeHistoryMessages(response, sessionId: botId)
+        return Self.decodeHistoryMessages(response, sessionId: session)
     }
 
     func loadHistoryToolActivityPage(_ activity: DSHToolActivity, argumentsFrom: Int = 0,
@@ -5499,9 +5627,14 @@ public final class LocalAgentHost: ObservableObject {
                 let closedCount = await ARM64GuestPTYAgentSessions.shared.closeAll()
                 return ["closedCount": closedCount]
             case "status":
+                #if DSBOT_ISH_RUNTIME_ENABLED
                 let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
                 let persistent = await ARM64GuestPTYAgentSessions.shared.list().count
                 return ["activePTY": slots.active, "maxPTY": slots.max, "persistentSessions": persistent]
+                #else
+                throw NSError(domain: "DSBotTerminal", code: 501,
+                    userInfo: [NSLocalizedDescriptionKey: "此构建未启用 iSH 运行时。"])
+                #endif
             case "apk_install":
                 let pkgs = (params["packages"] as? [String]) ?? HostAlpineAPKInstaller.defaultToolboxPackages
                 let wsFiles = await MainActor.run {
@@ -6299,7 +6432,11 @@ public final class LocalAgentHost: ObservableObject {
                     ctx.committedReasoningBytes = ctx.streamState.reasoningByteCount
                     ctx.durability.record(sequence: sequence, content: ctx.committedContentBytes,
                                           reasoning: ctx.committedReasoningBytes)
-                    if let committedMessage { self.upsertChronologicalMessage(committedMessage) }
+                    if let committedMessage {
+                        ctx.streamState.sealLastSegmentIfNeeded()
+                        ChatPresentationState.shared.adopt(stream: ctx.streamState, message: committedMessage)
+                        self.upsertChronologicalMessage(committedMessage)
+                    }
                     ctx.streamState.retireCommittedPresentation()
                     if !self.chronologicalStreamingSessions.contains(sessionId) {
                         self.chronologicalStreamingSessions.insert(sessionId)
