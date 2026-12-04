@@ -64,7 +64,7 @@ public struct DiagnosticsDashboardView: View {
                         Spacer()
                         DSStatusBadge(
                             eng.status,
-                            color: eng.status == "running" ? DSTheme3.activeTeal : DSTheme3.brandAdaptive
+                            color: eng.status == "running" ? DS.Color.statusRunning : DS.Color.accent
                         )
                     }
                 }
@@ -73,9 +73,9 @@ public struct DiagnosticsDashboardView: View {
             Section("内存占用曲线与 Jetsam 风险（v4 仲裁器实测）") {
                 HStack {
                     Text(String(format: "当前占用 %.0f MB · 可用 %.0f MB", memoryGovernor.snapshot.physFootprintMB, memoryGovernor.snapshot.availableMB))
-                        .font(DSTheme3.monoFootnote)
+                        .font(DS.Font.monoFootnote)
                     Spacer()
-                    DSStatusBadge(memoryGovernor.tier.displayName, color: memoryGovernor.tier == .critical ? DSTheme3.dangerCrimson : DSTheme3.activeTeal)
+                    DSStatusBadge(memoryGovernor.tier.displayName, color: memoryGovernor.tier == .critical ? DS.Color.statusDanger : DS.Color.statusRunning)
                 }
 
                 if !memorySeries.isEmpty {
@@ -84,7 +84,7 @@ public struct DiagnosticsDashboardView: View {
                             x: .value("采样", pt.id),
                             y: .value("占用 MB", pt.footprintMB)
                         )
-                        .foregroundStyle(DSTheme3.brandAdaptive)
+                        .foregroundStyle(DS.Color.accent)
                     }
                     .frame(height: 160)
                     .padding(.vertical, 4)
@@ -119,8 +119,8 @@ public struct DiagnosticsDashboardView: View {
                             }
                             Spacer()
                             Text("\(stat.avgDurationMs) ms")
-                                .font(DSTheme3.monoFootnote)
-                                .foregroundStyle(DSTheme3.brandAdaptive)
+                                .font(DS.Font.monoFootnote)
+                                .foregroundStyle(DS.Color.accent)
                         }
                     }
                 }
@@ -135,7 +135,7 @@ public struct DiagnosticsDashboardView: View {
                             HStack {
                                 Text("[\(err.source)] \(err.message)")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DSTheme3.dangerCrimson)
+                                    .foregroundStyle(DS.Color.statusDanger)
                                 Spacer()
                                 Image(systemName: expandedErrorIDs.contains(err.id) ? "chevron.up" : "chevron.down")
                                     .font(.caption2)
@@ -143,7 +143,7 @@ public struct DiagnosticsDashboardView: View {
                             }
                             if expandedErrorIDs.contains(err.id), !err.detail.isEmpty {
                                 Text(err.detail)
-                                    .font(DSTheme3.monoFootnote)
+                                    .font(DS.Font.monoFootnote)
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -165,7 +165,7 @@ public struct DiagnosticsDashboardView: View {
                     }
                 }
                 if let statusBanner {
-                    Text(statusBanner).font(.caption).foregroundStyle(DSTheme3.activeTeal)
+                    Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning)
                 }
             }
         }
@@ -177,7 +177,7 @@ public struct DiagnosticsDashboardView: View {
             NavigationStack {
                 ScrollView {
                     Text(exportedBundle?.content ?? "")
-                        .font(DSTheme3.monoFootnote)
+                        .font(DS.Font.monoFootnote)
                         .textSelection(.enabled)
                         .padding()
                 }

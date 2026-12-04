@@ -32,14 +32,14 @@ public struct AppSelfCheckView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 12) {
-                        summaryPill("通过", count: store.passCount, color: DSTheme.success)
-                        summaryPill("警告", count: store.warnCount, color: DSTheme.warning)
-                        summaryPill("失败", count: store.failCount, color: DSTheme.danger)
+                        summaryPill("通过", count: store.passCount, color: DS.Color.statusSuccess)
+                        summaryPill("警告", count: store.warnCount, color: DS.Color.statusWarning)
+                        summaryPill("失败", count: store.failCount, color: DS.Color.statusDanger)
                         Spacer()
                     }
                     if store.isRunning {
                         ProgressView(value: store.progress, total: 1.0)
-                            .tint(DSTheme.brand)
+                            .tint(DS.Color.accent)
                         Text(store.currentStepLabel)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -93,14 +93,14 @@ public struct AppSelfCheckView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(DSTheme.warning)
+                    .tint(DS.Color.statusWarning)
                     .font(.caption.weight(.semibold))
                 }
 
                 if let copiedBanner {
                     Text(copiedBanner)
                         .font(.caption)
-                        .foregroundStyle(DSTheme.success)
+                        .foregroundStyle(DS.Color.statusSuccess)
                 }
             } header: {
                 Text("自检概览与操作")
@@ -168,10 +168,10 @@ public struct AppSelfCheckView: View {
 
     private func statusColor(_ status: SelfCheckStatus) -> Color {
         switch status {
-        case .pass: return DSTheme.success
-        case .warn: return DSTheme.warning
-        case .fail: return DSTheme.danger
-        case .running: return DSTheme.brand
+        case .pass: return DS.Color.statusSuccess
+        case .warn: return DS.Color.statusWarning
+        case .fail: return DS.Color.statusDanger
+        case .running: return DS.Color.accent
         case .pending: return .secondary
         }
     }

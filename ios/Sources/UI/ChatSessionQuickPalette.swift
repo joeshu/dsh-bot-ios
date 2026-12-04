@@ -1,136 +1,477 @@
 import SwiftUI
 
-/// Local composer affordance. Selection routes through the existing session dispatcher,
-/// which rechecks topic/permission state rather than granting access in this view.
+/// DesignSystem 4.0 Spotlight 2.0 Command Center.
+/// Floating Liquid Glass overlay above the composer with:
+/// - Recent & live status quick-control bar (`计划`, `沙盒`, `模型`)
+/// - 4-category filter chips + Chinese/English/Pinyin 3-mode fuzzy search
+/// - Inline drill-down for `/model`, `/permission`, and `/file` without breaking typing flow
+/// - Guaranteed >= 4 rows visible without keyboard clipping
 struct ChatSessionQuickPalette: View {
+    enum Drilldown: Equatable {
+        case model
+        case permission
+        case file
+    }
+
     let groups: [ChatSessionMenu.Group]
     let onDismiss: () -> Void
     let onSelect: (ChatSessionAction) -> Void
 
+    var selectedCategory: Binding<ChatSessionMenu.SpotlightCategory>? = nil
+    var currentModel: String = ""
+    var permissionMode: String = "ask"
+    var permissionModeLabel: String = "标准审批"
+    var planEnabled: Bool = false
+    var toolCount: Int = 0
+    var stepCount: Int = 0
+    var recentModels: [String] = []
+    var recentWorkspaceFiles: [String] = []
+    var onQuickSelectModel: ((String) -> Void)? = nil
+    var onQuickSelectPermission: ((String) -> Void)? = nil
+    var onQuickAttachFile: ((String) -> Void)? = nil
+    var onExpandFullSheet: (() -> Void)? = nil
+
+    @State private var localCategory: ChatSessionMenu.SpotlightCategory = .all
+    @State private var activeDrilldown: Drilldown? = nil
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var activeCategory: ChatSessionMenu.SpotlightCategory {
+        selectedCategory?.wrappedValue ?? localCategory
+    }
+
+    private func setCategory(_ category: ChatSessionMenu.SpotlightCategory) {
+        if let selectedCategory {
+            selectedCategory.wrappedValue = category
+        } else {
+            localCategory = category
+        }
+        DSHaptics.impact(.soft)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("会话快捷入口")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭会话快捷入口")
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 4)
+            headerBar
 
-            if groups.isEmpty {
-                Text("没有匹配的快捷入口")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
+            if let drilldown = activeDrilldown {
+                drilldownContent(drilldown)
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             } else {
-                ViewThatFits(in: .vertical) {
-                    rows.fixedSize(horizontal: false, vertical: true)
-                    ScrollView { rows }
-                        .scrollDismissesKeyboard(.never)
+                quickStatusStrip
+                categoryChipsStrip
+
+                if groups.isEmpty {
+                    Text("没有匹配的会话指令（支持英文、中文或拼音首字母）")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, DS.Space.md)
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        rows
+                    }
+                    .scrollDismissesKeyboard(.never)
+                    .frame(maxHeight: verticalSize == .compact ? 156 : (dynamicType.isAccessibilitySize ? 240 : 260))
+                    .padding(.bottom, DS.Space.xs)
                 }
-                .frame(maxHeight: verticalSize == .compact ? 104 : (dynamicType.isAccessibilitySize ? 236 : 340))
-                .padding(.bottom, 8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DSTheme.surfaceSecondary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                 .allowsHitTesting(false)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
+        .padding(.horizontal, DS.Space.sm)
+        .padding(.bottom, DS.Space.xs)
+        .animation(reduceMotion ? nil : DS.Motion.micro, value: activeDrilldown)
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: DS.Space.xs) {
+            if activeDrilldown != nil {
+                Button {
+                    withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                        activeDrilldown = nil
+                    }
+                    DSHaptics.impact(.soft)
+                } label: {
+                    Label("返回指令", systemImage: "chevron.left")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.accent)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "command")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.Color.accent)
+                Text("会话指令中心")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .accessibilityAddTraits(.isHeader)
+            }
+
+            Spacer(minLength: 4)
+
+            if verticalSize == .compact, let onExpandFullSheet {
+                Button(action: onExpandFullSheet) {
+                    Text("全屏")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.accent)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 32)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+            .accessibilityLabel("关闭会话快捷入口")
+        }
+        .padding(.leading, DS.Space.md)
+        .padding(.trailing, DS.Space.xs)
+        .frame(height: 36)
+    }
+
+    private var quickStatusStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DS.Space.xs) {
+                Button {
+                    DSHaptics.impact(.soft)
+                    onSelect(.plan)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "list.bullet.clipboard")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(planEnabled ? "计划: 开" : "计划: 关")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(planEnabled ? Color.white : DS.Color.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(planEnabled ? DS.Color.accent : DS.Color.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                }
+                .buttonStyle(.plain)
+
+                if !currentModel.isEmpty {
+                    Button {
+                        if onQuickSelectModel != nil && !recentModels.isEmpty {
+                            activeDrilldown = .model
+                        } else {
+                            onSelect(.model)
+                        }
+                        DSHaptics.impact(.soft)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 10.5, weight: .medium))
+                            Text(ToolIntentPresenter.shortModelName(currentModel))
+                                .font(.system(size: 11, weight: .medium))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .background(DS.Color.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    if onQuickSelectPermission != nil {
+                        activeDrilldown = .permission
+                    } else {
+                        onSelect(.settings)
+                    }
+                    DSHaptics.impact(.soft)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .font(.system(size: 10.5, weight: .medium))
+                        Text(permissionModeLabel)
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(DS.Color.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, DS.Space.sm)
+        }
+        .padding(.bottom, DS.Space.xs)
+    }
+
+    private var categoryChipsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DS.Space.xs) {
+                ForEach(ChatSessionMenu.SpotlightCategory.allCases) { cat in
+                    let selected = (cat == activeCategory)
+                    Button {
+                        setCategory(cat)
+                    } label: {
+                        Text(cat.rawValue)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkTertiary)
+                            .padding(.horizontal, 9)
+                            .frame(height: 24)
+                            .background(selected ? DS.Color.accentSoft : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, DS.Space.sm)
+        }
+        .padding(.bottom, DS.Space.xs)
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
             ForEach(groups) { group in
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(group.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
                         .accessibilityAddTraits(.isHeader)
-                        .padding(.leading, 4)
+                        .padding(.leading, 6)
+                        .padding(.top, 2)
                     ForEach(group.entries) { item in
                         row(item)
                     }
                 }
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, DS.Space.sm)
     }
 
     private func row(_ item: ChatSessionMenu.Entry) -> some View {
         Button {
             guard item.enabled else { return }
-            onSelect(item.action)
+            if item.action == .model, onQuickSelectModel != nil, !recentModels.isEmpty {
+                activeDrilldown = .model
+                DSHaptics.impact(.soft)
+            } else if item.action == .settings, onQuickSelectPermission != nil {
+                activeDrilldown = .permission
+                DSHaptics.impact(.soft)
+            } else if item.action == .attachFile, onQuickAttachFile != nil, !recentWorkspaceFiles.isEmpty {
+                activeDrilldown = .file
+                DSHaptics.impact(.soft)
+            } else {
+                onSelect(item.action)
+            }
         } label: {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: DS.Space.xs) {
                 Image(systemName: item.icon)
-                    .foregroundStyle(DSTheme.brand)
-                    .frame(width: 24)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(item.enabled ? DS.Color.accent : DS.Color.inkTertiary)
+                    .frame(width: 24, height: 24)
+                    .background(DS.Color.accentSoft.opacity(item.enabled ? 1 : 0.4), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
+
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(DS.Color.inkPrimary)
                     if let subtitle = supportingText(for: item) {
                         Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if dynamicType.isAccessibilitySize, let command = item.command {
-                        Text(command).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .font(.system(size: 11))
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
+
                 Spacer(minLength: 4)
+
+                if let badge = liveBadge(for: item.action) {
+                    Text(badge)
+                        .font(DS.Font.microBadge)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(DS.Color.surface, in: Capsule())
+                }
+
                 if !dynamicType.isAccessibilitySize, let command = item.command {
                     Text(command)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color.secondary.opacity(0.08), in: Capsule())
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                         .accessibilityHidden(true)
                 }
+
                 Image(systemName: "chevron.forward")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .frame(minHeight: 44)
+            .padding(.horizontal, DS.Space.xs)
+            .padding(.vertical, 4)
+            .frame(minHeight: 38)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
-            .opacity(item.enabled ? 1 : 0.5)
+            .opacity(item.enabled ? 1 : 0.48)
         }
         .buttonStyle(.plain)
+        .frame(minHeight: DS.Space.minTap)
         .disabled(!item.enabled)
         .accessibilityIdentifier("chat.sessions.quick.\(item.action.rawValue)")
+    }
+
+    @ViewBuilder
+    private func drilldownContent(_ drilldown: Drilldown) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            switch drilldown {
+            case .model:
+                Text("快速切换当前话题模型")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
+                ForEach(recentModels.prefix(4), id: \.self) { model in
+                    Button {
+                        onQuickSelectModel?(model)
+                        DSHaptics.impact(.light)
+                        onDismiss()
+                    } label: {
+                        HStack {
+                            Text(model)
+                                .font(.system(size: 13, weight: model == currentModel ? .semibold : .regular))
+                                .foregroundStyle(DS.Color.inkPrimary)
+                            Spacer()
+                            if model == currentModel {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(DS.Color.accent)
+                            }
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .frame(minHeight: 38)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("查看全部模型与服务商…") {
+                    activeDrilldown = nil
+                    onSelect(.model)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.Color.accent)
+                .frame(minHeight: 36)
+
+            case .permission:
+                Text("切换当前 Bot 审批与沙盒档位")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
+                let modes: [(String, String, String)] = [
+                    ("ask", "标准审批", "写入与执行均需逐次确认"),
+                    ("autoReview", "沙盒免打扰", "安全读/沙盒自动放行，终端仍逐条审批"),
+                    ("readOnly", "只读保护", "禁止工作区写入与终端执行"),
+                ]
+                ForEach(modes, id: \.0) { mode in
+                    Button {
+                        onQuickSelectPermission?(mode.0)
+                        DSHaptics.impact(.light)
+                        onDismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(mode.1).font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.inkPrimary)
+                                Text(mode.2).font(.system(size: 11)).foregroundStyle(DS.Color.inkTertiary)
+                            }
+                            Spacer()
+                            if permissionMode == mode.0 {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(DS.Color.accent)
+                            }
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, 6)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("打开完整模式与审批设置…") {
+                    activeDrilldown = nil
+                    onSelect(.settings)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.Color.accent)
+                .frame(minHeight: 36)
+
+            case .file:
+                Text("最近工作区文件（点按直接附加）")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkTertiary)
+                ForEach(recentWorkspaceFiles.prefix(4), id: \.self) { path in
+                    Button {
+                        onQuickAttachFile?(path)
+                        DSHaptics.impact(.light)
+                        onDismiss()
+                    } label: {
+                        HStack(spacing: DS.Space.xs) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 12))
+                                .foregroundStyle(DS.Color.accent)
+                            Text(path)
+                                .font(DS.Font.metaMono)
+                                .foregroundStyle(DS.Color.inkPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("附加")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DS.Color.accent)
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .frame(minHeight: 38)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("从系统文件选择器浏览…") {
+                    activeDrilldown = nil
+                    onSelect(.attachFile)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.Color.accent)
+                .frame(minHeight: 36)
+            }
+        }
+        .padding(.horizontal, DS.Space.sm)
+        .padding(.bottom, DS.Space.sm)
+    }
+
+    private func liveBadge(for action: ChatSessionAction) -> String? {
+        switch action {
+        case .plan: return planEnabled ? "已开" : nil
+        case .model: return currentModel.isEmpty ? nil : ToolIntentPresenter.shortModelName(currentModel)
+        case .settings: return permissionModeLabel
+        case .tools: return toolCount > 0 ? "\(toolCount) 个" : nil
+        case .trace: return stepCount > 0 ? "\(stepCount) 步" : nil
+        default: return nil
+        }
     }
 
     private func supportingText(for item: ChatSessionMenu.Entry) -> String? {
         if let reason = item.disabledReason { return reason }
         switch item.action {
-        case .plan, .summarize: return item.subtitle
+        case .plan, .summarize, .reviewTemplate, .fixTemplate, .explainTemplate, .compact:
+            return item.subtitle
         case .model: return "仅当前话题"
         default: return nil
         }

@@ -15,6 +15,8 @@ public struct SettingsAndExploreTabView: View {
     @ObservedObject private var typography = DSTypographySettings.shared
     @State private var keyConfigured = false
     @AppStorage("dsbot.timeline.readingMode") private var timelineReadingMode = "standard"
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -29,13 +31,30 @@ public struct SettingsAndExploreTabView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            List {
+        if horizontalSize == .regular && !dynamicType.isAccessibilitySize {
+            NavigationSplitView {
+                settingsList
+                    .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 360)
+            } detail: {
+                NavigationStack {
+                    ProviderSettingsView(host: host)
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationStack {
+                settingsList
+            }
+        }
+    }
+
+    private var settingsList: some View {
+        List {
                 if safeModeGuard.isSafeModeRequested || host.isDSHRecoveryMode {
                     Section {
                         DSBannerCard(
                             icon: "shield.lefthalf.filled.badge.checkmark",
-                            tint: DSTheme.warning,
+                            tint: DS.Color.statusWarning,
                             message: "当前处于安全恢复模式（第三方插件已暂停），可先排查或禁用异常插件后重启恢复。",
                             actionTitle: "重置并重启"
                         ) {
@@ -55,11 +74,11 @@ public struct SettingsAndExploreTabView: View {
                     } label: {
                         settingsRow(
                             icon: "checkmark.shield.fill",
-                            color: DSTheme.success,
+                            color: DS.Color.statusSuccess,
                             title: "普通自检",
                             subtitle: "本地检查引擎、Web 工作台、插件、iSH、内存、权限与网络（不调用模型）",
                             badge: "本地",
-                            badgeColor: DSTheme.success
+                            badgeColor: DS.Color.statusSuccess
                         )
                     }
 
@@ -68,11 +87,11 @@ public struct SettingsAndExploreTabView: View {
                     } label: {
                         settingsRow(
                             icon: "cpu.fill",
-                            color: DSTheme.brand,
+                            color: DS.Color.accent,
                             title: "AI 模型自检",
                             subtitle: "仅探测你已配置的端点与模型（极小提示词、首字延迟、流式与清洗）",
                             badge: "模型",
-                            badgeColor: DSTheme.brand
+                            badgeColor: DS.Color.accent
                         )
                     }
 
@@ -87,49 +106,34 @@ public struct SettingsAndExploreTabView: View {
                     Text("按需手动触发，绝不启动自动运行、不后台定时、不弹窗申请权限，并支持一键复制脱敏 Markdown 诊断报告。")
                 }
 
-                Section("会话阅读") {
-                    Picker("过程展示", selection: $timelineReadingMode) {
-                        Text("标准 · 思考预览").tag("standard")
-                        Text("简洁 · 折叠思考").tag("compact")
-                        Text("详细 · 展开思考").tag("detailed")
-                    }
-                    Text("只调整展示，不改变工具权限。已打开的会话保留当前展开选择。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                Section("高频核心配置") {
-                    NavigationLink {
-                        TypographySettingsView()
-                    } label: {
-                        settingsRow(
-                            icon: "textformat.size",
-                            color: .purple,
-                            title: "外观与各构件字体",
-                            subtitle: typography.summaryLabel,
-                            badge: "自定义",
-                            badgeColor: .purple
-                        )
-                    }
+                // 第 1 组 · 模型与智能体
+                Section("模型与智能体") {
                     NavigationLink {
                         ProviderSettingsView(host: host)
                     } label: {
                         settingsRow(
                             icon: "cpu.fill",
-                            color: keyConfigured ? DSTheme.success : DSTheme.warning,
+                            color: keyConfigured ? DS.Color.statusSuccess : DS.Color.statusWarning,
                             title: "模型服务、厂商与凭据",
                             subtitle: host.usesOfficialModels ? "DeepSeek 官方 · 支持多厂商一键切换" : host.apiBaseURL,
                             badge: keyConfigured ? "已保存密钥" : "待配置",
-                            badgeColor: keyConfigured ? DSTheme.success : DSTheme.warning
+                            badgeColor: keyConfigured ? DS.Color.statusSuccess : DS.Color.statusWarning
                         )
                     }
+
                     NavigationLink {
-                        UsageDashboardView(host: host)
+                        ImageGenSettingsView()
                     } label: {
-                        Label("Token 用量、成本图表与日/月预算", systemImage: "chart.bar.xaxis")
-                    }
-                    NavigationLink {
-                        SessionOrganizerView(host: host)
-                    } label: {
-                        Label("会话文件夹、标签与导出", systemImage: "folder.badge.gearshape")
+                        settingsRow(
+                            icon: "wand.and.stars",
+                            color: .purple,
+                            title: "智能体生图（ImageGen）",
+                            subtitle: imageGenStore.application == .active
+                                ? "运行中：\(imageGenStore.defaultProvider.title) · 多提供方与 ComfyUI"
+                                : (imageGenStore.waitingForRestart ? "已保存，等待应用" : "多提供方与 ComfyUI"),
+                            badge: nil,
+                            badgeColor: DS.Color.accent
+                        )
                     }
 
                     NavigationLink {
@@ -143,24 +147,7 @@ public struct SettingsAndExploreTabView: View {
                                 ? "已安装 \(host.installedPlugins.count) 个插件 · 红队工具 \(host.redteamStatus.toolCount) 项"
                                 : "已启用 \(activePluginCount) / \(host.installedPlugins.count) 个 Cordis 插件",
                             badge: hasPendingPluginRestart ? "需重启" : (host.redteamModeEnabled ? "红队就绪" : nil),
-                            badgeColor: hasPendingPluginRestart ? DSTheme.warning : DSTheme.danger
-                        )
-                    }
-                }
-
-                Section("智能体全局能力与策略") {
-                    NavigationLink {
-                        ImageGenSettingsView()
-                    } label: {
-                        settingsRow(
-                            icon: "wand.and.stars",
-                            color: .purple,
-                            title: "智能体生图（ImageGen）",
-                            subtitle: imageGenStore.application == .active
-                                ? "运行中：\(imageGenStore.defaultProvider.title) · 多提供方与 ComfyUI"
-                                : (imageGenStore.waitingForRestart ? "已保存，等待应用" : "多提供方与 ComfyUI"),
-                            badge: nil,
-                            badgeColor: DSTheme.brand
+                            badgeColor: hasPendingPluginRestart ? DS.Color.statusWarning : DS.Color.statusDanger
                         )
                     }
 
@@ -169,7 +156,7 @@ public struct SettingsAndExploreTabView: View {
                     } label: {
                         capabilityRow(
                             icon: "person.2.fill",
-                            color: DSTheme.brand,
+                            color: DS.Color.accent,
                             title: "子智能体 (Subagent)",
                             subtitle: "递归深度 \(host.subagentMaxDepth) · 并行上限 \(host.subagentMaxActive)",
                             enabled: host.subagentEnabled
@@ -211,7 +198,67 @@ public struct SettingsAndExploreTabView: View {
                             enabled: host.autoReviewEnabled
                         )
                     }
+                }
 
+                // 第 2 组 · 外观与排版
+                Section("外观与排版") {
+                    NavigationLink {
+                        TypographySettingsView()
+                    } label: {
+                        settingsRow(
+                            icon: "textformat.size",
+                            color: .purple,
+                            title: "外观与各构件字体",
+                            subtitle: typography.summaryLabel,
+                            badge: "三档预设",
+                            badgeColor: .purple
+                        )
+                    }
+
+                    Picker("默认过程展示", selection: $timelineReadingMode) {
+                        Text("标准 · 思考预览").tag("standard")
+                        Text("简洁 · 折叠思考").tag("compact")
+                        Text("详细 · 展开思考").tag("detailed")
+                    }
+
+                    Toggle("消息气泡布局（关闭则为文档流）", isOn: $host.useBubbleLayout)
+
+                    Text("只调整展示密度与排版，不改变工具权限或模型推理设置。")
+                        .font(.footnote)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                }
+
+                // 第 3 组 · 安全、用量与备份
+                Section("安全、用量与备份") {
+                    NavigationLink {
+                        PrivacyCenterView(host: host)
+                    } label: {
+                        Label("安全与隐私中心（脱敏预览与权限审计）", systemImage: "hand.raised.shield.fill")
+                    }
+                    NavigationLink {
+                        UsageDashboardView(host: host)
+                    } label: {
+                        Label("Token 用量、成本图表与日/月预算", systemImage: "chart.bar.xaxis")
+                    }
+                    NavigationLink {
+                        BackupRestoreView(host: host)
+                    } label: {
+                        Label("加密备份与恢复（本地 / iCloud Drive）", systemImage: "externaldrive.fill.badge.icloud")
+                    }
+                    NavigationLink {
+                        SessionOrganizerView(host: host)
+                    } label: {
+                        Label("会话文件夹、标签与导出", systemImage: "folder.badge.gearshape")
+                    }
+                }
+
+                // 第 4 组 · 诊断与工程恢复
+                Section("诊断与工程恢复") {
+                    NavigationLink {
+                        DiagnosticsDashboardView(host: host)
+                    } label: {
+                        Label("诊断仪表盘（三引擎 / 内存曲线 / 耗时）", systemImage: "waveform.path.ecg.rectangle")
+                    }
                     NavigationLink {
                         DiagnosticsFeatureDetailView(host: host)
                     } label: {
@@ -223,37 +270,13 @@ public struct SettingsAndExploreTabView: View {
                             enabled: host.sessionDiagnosticsEnabled
                         )
                     }
-                }
-
-                Section("阅读与交互偏好") {
-                    Toggle("消息气泡布局（关闭则为文档流）", isOn: $host.useBubbleLayout)
-                    Text("思考展开方式使用上方的过程展示偏好；不改变模型的推理设置。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-
-                Section("系统诊断、DevTools 与备份") {
-                    NavigationLink {
-                        PrivacyCenterView(host: host)
-                    } label: {
-                        Label("安全与隐私中心（脱敏预览与权限审计）", systemImage: "hand.raised.shield.fill")
-                    }
-                    NavigationLink {
-                        DiagnosticsDashboardView(host: host)
-                    } label: {
-                        Label("诊断仪表盘（三引擎 / 内存曲线 / 耗时）", systemImage: "waveform.path.ecg.rectangle")
-                    }
-                    NavigationLink {
-                        BackupRestoreView(host: host)
-                    } label: {
-                        Label("加密备份与恢复（本地 / iCloud Drive）", systemImage: "externaldrive.fill.badge.icloud")
-                    }
                     NavigationLink {
                         RuntimeDiagnosticsAndBackupView(host: host)
                     } label: {
                         let snap = memoryGovernor.snapshot
                         settingsRow(
                             icon: "stethoscope",
-                            color: snap.tier == .normal ? DSTheme.success : DSTheme.warning,
+                            color: snap.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning,
                             title: "系统诊断、安全模式与配置备份",
                             subtitle: String(
                                 format: "v%@ · %.0f MB / V8 %d MB · SQLite %@",
@@ -263,8 +286,13 @@ public struct SettingsAndExploreTabView: View {
                                 ByteCountFormatter.string(fromByteCount: host.sqliteDatabaseSizeBytes(), countStyle: .file)
                             ),
                             badge: snap.tier.displayName,
-                            badgeColor: snap.tier == .normal ? DSTheme.success : DSTheme.warning
+                            badgeColor: snap.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning
                         )
+                    }
+                    NavigationLink {
+                        ExperimentalFeaturesView(host: host)
+                    } label: {
+                        Label("实验性功能与 DevTools", systemImage: "flask.fill")
                     }
                 }
             }
@@ -280,7 +308,6 @@ public struct SettingsAndExploreTabView: View {
                 memoryGovernor.refreshSnapshot()
                 try? await imageGenStore.load()
             }
-        }
     }
 
     private func settingsRow(
@@ -327,7 +354,7 @@ public struct SettingsAndExploreTabView: View {
             title: title,
             subtitle: subtitle,
             badge: enabled ? "已开启" : "已停用",
-            badgeColor: enabled ? DSTheme.success : .secondary
+            badgeColor: enabled ? DS.Color.statusSuccess : .secondary
         )
     }
 }
@@ -388,7 +415,7 @@ public struct ModelServiceSettingsView: View {
                         .lineLimit(2)
                     Spacer()
                     if isSelected {
-                        DSStatusBadge("当前默认", color: DSTheme.brand, icon: "checkmark.circle.fill")
+                        DSStatusBadge("当前默认", color: DS.Color.accent, icon: "checkmark.circle.fill")
                     }
                 }
                 .contentShape(Rectangle())
@@ -403,7 +430,7 @@ public struct ModelServiceSettingsView: View {
                 LabeledContent("当前地址密钥") {
                     DSStatusBadge(
                         keyConfigured ? "Keychain 已配置" : "未配置密钥",
-                        color: keyConfigured ? DSTheme.success : DSTheme.warning,
+                        color: keyConfigured ? DS.Color.statusSuccess : DS.Color.statusWarning,
                         icon: keyConfigured ? "key.fill" : "exclamationmark.triangle.fill"
                     )
                 }
@@ -546,7 +573,7 @@ public struct ModelServiceSettingsView: View {
                             Spacer()
                             if active {
                                 Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                             }
                         }
                     }
@@ -563,7 +590,7 @@ public struct ModelServiceSettingsView: View {
                         } label: {
                             Label("编辑", systemImage: "pencil")
                         }
-                        .tint(DSTheme.brand)
+                        .tint(DS.Color.accent)
                     }
                 }
                 Button {
@@ -609,8 +636,8 @@ public struct ModelServiceSettingsView: View {
                 .font(.caption.weight(isSelected ? .semibold : .regular))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(isSelected ? DSTheme.brand : DSTheme.surfaceSecondary)
-                .foregroundStyle(isSelected ? DSTheme3.onAccent : .primary)
+                .background(isSelected ? DS.Color.accent : DS.Color.surface)
+                .foregroundStyle(isSelected ? DS.Color.onAccent : .primary)
                 .clipShape(Capsule())
         }
         .buttonStyle(.plain)

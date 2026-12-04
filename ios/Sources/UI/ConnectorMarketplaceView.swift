@@ -171,7 +171,7 @@ public struct ConnectorMarketplaceView: View {
                 if !statusBanner.isEmpty {
                     DSBannerCard(
                         icon: "link.circle.fill",
-                        tint: DSTheme.brand,
+                        tint: DS.Color.accent,
                         message: statusBanner
                     )
                     .padding(.horizontal, 16)
@@ -188,11 +188,11 @@ public struct ConnectorMarketplaceView: View {
                             ForEach(Array(savedConnectors.enumerated()), id: \.element.id) { idx, c in
                                 HStack(spacing: 12) {
                                     ZStack {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(DSTheme.brand.opacity(0.14))
+                                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                            .fill(DS.Color.accent.opacity(0.14))
                                             .frame(width: 40, height: 40)
                                         Image(systemName: "link.circle.fill")
-                                            .foregroundStyle(DSTheme.brand)
+                                            .foregroundStyle(DS.Color.accent)
                                     }
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(c.name).font(.subheadline.weight(.semibold))
@@ -220,7 +220,7 @@ public struct ConnectorMarketplaceView: View {
                             }
                         }
                         .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         .padding(.horizontal, 16)
                     }
                 }
@@ -252,9 +252,9 @@ public struct ConnectorMarketplaceView: View {
                                                     .font(.subheadline.weight(.semibold))
                                                     .foregroundStyle(.primary)
                                                 if isConfigured(item) {
-                                                    DSStatusBadge("已连接", color: DSTheme.success)
+                                                    DSStatusBadge("已连接", color: DS.Color.statusSuccess)
                                                 } else if item.auth == .none {
-                                                    DSStatusBadge("免认证", color: DSTheme.brand)
+                                                    DSStatusBadge("免认证", color: DS.Color.accent)
                                                 }
                                             }
                                             Text(item.subtitle)
@@ -279,7 +279,7 @@ public struct ConnectorMarketplaceView: View {
                             }
                         }
                         .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
                         .padding(.horizontal, 16)
                     }
                 }
@@ -396,7 +396,7 @@ private struct ConnectorSetupSheet: View {
                     Section {
                         HStack(spacing: 12) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                                     .fill(item.tintColor)
                                     .frame(width: 48, height: 48)
                                 Image(systemName: item.icon)
@@ -406,7 +406,7 @@ private struct ConnectorSetupSheet: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.name).font(.headline)
                                 Text(item.subtitle).font(.caption).foregroundStyle(.secondary)
-                                DSStatusBadge(item.auth.badgeLabel, color: item.auth == .none ? DSTheme.success : DSTheme.brand)
+                                DSStatusBadge(item.auth.badgeLabel, color: item.auth == .none ? DS.Color.statusSuccess : DS.Color.accent)
                             }
                         }
                         .padding(.vertical, 4)

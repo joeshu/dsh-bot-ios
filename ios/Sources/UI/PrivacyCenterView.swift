@@ -54,7 +54,7 @@ public struct PrivacyCenterView: View {
                         HStack {
                             Text(item.location).font(.subheadline.weight(.semibold))
                             Spacer()
-                            DSStatusBadge(item.encryptedAtRest, color: DSTheme3.activeTeal, icon: "lock.shield.fill")
+                            DSStatusBadge(item.encryptedAtRest, color: DS.Color.statusRunning, icon: "lock.shield.fill")
                         }
                         Text(item.contents).font(.caption).foregroundStyle(.secondary)
                     }
@@ -122,7 +122,7 @@ public struct PrivacyCenterView: View {
                     showWipeConfirm = true
                 }
                 if let statusBanner {
-                    Text(statusBanner).font(.caption).foregroundStyle(DSTheme3.activeTeal)
+                    Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning)
                 }
             }
         }
@@ -148,7 +148,7 @@ public struct PrivacyCenterView: View {
             NavigationStack {
                 ScrollView {
                     Text(exportedJSON ?? "")
-                        .font(DSTheme3.monoFootnote)
+                        .font(DS.Font.monoFootnote)
                         .textSelection(.enabled)
                         .padding()
                 }

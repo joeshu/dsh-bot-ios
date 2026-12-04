@@ -223,7 +223,7 @@ public struct BackupRestoreView: View {
                     Section {
                         Text(status)
                             .font(.caption)
-                            .foregroundStyle(statusIsError ? DSTheme.danger : Color.secondary)
+                            .foregroundStyle(statusIsError ? DS.Color.statusDanger : Color.secondary)
                             .accessibilityAddTraits(.updatesFrequently)
                     }
                 }
@@ -361,7 +361,7 @@ public struct BackupRestoreView: View {
                         Text(item.filename).font(.caption.monospaced().weight(.semibold))
                         Spacer()
                         DSStatusBadge(item.saved ? "已保存" : "未确认保存",
-                                      color: item.saved ? DSTheme3.activeTeal : DSTheme.warning,
+                                      color: item.saved ? DS.Color.statusRunning : DS.Color.statusWarning,
                                       icon: item.saved ? "checkmark.circle" : "questionmark.circle")
                     }
                     Text("\(item.encrypted ? "已加密" : "未加密") · \(item.byteCount) B · SHA-256 \(item.sha256.prefix(12))…")

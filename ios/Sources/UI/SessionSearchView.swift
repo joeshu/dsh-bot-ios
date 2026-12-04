@@ -32,7 +32,7 @@ struct SessionSearchResults: View {
         guard !trimmed.isEmpty else { return attr }
         var searchRange = attr.startIndex..<attr.endIndex
         while let range = attr[searchRange].range(of: trimmed, options: .caseInsensitive) {
-            attr[range].foregroundColor = DSTheme3.brandAdaptive
+            attr[range].foregroundColor = DS.Color.accent
             attr[range].font = .subheadline.weight(.semibold)
             searchRange = range.upperBound..<attr.endIndex
         }

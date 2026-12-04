@@ -11,7 +11,7 @@ public struct DSBotStandaloneApp: App {
     public var body: some Scene {
         WindowGroup {
             MainTabView(host: host)
-                .tint(DSTheme.brand)
+                .tint(DS.Color.accent)
                 .overlay {
                     if scenePhase != .active {
                         Color(uiColor: .systemBackground).ignoresSafeArea().accessibilityHidden(true)
@@ -54,6 +54,32 @@ public struct DSBotStandaloneApp: App {
                         break
                     }
                 }
+        }
+
+        // P1: iPadOS Multi-Window Support — Independent Chat Session Window
+        WindowGroup("会话窗口", id: "chat-session", for: SessionAddress.self) { $address in
+            NavigationStack {
+                if let address, let bot = host.bot(for: address) {
+                    ChatView(bot: bot, host: host, initialAddress: address)
+                } else if let firstBot = host.bots.first {
+                    ChatView(bot: firstBot, host: host)
+                } else {
+                    DSEmptyStateView(
+                        icon: "bubble.left.and.bubble.right",
+                        title: "未找到对应会话",
+                        message: "请从主窗口选择一个智能体或话题打开。"
+                    )
+                }
+            }
+            .tint(DS.Color.accent)
+        }
+
+        // P1: iPadOS Multi-Window Support — Independent Terminal Workspace Window
+        WindowGroup("终端工作区", id: "terminal") {
+            NavigationStack {
+                TerminalWorkspaceView(host: host)
+            }
+            .tint(DS.Color.accent)
         }
     }
 

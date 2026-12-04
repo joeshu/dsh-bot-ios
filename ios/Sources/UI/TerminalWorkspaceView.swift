@@ -85,10 +85,11 @@ public struct TerminalWorkspaceView: View {
                                 } label: {
                                     Text("\(tab.title)")
                                         .font(.caption.weight(tab.id == activeTabId ? .bold : .medium))
-                                        .foregroundStyle(tab.id == activeTabId ? DSTheme3.onAccent : .primary)
+                                        .foregroundStyle(tab.id == activeTabId ? DS.Color.onAccent : .primary)
                                         .padding(.horizontal, 10)
-                                        .frame(minHeight: 44)
-                                        .background(tab.id == activeTabId ? DSTheme3.brandAdaptive : Color.clear, in: Capsule())
+                                        .frame(height: 30)
+                                        .background(tab.id == activeTabId ? DS.Color.accent : Color.clear, in: Capsule())
+                                        .frame(minHeight: DS.Space.minTap)
                                 }
                                 if tabs.count > 1 {
                                     Button {
@@ -129,7 +130,7 @@ public struct TerminalWorkspaceView: View {
                         } label: {
                             Label("PTY \(ptyActiveCount)/\(ptyMaxCount)", systemImage: "arrow.triangle.2.circlepath")
                                 .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(ptyActiveCount >= ptyMaxCount ? DSTheme3.dangerCrimson : .secondary)
+                                .foregroundStyle(ptyActiveCount >= ptyMaxCount ? DS.Color.statusDanger : .secondary)
                                 .padding(.horizontal, 9)
                                 .frame(height: 30)
                         }
@@ -169,7 +170,7 @@ public struct TerminalWorkspaceView: View {
                         } label: {
                             Label(isInstallingToolbox ? "安装中…" : "离线工具箱", systemImage: "shippingbox.fill")
                                 .font(.caption2.weight(.semibold))
-                                .foregroundStyle(DSTheme3.brandAdaptive)
+                                .foregroundStyle(DS.Color.accent)
                                 .padding(.horizontal, 9)
                                 .frame(height: 30)
                         }
@@ -178,8 +179,8 @@ public struct TerminalWorkspaceView: View {
                         .accessibilityLabel("通过宿主代下并离线安装 Alpine CLI 工具箱")
 #endif
                     }
-                    .padding(.horizontal, DSTheme3.s12)
-                    .padding(.vertical, DSTheme3.s8)
+                    .padding(.horizontal, DS.Space.s12)
+                    .padding(.vertical, DS.Space.s8)
                 }
             }
             .task {
@@ -199,28 +200,78 @@ public struct TerminalWorkspaceView: View {
                         }
                     }
                 }
-                .padding(DSTheme3.s12)
+                .padding(DS.Space.s12)
             }
             .background(theme.backgroundColor)
 
             // Detected workspace output files strip (1-tap open in file browser)
             if !detectedFiles.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: DSTheme3.s8) {
+                    HStack(spacing: DS.Space.s8) {
                         ForEach(detectedFiles, id: \.self) { rel in
                             DSActionButton("打开 \(rel)", icon: "doc.text.magnifyingglass", variant: .chip) {
                                 openFileBrowserPath = rel
                             }
                         }
                     }
-                    .padding(.horizontal, DSTheme3.s12)
+                    .padding(.horizontal, DS.Space.s12)
                     .padding(.vertical, 6)
                 }
-                .background(DSTheme3.contentSecondary)
+                .background(DS.Color.surface)
+            }
+
+            // P2: 32 pt Custom Terminal Shortcut Key Bar (Esc / Tab / Ctrl+C / Arrows / Symbols)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: DS.Space.xs) {
+                    let keys: [(String, () -> Void)] = [
+                        ("Esc", { commandInput = "" }),
+                        ("Tab", { commandInput += "    " }),
+                        ("Ctrl+C", {
+                            commandInput = ""
+                            if tabs.indices.contains(activeTabIndex) {
+                                tabs[activeTabIndex].outputLines.append("^C")
+                            }
+                        }),
+                        ("↑", { stepHistory(direction: 1) }),
+                        ("↓", { stepHistory(direction: -1) }),
+                        ("|", { commandInput += " | " }),
+                        ("/", { commandInput += "/" }),
+                        ("~", { commandInput += "~" }),
+                        ("-", { commandInput += "-" }),
+                        ("ls", { commandInput = "ls -la" }),
+                        ("clear", {
+                            if tabs.indices.contains(activeTabIndex) {
+                                tabs[activeTabIndex].outputLines = ["[已清屏]"]
+                            }
+                        }),
+                    ]
+                    ForEach(Array(keys.enumerated()), id: \.offset) { _, item in
+                        Button {
+                            DSHaptics.impact(.soft)
+                            item.1()
+                        } label: {
+                            Text(item.0)
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(DS.Color.inkPrimary)
+                                .padding(.horizontal, 9)
+                                .frame(height: 26)
+                                .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        }
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 32)
+                    }
+                }
+                .padding(.horizontal, DS.Space.s12)
+            }
+            .frame(height: 32)
+            .background(DS.Color.surface)
+            .overlay(alignment: .top) {
+                Rectangle().fill(DS.Color.hairline).frame(height: DS.Border.hairline)
             }
 
             // Floating Liquid Glass command input bar with up/down history
-            HStack(spacing: DSTheme3.s8) {
+            HStack(spacing: DS.Space.s8) {
                 Button { stepHistory(direction: 1) } label: {
                     Image(systemName: "chevron.up").frame(width: 32, height: 32)
                 }
@@ -241,11 +292,11 @@ public struct TerminalWorkspaceView: View {
                     runCommand()
                 }
             }
-            .padding(.horizontal, DSTheme3.s12)
-            .padding(.vertical, DSTheme3.s8)
+            .padding(.horizontal, DS.Space.s12)
+            .padding(.vertical, DS.Space.s8)
             .dsLiquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .padding(.horizontal, DSTheme3.s8)
-            .padding(.bottom, DSTheme3.s8)
+            .padding(.horizontal, DS.Space.s8)
+            .padding(.bottom, DS.Space.s8)
         }
         .navigationTitle(tabs.indices.contains(activeTabIndex) ? "终端 · \(tabs[activeTabIndex].cwd)" : "iSH 终端")
         .navigationBarTitleDisplayMode(.inline)
@@ -283,7 +334,7 @@ public struct TerminalWorkspaceView: View {
                                     showHistorySheet = false
                                 } label: {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.command).font(DSTheme3.monoFootnote)
+                                        Text(item.command).font(DS.Font.monoFootnote)
                                         Text(item.cwd).font(.caption2).foregroundStyle(.secondary)
                                     }
                                 }
@@ -296,7 +347,7 @@ public struct TerminalWorkspaceView: View {
                                     }
                                 } label: {
                                     Image(systemName: item.isFavorite ? "star.fill" : "star")
-                                        .foregroundStyle(item.isFavorite ? DSTheme3.warningAmber : .secondary)
+                                        .foregroundStyle(item.isFavorite ? DS.Color.statusWarning : .secondary)
                                 }
                             }
                         }

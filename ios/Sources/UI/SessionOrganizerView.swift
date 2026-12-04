@@ -57,25 +57,25 @@ public struct SessionOrganizerView: View {
                 } label: {
                     HStack {
                         Image(systemName: "tray.full.fill")
-                            .foregroundStyle(DSTheme3.brandAdaptive)
+                            .foregroundStyle(DS.Color.accent)
                         Text("全部会话")
                         Spacer()
                         if selectedFolderId == nil {
-                            Image(systemName: "checkmark").foregroundStyle(DSTheme3.brandAdaptive)
+                            Image(systemName: "checkmark").foregroundStyle(DS.Color.accent)
                         }
                     }
                 }
                 .foregroundStyle(.primary)
 
                 ForEach(folders) { folder in
-                    HStack(spacing: DSTheme3.s8) {
+                    HStack(spacing: DS.Space.s8) {
                         Image(systemName: folder.icon)
-                            .foregroundStyle(DSTheme3.brandAdaptive)
+                            .foregroundStyle(DS.Color.accent)
                         Text(folder.name)
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         if selectedFolderId == folder.id {
-                            Image(systemName: "checkmark").foregroundStyle(DSTheme3.brandAdaptive)
+                            Image(systemName: "checkmark").foregroundStyle(DS.Color.accent)
                         }
                     }
                     .contentShape(Rectangle())
@@ -111,7 +111,7 @@ public struct SessionOrganizerView: View {
             if !allTags.isEmpty {
                 Section("标签筛选") {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: DSTheme3.s8) {
+                        HStack(spacing: DS.Space.s8) {
                             DSActionButton("全部标签", variant: selectedTag == nil ? .prominent : .chip) {
                                 selectedTag = nil
                             }
@@ -162,14 +162,14 @@ public struct SessionOrganizerView: View {
                                     }
                                 } label: {
                                     Image(systemName: "ellipsis.circle")
-                                        .foregroundStyle(DSTheme3.brandAdaptive)
-                                        .frame(minWidth: DSTheme3.minTapTarget, minHeight: 32)
+                                        .foregroundStyle(DS.Color.accent)
+                                        .frame(minWidth: DS.Space.minTap, minHeight: 32)
                                 }
                             }
                             if !item.tags.isEmpty {
                                 Text(item.tags.map { "#\($0)" }.joined(separator: "  "))
                                     .font(.caption2)
-                                    .foregroundStyle(DSTheme3.activeTeal)
+                                    .foregroundStyle(DS.Color.statusRunning)
                             }
                         }
                         .draggable(item.sessionId)
@@ -181,7 +181,7 @@ public struct SessionOrganizerView: View {
                 Section {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(DS.Color.statusRunning)
                 }
             }
         }
@@ -213,7 +213,7 @@ public struct SessionOrganizerView: View {
             NavigationStack {
                 ScrollView {
                     Text(exportedContent ?? "")
-                        .font(DSTheme3.monoFootnote)
+                        .font(DS.Font.monoFootnote)
                         .textSelection(.enabled)
                         .padding()
                 }

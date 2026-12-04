@@ -138,7 +138,7 @@ public struct SmartRecommendationsSettingsView: View {
             Section {
                 HStack(spacing: 12) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                             .fill(Color.indigo.opacity(0.14))
                             .frame(width: 48, height: 48)
                         Image(systemName: "square.grid.2x2.fill")
@@ -189,11 +189,11 @@ public struct SmartRecommendationsSettingsView: View {
             Text(detail).font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 5) {
                 Circle()
-                    .fill(active ? DSTheme.success : Color.secondary)
+                    .fill(active ? DS.Color.statusSuccess : Color.secondary)
                     .frame(width: 7, height: 7)
                 Text(active ? "运行中" : "已关闭")
                     .font(.caption)
-                    .foregroundStyle(active ? DSTheme.success : .secondary)
+                    .foregroundStyle(active ? DS.Color.statusSuccess : .secondary)
             }
         }
         .padding(.vertical, 3)

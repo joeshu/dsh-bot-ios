@@ -134,7 +134,7 @@ public struct ExperimentalFeaturesView: View {
     private func featureRow(icon: String, color: SwiftUI.Color, title: String, subtitle: String, badge: String?, status: String) -> some View {
         HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .fill(color.opacity(0.14))
                     .frame(width: 40, height: 40)
                 Image(systemName: icon)
@@ -162,7 +162,7 @@ public struct ExperimentalFeaturesView: View {
             Spacer()
             Text(status)
                 .font(.caption)
-                .foregroundStyle(status == "已启用" ? DSTheme.success : .secondary)
+                .foregroundStyle(status == "已启用" ? DS.Color.statusSuccess : .secondary)
         }
         .padding(.vertical, 4)
     }
@@ -402,8 +402,8 @@ public struct VirtualTerminalFeatureView: View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    DSStatusBadge("ARM64 Linux · PTY", color: DSTheme.success)
-                    DSStatusBadge(statusText, color: isConnected ? DSTheme.success : .orange)
+                    DSStatusBadge("ARM64 Linux · PTY", color: DS.Color.statusSuccess)
+                    DSStatusBadge(statusText, color: isConnected ? DS.Color.statusSuccess : .orange)
                     ForEach(quickCommands, id: \.self) { command in
                         Button(command) { send(command + "\n") }
                             .font(.caption2.monospaced())
@@ -656,7 +656,7 @@ public struct GitWorktreeTrackerView: View {
                         HStack {
                             DSStatusBadge(
                                 "\(status) · \(label)",
-                                color: status == "A" ? DSTheme.success : (status == "D" ? DSTheme.danger : .orange)
+                                color: status == "A" ? DS.Color.statusSuccess : (status == "D" ? DS.Color.statusDanger : .orange)
                             )
                             Text(path)
                                 .font(.caption.monospaced())
@@ -714,7 +714,7 @@ public struct GitWorktreeTrackerView: View {
                             Spacer()
                             DSStatusBadge(
                                 state.uppercased(),
-                                color: state == "open" ? DSTheme.success : (state == "merged" ? .purple : .secondary)
+                                color: state == "open" ? DS.Color.statusSuccess : (state == "merged" ? .purple : .secondary)
                             )
                         }
                         Text("\(author) · \(branchInfo)")
@@ -733,7 +733,7 @@ public struct GitWorktreeTrackerView: View {
                         let ts = commit["timestamp"] as? String ?? ""
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
-                                Text(id).font(.caption.monospaced().weight(.bold)).foregroundStyle(DSTheme.brand)
+                                Text(id).font(.caption.monospaced().weight(.bold)).foregroundStyle(DS.Color.accent)
                                 Text(msg).font(.caption.weight(.medium))
                             }
                             Text(ts).font(.caption2).foregroundStyle(.secondary)
@@ -901,7 +901,7 @@ public struct BackendDevToolsInspectorView: View {
                         let state = entry["state"] as? String ?? "inactive"
                         HStack {
                             Circle()
-                                .fill(state == "active" ? DSTheme.success : .secondary)
+                                .fill(state == "active" ? DS.Color.statusSuccess : .secondary)
                                 .frame(width: 7, height: 7)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(id.isEmpty ? name : id)
@@ -913,7 +913,7 @@ public struct BackendDevToolsInspectorView: View {
                             Spacer()
                             Text(state)
                                 .font(.caption2)
-                                .foregroundStyle(state == "active" ? DSTheme.success : .secondary)
+                                .foregroundStyle(state == "active" ? DS.Color.statusSuccess : .secondary)
                         }
                     }
                 }
@@ -989,7 +989,7 @@ struct AutoReviewDetailView: View {
             Section {
                 HStack(spacing: 12) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                             .fill(SwiftUI.Color.blue.opacity(0.14))
                             .frame(width: 48, height: 48)
                         Image(systemName: "checkmark.shield.fill")
@@ -1017,11 +1017,11 @@ struct AutoReviewDetailView: View {
                         Text("自动授权审查策略引擎").font(.subheadline.weight(.semibold))
                         HStack(spacing: 4) {
                             Circle()
-                                .fill(host.autoReviewEnabled ? DSTheme.success : SwiftUI.Color.secondary)
+                                .fill(host.autoReviewEnabled ? DS.Color.statusSuccess : SwiftUI.Color.secondary)
                                 .frame(width: 7, height: 7)
                             Text(host.autoReviewEnabled ? "运行中" : "已关闭")
                                 .font(.caption)
-                                .foregroundStyle(host.autoReviewEnabled ? DSTheme.success : .secondary)
+                                .foregroundStyle(host.autoReviewEnabled ? DS.Color.statusSuccess : .secondary)
                         }
                     }
                     Spacer()
@@ -1056,7 +1056,7 @@ struct DiagnosticsFeatureDetailView: View {
             Section {
                 HStack(spacing: 12) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                             .fill(SwiftUI.Color.indigo.opacity(0.14))
                             .frame(width: 48, height: 48)
                         Image(systemName: "doc.text.magnifyingglass")

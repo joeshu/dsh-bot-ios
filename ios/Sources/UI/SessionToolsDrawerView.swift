@@ -34,7 +34,7 @@ public struct IntentRecommendationBar: View {
 
     public var body: some View {
         if !chips.isEmpty {
-            DSGlassContainer(spacing: DSTheme3.s8) {
+            DSGlassContainer(spacing: DS.Space.s8) {
                 ViewThatFits(in: .horizontal) {
                     chipRow
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -42,14 +42,14 @@ public struct IntentRecommendationBar: View {
                     }
                 }
             }
-            .padding(.horizontal, DSTheme3.s16)
-            .padding(.bottom, DSTheme3.s8)
+            .padding(.horizontal, DS.Space.s16)
+            .padding(.bottom, DS.Space.s8)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 
     private var chipRow: some View {
-        HStack(spacing: DSTheme3.s8) {
+        HStack(spacing: DS.Space.s8) {
             ForEach(chips) { chip in
                 let isInstalling = installingIDs.contains(chip.id)
                 DSActionButton(
@@ -140,7 +140,7 @@ public struct SessionToolsDrawerView: View {
                     if let operationNote {
                         Text(operationNote)
                             .font(.footnote)
-                            .foregroundStyle(operationSucceeded == true ? DSTheme3.activeTeal : DSTheme.danger)
+                            .foregroundStyle(operationSucceeded == true ? DS.Color.statusRunning : DS.Color.statusDanger)
                     }
                 } footer: {
                     Text("当前作用域：此话题。已登记工具不代表已获审批；装配包仅建立本话题引用，共享包不会因解除本话题引用而影响其他话题。")
@@ -248,16 +248,16 @@ public struct SessionToolsDrawerView: View {
         HStack(spacing: 10) {
             Image(systemName: mounted ? "checkmark.circle.fill" : "shippingbox")
                 .font(.title3)
-                .foregroundStyle(mounted ? DSTheme3.activeTeal : DSTheme.brand)
+                .foregroundStyle(mounted ? DS.Color.statusRunning : DS.Color.accent)
                 .frame(width: 36, height: 36)
-                .background(DSTheme.brand.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                .background(DS.Color.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(package.name).font(.subheadline.weight(.semibold))
-                    Text(DSTheme3.riskBadge(for: risk).prefix)
+                    Text(DS.Style.riskBadge(for: risk).prefix)
                         .font(.caption2.monospaced().weight(.semibold))
-                        .foregroundStyle(DSTheme3.riskBadge(for: risk).color)
+                        .foregroundStyle(DS.Style.riskBadge(for: risk).color)
                 }
                 Text([package.version.isEmpty ? nil : "v\(package.version)",
                       package.description.isEmpty ? nil : package.description,
@@ -266,7 +266,7 @@ public struct SessionToolsDrawerView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text(mounted ? "已装配到当前话题" : (pinned ? "RSA 签名与 SHA-256 已钉定" : "签名校验不完整"))
                     .font(.caption2)
-                    .foregroundStyle(mounted || pinned ? DSTheme3.activeTeal : DSTheme.warning)
+                    .foregroundStyle(mounted || pinned ? DS.Color.statusRunning : DS.Color.statusWarning)
             }
             Spacer(minLength: 4)
             Button {
@@ -281,7 +281,7 @@ public struct SessionToolsDrawerView: View {
                 }
             }
             .buttonStyle(.bordered)
-            .tint(risk == .l2HighRiskSupplyChain && !mounted ? DSTheme.danger : DSTheme.brand)
+            .tint(risk == .l2HighRiskSupplyChain && !mounted ? DS.Color.statusDanger : DS.Color.accent)
             .disabled(!provisionerScopeLoaded || (!mounted && (!provisionerReady || !pinned)) || busyIDs.contains(package.name))
         }
         .padding(.vertical, 4)

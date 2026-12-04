@@ -33,7 +33,7 @@ public struct JobsBotPickerView: View {
                             JobsManagerView(host: host, botId: bot.id)
                         } label: {
                             HStack(spacing: 10) {
-                                DSBotAvatar(initials: bot.name, color: DSTheme.botAvatarColor(bot),
+                                DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot),
                                             isPrivate: false, size: 36)
                                 VStack(alignment: .leading, spacing: 3) {
                                     HStack(spacing: 6) {
@@ -263,9 +263,9 @@ private struct JobRow: View {
 
     private var statusColor: Color {
         switch status {
-        case "running", "stopping": return DSTheme.brand
-        case "completed": return DSTheme.success
-        case "failed", "killed": return DSTheme.warning
+        case "running", "stopping": return DS.Color.accent
+        case "completed": return DS.Color.statusSuccess
+        case "failed", "killed": return DS.Color.statusWarning
         default: return .secondary
         }
     }
@@ -315,7 +315,7 @@ private struct JobOutputView: View {
                 if lossy {
                     Text("保留窗口之前的部分输出已被滚动丢弃。")
                         .font(.caption)
-                        .foregroundStyle(DSTheme.warning)
+                        .foregroundStyle(DS.Color.statusWarning)
                 }
                 if output.isEmpty && !isLoading {
                     Text("暂无输出。任务仍在运行时可下拉刷新。")

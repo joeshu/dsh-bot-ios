@@ -103,4 +103,109 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
             try await capture(page, name: name + "-1180-ipad", width: 1180, appearance: .light, typeSize: .large)
         }
     }
+
+    @MainActor
+    func testZeroGutterHighDensityIntentStreamSnapshots() async throws {
+        let read1 = DSHToolActivity(
+            id: "snap-read-1", callId: "c1", sessionId: "snap", turnId: "t1",
+            toolName: "workspace_read", phase: "completed",
+            arguments: "{\"path\":\"files/migu_live.py\",\"offset\":1,\"limit\":1000}",
+            result: "line1\nline2\nline3", fileSummary: "files/migu_live.py",
+            timestamp: .distantPast, sequence: 1, durationMs: 85
+        )
+        let read2 = DSHToolActivity(
+            id: "snap-read-2", callId: "c2", sessionId: "snap", turnId: "t1",
+            toolName: "workspace_read", phase: "completed",
+            arguments: "{\"path\":\"files/migu_live.py\",\"offset\":1001,\"limit\":1190}",
+            result: "line1001\nline1002", fileSummary: "files/migu_live.py",
+            timestamp: .distantPast, sequence: 2, durationMs: 92
+        )
+        let edit = DSHToolActivity(
+            id: "snap-edit-1", callId: "c3", sessionId: "snap", turnId: "t1",
+            toolName: "workspace_edit", phase: "completed",
+            arguments: "{\"path\":\"files/migu_live.py\",\"old_string\":\"def _build_danmaku_context(purl):\\n    return purl\",\"new_string\":\"def _build_danmaku_context(purl):\\n    return purl.split('#')[0]\"}",
+            result: "ok", fileSummary: "files/migu_live.py",
+            timestamp: .distantPast, sequence: 3, durationMs: 64
+        )
+        for appearance in [ColorScheme.light, .dark] {
+            let content = AnyView(ScrollView {
+                VStack(alignment: .leading, spacing: DS.Space.sm) {
+                    ChatThinkingDisclosure(content: "**Step 1** — restrict redirect targets in HttpPool for segment fetches to allowlisted domains.", presentationID: "snap-think", isComplete: false, durationSeconds: 18, isCurrentTurn: true)
+                    ChatParallelToolClusterView(activities: [read1, read2, edit], sessionID: "snap", isCurrentTurn: true, onOpen: { _ in }, onOpenFile: { _ in })
+                    DSMarkdownText("文件已完整读完（2190 行），已完成基线验证并修复 `_build_danmaku_context`。")
+                }
+                .padding(.horizontal, DS.Space.md)
+                .padding(.vertical, DS.Space.sm)
+            }.background(DS.Color.canvas))
+            try await capture(content, name: "intent-stream-390-\(appearance == .dark ? "dark" : "light")", width: 390, appearance: appearance, typeSize: .large)
+        }
+    }
+
+    @MainActor
+    func testBottomApprovalDockSnapshots() async throws {
+        let approval = PendingApproval(
+            id: "appr-1", sessionId: "snap", turnId: "t1",
+            tool: "workspace_edit",
+            summary: "files/migu_live.py: - return purl\n+ return purl.split('#')[0]",
+            isDSH: true, permissionMode: "ask"
+        )
+        for appearance in [ColorScheme.light, .dark] {
+            let content = AnyView(VStack {
+                Spacer()
+                BottomApprovalDockView(
+                    approvals: [approval],
+                    questions: [],
+                    onRespondApproval: { _, _ in },
+                    onApproveAndTrustSandbox: { _ in },
+                    onApproveSessionLease: { _ in },
+                    onSubmitQuestion: { _, _ in },
+                    onOpenFullSheet: {}
+                )
+            }.background(DS.Color.canvas))
+            try await capture(content, name: "bottom-approval-dock-390-\(appearance == .dark ? "dark" : "light")", width: 390, appearance: appearance, typeSize: .large)
+        }
+    }
+
+    @MainActor
+    func testSpotlightPaletteNoClippingSnapshots() async throws {
+        let ctx = ChatSessionMenu.Context(
+            isPrivate: false, isGroup: false, sessionBusy: false, botBusy: false,
+            hasHistory: true, hasUserTurn: true, hasDraft: false, planEnabled: false,
+            canPickPhotos: true, canUseClipboard: true
+        )
+        let groups = ChatSessionMenu.spotlightGroups(input: "/", category: .all, in: ctx)
+        for appearance in [ColorScheme.light, .dark] {
+            let content = AnyView(VStack {
+                Spacer()
+                ChatSessionQuickPalette(
+                    groups: groups,
+                    onDismiss: {},
+                    onSelect: { _ in },
+                    currentModel: "deepseek-chat",
+                    permissionMode: "autoReview",
+                    permissionModeLabel: "沙盒免打扰",
+                    planEnabled: false,
+                    toolCount: 3,
+                    stepCount: 14,
+                    recentModels: ["deepseek-chat", "deepseek-reasoner"],
+                    recentWorkspaceFiles: ["files/migu_live.py"]
+                )
+                Color.clear.frame(height: 290) // Simulated iOS keyboard height
+            }.background(DS.Color.canvas))
+            try await capture(content, name: "spotlight-keyboard-390-\(appearance == .dark ? "dark" : "light")", width: 390, appearance: appearance, typeSize: .large)
+        }
+    }
+
+    @MainActor
+    func testIPadThreeColumnWorkstationSplitViewSnapshots() async throws {
+        let host = LocalAgentHost()
+        let bot = BotProfile(id: "ipad-bot", name: "iPad 协作 Bot", roleLabel: "工程助手")
+        host.bots = [bot]
+        try await capture(AnyView(UnifiedConversationsTabView(host: host)), name: "ipad-split-conversations-900", width: 900, appearance: .light, typeSize: .large)
+        try await capture(AnyView(UnifiedConversationsTabView(host: host)), name: "ipad-split-conversations-1180", width: 1180, appearance: .dark, typeSize: .large)
+        try await capture(AnyView(UnifiedConversationsTabView(host: host)), name: "ipad-split-conversations-1180-AX5", width: 1180, appearance: .light, typeSize: .accessibility5)
+        try await capture(AnyView(SettingsAndExploreTabView(host: host)), name: "ipad-split-settings-1180", width: 1180, appearance: .light, typeSize: .large)
+        try await capture(AnyView(ToolsHubTabView(host: host)), name: "ipad-split-workbench-1180", width: 1180, appearance: .light, typeSize: .large)
+        try await capture(AnyView(NavigationStack { TerminalWorkspaceView(host: host) }), name: "terminal-shortcut-bar-390", width: 390, appearance: .dark, typeSize: .large)
+    }
 }

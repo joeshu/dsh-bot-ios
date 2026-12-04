@@ -127,9 +127,9 @@ public struct CodeEditorPreviewSheet: View {
                     } label: {
                         Image(systemName: "magnifyingglass")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(showSearchBar ? DSTheme.brand : Color.secondary)
+                            .foregroundStyle(showSearchBar ? DS.Color.accent : Color.secondary)
                             .frame(width: 26, height: 24)
-                            .background(showSearchBar ? DSTheme.brand.opacity(0.14) : Color.clear)
+                            .background(showSearchBar ? DS.Color.accent.opacity(0.14) : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -141,9 +141,9 @@ public struct CodeEditorPreviewSheet: View {
                     } label: {
                         Image(systemName: "text.word.spacing")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(wrapLines ? DSTheme.brand : Color.secondary)
+                            .foregroundStyle(wrapLines ? DS.Color.accent : Color.secondary)
                             .frame(width: 26, height: 24)
-                            .background(wrapLines ? DSTheme.brand.opacity(0.14) : Color.clear)
+                            .background(wrapLines ? DS.Color.accent.opacity(0.14) : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -155,9 +155,9 @@ public struct CodeEditorPreviewSheet: View {
                     } label: {
                         Image(systemName: "list.number")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(showLineNumbers ? DSTheme.brand : Color.secondary)
+                            .foregroundStyle(showLineNumbers ? DS.Color.accent : Color.secondary)
                             .frame(width: 26, height: 24)
-                            .background(showLineNumbers ? DSTheme.brand.opacity(0.14) : Color.clear)
+                            .background(showLineNumbers ? DS.Color.accent.opacity(0.14) : Color.clear)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -185,7 +185,7 @@ public struct CodeEditorPreviewSheet: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .background(DSTheme.surfacePrimary.opacity(0.8))
+                    .background(DS.Color.canvas.opacity(0.8))
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
@@ -195,7 +195,7 @@ public struct CodeEditorPreviewSheet: View {
                     } label: {
                         Image(systemName: "curlybraces")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                             .frame(width: 26, height: 24)
                     }
                     .buttonStyle(.plain)
@@ -216,7 +216,7 @@ public struct CodeEditorPreviewSheet: View {
                     } label: {
                         Image(systemName: copiedRecently ? "checkmark" : "doc.on.doc")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(copiedRecently ? DSTheme.success : DSTheme.brand)
+                            .foregroundStyle(copiedRecently ? DS.Color.statusSuccess : DS.Color.accent)
                             .frame(width: 26, height: 24)
                     }
                     .buttonStyle(.plain)
@@ -242,7 +242,7 @@ public struct CodeEditorPreviewSheet: View {
                         } else if let searchMatchCount {
                             Text(textSource?.isComplete == false ? "预览中命中 \(searchMatchCount) 行" : "命中 \(searchMatchCount) 行")
                                 .font(.caption2.monospacedDigit())
-                                .foregroundStyle(searchMatchCount > 0 ? DSTheme.brand : Color.secondary)
+                                .foregroundStyle(searchMatchCount > 0 ? DS.Color.accent : Color.secondary)
                         } else {
                             Text("搜索中…").font(.caption2).foregroundStyle(.secondary)
                         }
@@ -258,13 +258,13 @@ public struct CodeEditorPreviewSheet: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(DSTheme.surfacePrimary)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(DS.Color.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                 .padding(.horizontal, 12)
                 .padding(.bottom, 7)
             }
         }
-        .background(DSTheme.surfaceSecondary.opacity(0.75))
+        .background(DS.Color.surface.opacity(0.75))
         .overlay(alignment: .bottom) {
             Divider()
         }
@@ -294,7 +294,7 @@ public struct CodeEditorPreviewSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .padding(.horizontal, DSTheme3.s16)
+                    .padding(.horizontal, DS.Space.s16)
                     .padding(.vertical, 8)
                 }
 
@@ -364,7 +364,7 @@ public struct CodeEditorPreviewSheet: View {
                         TextEditor(text: $textContent)
                             .disabled(isSaving)
                             .font(.system(size: fontSize, design: .monospaced))
-                            .padding(DSTheme3.s12)
+                            .padding(DS.Space.s12)
                     } else if activeRenderer == .markdown {
                         DSBotMarkdownPreviewView(markdown: textContent)
                     } else {
@@ -384,7 +384,7 @@ public struct CodeEditorPreviewSheet: View {
                 if let statusBanner {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(DS.Color.statusRunning)
                         .padding(.vertical, 6)
                 }
             }

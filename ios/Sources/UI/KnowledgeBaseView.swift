@@ -70,13 +70,13 @@ public struct KnowledgeBaseAndTimelineSection: View {
                             HStack {
                                 Text(mem.title).font(.subheadline.weight(.semibold))
                                 Spacer()
-                                DSStatusBadge(mem.sourceLabel, color: DSTheme3.brandAdaptive)
+                                DSStatusBadge(mem.sourceLabel, color: DS.Color.accent)
                             }
                             Text(mem.content).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                             if let sid = mem.sessionId {
                                 Text("关联会话：\(sid)")
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(DSTheme3.activeTeal)
+                                    .foregroundStyle(DS.Color.statusRunning)
                             }
                         }
                         .swipeActions(edge: .trailing) {
@@ -91,7 +91,7 @@ public struct KnowledgeBaseAndTimelineSection: View {
                                 editingMemory = mem
                                 editContent = mem.content
                             } label: { Label("编辑", systemImage: "pencil") }
-                            .tint(DSTheme3.brandAdaptive)
+                            .tint(DS.Color.accent)
                         }
                     }
                 }
@@ -99,7 +99,7 @@ public struct KnowledgeBaseAndTimelineSection: View {
 
             // 2. Local Document RAG Knowledge Base
             Section("知识库 RAG（Markdown / PDF / 纯文本 · \(docs.count) 篇）") {
-                HStack(spacing: DSTheme3.s8) {
+                HStack(spacing: DS.Space.s8) {
                     TextField("向知识库检索引用片段…", text: $ragQuery)
                         .onSubmit { Task { citations = await host.queryKnowledgeRAG(query: ragQuery) } }
                     DSActionButton("检索", variant: .chip) {
@@ -112,7 +112,7 @@ public struct KnowledgeBaseAndTimelineSection: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("[\(hit.title) · 片段 #\(hit.chunkIndex + 1)]")
                                 .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(DSTheme3.activeTeal)
+                                .foregroundStyle(DS.Color.statusRunning)
                             Text(hit.excerpt).font(.caption).foregroundStyle(.primary)
                         }
                         .padding(.vertical, 2)
@@ -150,7 +150,7 @@ public struct KnowledgeBaseAndTimelineSection: View {
                     Text("暂无记忆演化轨迹").font(.caption).foregroundStyle(.secondary)
                 } else {
                     ForEach(timeline.prefix(12)) { ev in
-                        HStack(spacing: DSTheme3.s8) {
+                        HStack(spacing: DS.Space.s8) {
                             Image(systemName: timelineIcon(ev.eventType))
                                 .foregroundStyle(timelineColor(ev.eventType))
                                 .frame(width: 18)
@@ -166,7 +166,7 @@ public struct KnowledgeBaseAndTimelineSection: View {
             }
 
             if let statusBanner {
-                Section { Text(statusBanner).font(.caption).foregroundStyle(DSTheme3.activeTeal) }
+                Section { Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning) }
             }
         }
         .sheet(isPresented: $showIngestSheet) {
@@ -238,9 +238,9 @@ public struct KnowledgeBaseAndTimelineSection: View {
 
     private func timelineColor(_ type: String) -> Color {
         switch type {
-        case "created": return DSTheme3.activeTeal
-        case "updated": return DSTheme3.brandAdaptive
-        default: return DSTheme3.dangerCrimson
+        case "created": return DS.Color.statusRunning
+        case "updated": return DS.Color.accent
+        default: return DS.Color.statusDanger
         }
     }
 }

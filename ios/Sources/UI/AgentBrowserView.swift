@@ -68,8 +68,8 @@ public struct AgentBrowserSheet: View {
                         .submitLabel(.go)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
-                        .background(DSTheme.surfaceSecondary)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(DS.Color.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                         .onSubmit {
                             controller.loadManualURL(addressText)
                         }
@@ -93,7 +93,7 @@ public struct AgentBrowserSheet: View {
                 if controller.isLoading && controller.estimatedProgress < 1.0 {
                     ProgressView(value: controller.estimatedProgress, total: 1.0)
                         .progressViewStyle(.linear)
-                        .tint(DSTheme.brand)
+                        .tint(DS.Color.accent)
                         .frame(height: 2)
                 }
 
@@ -106,7 +106,7 @@ public struct AgentBrowserSheet: View {
                             VStack(spacing: 18) {
                                 Image(systemName: "safari.fill")
                                     .font(.system(size: 40))
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                                     .padding(.top, 28)
                                 VStack(spacing: 6) {
                                     Text("App 内置浏览器")
@@ -125,7 +125,7 @@ public struct AgentBrowserSheet: View {
                                         } label: {
                                             HStack(spacing: 8) {
                                                 Image(systemName: item.icon)
-                                                    .foregroundStyle(DSTheme.brand)
+                                                    .foregroundStyle(DS.Color.accent)
                                                 Text(item.title)
                                                     .font(.subheadline.weight(.medium))
                                                     .foregroundStyle(.primary)
@@ -133,8 +133,8 @@ public struct AgentBrowserSheet: View {
                                             }
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 10)
-                                            .background(DSTheme.surfaceSecondary)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                            .background(DS.Color.surface)
+                                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                                         }
                                         .buttonStyle(.plain)
                                     }
@@ -142,7 +142,7 @@ public struct AgentBrowserSheet: View {
                                 .padding(.horizontal, 20)
                             }
                         }
-                        .background(DSTheme.surfacePrimary)
+                        .background(DS.Color.canvas)
                     }
                 }
 
@@ -156,8 +156,8 @@ public struct AgentBrowserSheet: View {
                                             .font(.caption2.weight(.semibold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
-                                            .background(entry.actor == .bot ? DSTheme.brandSoft : Color.orange.opacity(0.16))
-                                            .foregroundStyle(entry.actor == .bot ? DSTheme.brand : .orange)
+                                            .background(entry.actor == .bot ? DS.Color.accentSoft : Color.orange.opacity(0.16))
+                                            .foregroundStyle(entry.actor == .bot ? DS.Color.accent : .orange)
                                             .clipShape(Capsule())
                                         Text(entry.summary)
                                             .font(.caption2)
@@ -185,7 +185,7 @@ public struct AgentBrowserSheet: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles")
                                     .font(.caption2)
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                                 Text(controller.lastActionSummary)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -220,14 +220,14 @@ public struct AgentBrowserSheet: View {
                                 .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint((controller.needsHumanTakeover || controller.isHumanControlling) ? .orange : DSTheme.brand)
+                            .tint((controller.needsHumanTakeover || controller.isHumanControlling) ? .orange : DS.Color.accent)
                             .controlSize(.small)
                         }
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(DSTheme.surfaceSecondary)
+                .background(DS.Color.surface)
                 #else
                 Text("当前平台不支持内置浏览器。")
                     .foregroundStyle(.secondary)

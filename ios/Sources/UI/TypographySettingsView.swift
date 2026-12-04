@@ -79,13 +79,13 @@ public final class DSTypographySettings: ObservableObject {
             let v = d.object(forKey: key) as? Double ?? fallback
             return min(max(v, range.lowerBound), range.upperBound)
         }
-        self.chatBodySize = load(Keys.chatBodySize, 15.0, 12.0...22.0)
-        self.codeBlockSize = load(Keys.codeBlockSize, 12.5, 10.0...18.0)
-        self.toolCardSize = load(Keys.toolCardSize, 12.0, 10.0...16.0)
-        self.composerSize = load(Keys.composerSize, 15.0, 13.0...20.0)
-        self.headingSize = load(Keys.headingSize, 16.5, 14.0...22.0)
+        self.chatBodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
+        self.codeBlockSize = load(Keys.codeBlockSize, 12.0, 10.0...18.0)
+        self.toolCardSize = load(Keys.toolCardSize, 13.0, 10.0...16.0)
+        self.composerSize = load(Keys.composerSize, 14.5, 13.0...20.0)
+        self.headingSize = load(Keys.headingSize, 15.5, 14.0...22.0)
         self.metaCaptionSize = load(Keys.metaCaptionSize, 11.0, 9.0...14.0)
-        self.lineSpacing = load(Keys.lineSpacing, 4.0, 1.0...9.0)
+        self.lineSpacing = load(Keys.lineSpacing, 3.5, 1.0...9.0)
         let rawDesign = d.string(forKey: Keys.fontDesign) ?? DSFontDesignOption.default.rawValue
         self.fontDesign = DSFontDesignOption(rawValue: rawDesign) ?? .default
     }
@@ -123,14 +123,19 @@ public final class DSTypographySettings: ObservableObject {
         "正文 \(Int(chatBodySize))pt · 代码 \(String(format: "%.1f", codeBlockSize))pt · \(fontDesign.label)"
     }
 
-    public func applyCompactPreset() {
-        chatBodySize = 14.0
-        codeBlockSize = 11.5
-        toolCardSize = 11.5
-        composerSize = 14.0
+    public func applyPrecisionPreset() {
+        chatBodySize = 14.5
+        codeBlockSize = 12.0
+        toolCardSize = 13.0
+        composerSize = 14.5
         headingSize = 15.5
-        metaCaptionSize = 10.5
-        lineSpacing = 3.0
+        metaCaptionSize = 11.0
+        lineSpacing = 3.5
+        fontDesign = .default
+    }
+
+    public func applyCompactPreset() {
+        applyPrecisionPreset()
     }
 
     public func applyStandardPreset() {
@@ -175,10 +180,10 @@ public struct TypographySettingsView: View {
                     presetButton(title: "紧凑精致", subtitle: "14pt", tint: .indigo) {
                         settings.applyCompactPreset()
                     }
-                    presetButton(title: "标准舒适", subtitle: "15pt", tint: DSTheme.brand) {
+                    presetButton(title: "标准舒适", subtitle: "15pt", tint: DS.Color.accent) {
                         settings.applyStandardPreset()
                     }
-                    presetButton(title: "大字护眼", subtitle: "17.5pt", tint: DSTheme.success) {
+                    presetButton(title: "大字护眼", subtitle: "17.5pt", tint: DS.Color.statusSuccess) {
                         settings.applyLargePreset()
                     }
                 }
@@ -196,7 +201,7 @@ public struct TypographySettingsView: View {
                     title: "聊天正文",
                     subtitle: "对话气泡与 Markdown 段落",
                     icon: "text.bubble.fill",
-                    tint: DSTheme.brand,
+                    tint: DS.Color.accent,
                     value: $settings.chatBodySize,
                     range: 12...22,
                     step: 0.5
@@ -282,12 +287,12 @@ public struct TypographySettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(DSTheme.brand.gradient)
+                    .fill(DS.Color.accent.gradient)
                     .frame(width: 18, height: 18)
                     .overlay(
                         Image(systemName: "sparkles")
                             .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(DSTheme3.onAccent)
+                            .foregroundStyle(DS.Color.onAccent)
                     )
                 Text("Chief")
                     .font(settings.metaCaptionFont.weight(.semibold))
@@ -308,20 +313,20 @@ public struct TypographySettingsView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DSTheme.surfacePrimary.opacity(0.85))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .background(DS.Color.canvas.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             }
             .padding(12)
-            .background(DSTheme.surfaceSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(DS.Color.surface)
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
             )
 
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DSTheme.success)
+                    .foregroundStyle(DS.Color.statusSuccess)
                 Text("执行了 2 项工具调用 · 全部成功")
                     .font(settings.toolCardFont)
                 Spacer()
@@ -330,13 +335,13 @@ public struct TypographySettingsView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(DSTheme.surfacePrimary)
+                    .background(DS.Color.canvas)
                     .clipShape(Capsule())
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
-            .background(DSTheme.surfaceSecondary.opacity(0.75))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DS.Color.surface.opacity(0.75))
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
 
             HStack {
                 Text("给 Chief 发消息…")
@@ -345,18 +350,18 @@ public struct TypographySettingsView: View {
                 Spacer()
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title3)
-                    .foregroundStyle(DSTheme.brand)
+                    .foregroundStyle(DS.Color.accent)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(DSTheme.surfaceSecondary.opacity(0.65))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(DS.Color.surface.opacity(0.65))
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         }
         .padding(12)
-        .background(DSTheme.surfacePrimary)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(DS.Color.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                 .strokeBorder(Color.secondary.opacity(0.18), lineWidth: 0.75)
         )
     }
@@ -377,9 +382,9 @@ public struct TypographySettingsView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(tint.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .strokeBorder(tint.opacity(0.25), lineWidth: 0.75)
             )
         }

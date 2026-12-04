@@ -130,7 +130,7 @@ public struct ConnectorsAndUsageView: View {
                 if let warning = costGovernor.activeBudgetWarning {
                     Text(warning)
                         .font(.caption)
-                        .foregroundStyle(DSTheme.warning)
+                        .foregroundStyle(DS.Color.statusWarning)
                 }
                 Stepper(
                     value: $costGovernor.dailyBudgetUSD,
@@ -169,7 +169,7 @@ public struct ConnectorsAndUsageView: View {
                             x: .value("维度", item.title),
                             y: .value("Tokens", item.totals.totalTokens)
                         )
-                        .foregroundStyle(DSTheme.brand.gradient)
+                        .foregroundStyle(DS.Color.accent.gradient)
                         .cornerRadius(4)
                     }
                     .frame(height: 165)

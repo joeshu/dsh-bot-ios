@@ -100,4 +100,41 @@ final class ChatSessionMenuTests: XCTestCase {
                        "Private search stays limited to loaded local messages")
     }
 
+
+    func testSpotlightChineseAndPinyinFuzzySearch() {
+        let ctx = context()
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/模型", in: ctx).flatMap(\.entries).map(\.action).contains(.model))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/压缩", in: ctx).flatMap(\.entries).map(\.action).contains(.compact))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/总结", in: ctx).flatMap(\.entries).map(\.action).contains(.summarize))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/mx", in: ctx).flatMap(\.entries).map(\.action).contains(.model))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/ys", in: ctx).flatMap(\.entries).map(\.action).contains(.compact))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/终端", in: ctx).flatMap(\.entries).map(\.action).contains(.terminal))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/轨迹", in: ctx).flatMap(\.entries).map(\.action).contains(.trace))
+        // Paths, spaces, and multiline remain non-commands
+        for nonCommand in ["/tmp/a.py", "/plan ask", "hello /模型", "/模型\n"] {
+            XCTAssertNil(ChatSessionMenu.spotlightQueryToken(nonCommand))
+            XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: nonCommand, in: ctx).isEmpty)
+        }
+    }
+
+    func testSpotlightNewCommandsAndEditableTemplatesKeepDestructiveOut() {
+        let ctx = context()
+        let allActions = ChatSessionMenu.spotlightGroups(input: "/", category: .all, in: ctx).flatMap(\.entries).map(\.action)
+        XCTAssertFalse(allActions.contains(.clear))
+        XCTAssertFalse(allActions.contains(.rewind))
+        XCTAssertTrue(allActions.contains(.tools))
+        XCTAssertTrue(allActions.contains(.terminal))
+        XCTAssertTrue(allActions.contains(.trace))
+        XCTAssertTrue(allActions.contains(.statistics))
+        XCTAssertTrue(allActions.contains(.reviewTemplate))
+        XCTAssertTrue(allActions.contains(.fixTemplate))
+        XCTAssertTrue(allActions.contains(.explainTemplate))
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/term"), .terminal)
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/trace"), .trace)
+        XCTAssertEqual(ChatSessionMenu.exactCommand("/review"), .reviewTemplate)
+        XCTAssertEqual(ChatSessionMenu.entry(.reviewTemplate, in: context(draft: true))?.enabled, false)
+        XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .model))
+        XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .settings))
+        XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .attachFile))
+    }
 }

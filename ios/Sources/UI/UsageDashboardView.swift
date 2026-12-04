@@ -66,9 +66,9 @@ public struct UsageDashboardView: View {
             }
             if let budgetStatus, budgetStatus.status != "ok", let msg = budgetStatus.message {
                 Section {
-                    HStack(spacing: DSTheme3.s8) {
+                    HStack(spacing: DS.Space.s8) {
                         Image(systemName: budgetStatus.status == "block" ? "hand.raised.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(budgetStatus.status == "block" ? DSTheme3.dangerCrimson : DSTheme3.warningAmber)
+                            .foregroundStyle(budgetStatus.status == "block" ? DS.Color.statusDanger : DS.Color.statusWarning)
                         Text(msg)
                             .font(.caption.weight(.semibold))
                     }
@@ -100,7 +100,7 @@ public struct UsageDashboardView: View {
                             .foregroundStyle(.secondary)
                         Text(summaryAvailable ? String(format: "$%.4f", totalCostUsd) : "未读取")
                             .font(.title3.monospacedDigit().bold())
-                            .foregroundStyle(DSTheme3.brandAdaptive)
+                            .foregroundStyle(DS.Color.accent)
                     }
                 }
                 .padding(.vertical, 4)
@@ -111,12 +111,12 @@ public struct UsageDashboardView: View {
                             x: .value("维度", item.bucket),
                             y: .value("输入 Token", item.inputTokens)
                         )
-                        .foregroundStyle(DSTheme3.brandAdaptive)
+                        .foregroundStyle(DS.Color.accent)
                         BarMark(
                             x: .value("维度", item.bucket),
                             y: .value("输出 Token", item.outputTokens)
                         )
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(DS.Color.statusRunning)
                     }
                     .frame(height: 180)
                     .padding(.vertical, 6)
@@ -135,8 +135,8 @@ public struct UsageDashboardView: View {
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Text(String(format: "$%.4f", item.costUsd))
-                                .font(DSTheme3.monoFootnote)
-                                .foregroundStyle(DSTheme3.brandAdaptive)
+                                .font(DS.Font.monoFootnote)
+                                .foregroundStyle(DS.Color.accent)
                         }
                         Text("调用 \(item.calls) 次 · 输入 \(item.inputTokens)（缓存 \(item.cacheReadTokens)）· 输出 \(item.outputTokens)")
                             .font(.caption2)
@@ -193,7 +193,7 @@ public struct UsageDashboardView: View {
                 if let statusBanner {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(statusIsError ? DSTheme.danger : DSTheme3.activeTeal)
+                        .foregroundStyle(statusIsError ? DS.Color.statusDanger : DS.Color.statusRunning)
                 }
             }
         }

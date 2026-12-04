@@ -74,7 +74,7 @@ public struct DSHWebUIView: View {
     }
 
     private var chromeBackground: Color {
-        webBackgroundColor ?? (effectiveIsDark ? Color(red: 0.08, green: 0.08, blue: 0.09) : DSTheme.surfacePrimary)
+        webBackgroundColor ?? (effectiveIsDark ? Color(red: 0.08, green: 0.08, blue: 0.09) : DS.Color.canvas)
     }
 
     public var body: some View {
@@ -110,7 +110,7 @@ public struct DSHWebUIView: View {
                     if launchURL != nil, loadProgress > 0, loadProgress < 1.0 {
                         ProgressView(value: loadProgress, total: 1.0)
                             .progressViewStyle(.linear)
-                            .tint(DSTheme.brand)
+                            .tint(DS.Color.accent)
                             .frame(height: 2)
                     }
                 }

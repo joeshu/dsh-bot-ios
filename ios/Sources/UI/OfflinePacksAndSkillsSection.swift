@@ -24,14 +24,14 @@ public struct OfflinePacksAndSkillsSection: View {
             Section {
                 ForEach(host.offlinePackStore.availablePacks) { pack in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: DSTheme3.s8) {
+                        HStack(spacing: DS.Space.s8) {
                             Image(systemName: pack.verified ? "checkmark.shield.fill" : "shield.slash")
-                                .foregroundStyle(pack.verified ? DSTheme3.activeTeal : .secondary)
+                                .foregroundStyle(pack.verified ? DS.Color.statusRunning : .secondary)
                             Text(pack.displayName)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
                             Text(String(format: "%.1f MB", pack.estimatedSizeMB))
-                                .font(DSTheme3.monoFootnote)
+                                .font(DS.Font.monoFootnote)
                                 .foregroundStyle(.secondary)
                         }
                         Text("包含：\(pack.includedTools.joined(separator: " · "))")
@@ -40,7 +40,7 @@ public struct OfflinePacksAndSkillsSection: View {
                         if let sha = pack.expectedSHA256 {
                             Text("SHA-256: \(sha.prefix(16))… · 已钉死")
                                 .font(.caption2.monospaced())
-                                .foregroundStyle(DSTheme3.activeTeal)
+                                .foregroundStyle(DS.Color.statusRunning)
                         }
                     }
                     .padding(.vertical, 4)
@@ -75,13 +75,13 @@ public struct OfflinePacksAndSkillsSection: View {
                     }
                 } else {
                     ForEach(distilledCandidates) { item in
-                        VStack(alignment: .leading, spacing: DSTheme3.s8) {
+                        VStack(alignment: .leading, spacing: DS.Space.s8) {
                             Text(item.signature)
-                                .font(DSTheme3.monoFootnote)
+                                .font(DS.Font.monoFootnote)
                             Text("跨会话复用 \(item.occurrences) 次 · 已过滤私密会话")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                            HStack(spacing: DSTheme3.s8) {
+                            HStack(spacing: DS.Space.s8) {
                                 DSActionButton("保存为技能", icon: "plus.circle.fill", variant: .prominent) {
                                     distilledCandidates.removeAll { $0.id == item.id }
                                     statusNote = "已保存技能模板 \(item.id)"
@@ -98,7 +98,7 @@ public struct OfflinePacksAndSkillsSection: View {
                 if let statusNote {
                     Text(statusNote)
                         .font(.caption)
-                        .foregroundStyle(DSTheme3.activeTeal)
+                        .foregroundStyle(DS.Color.statusRunning)
                 }
             } header: {
                 Text("轨迹技能沉淀（SkillDistiller）")

@@ -103,7 +103,7 @@ public struct MainTabView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .tint(DSTheme3.brandAdaptive)
+        .tint(DS.Color.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showPulseBar)
         .onChange(of: host.activeTurnId) { _ in
             dismissedPulseTurnId = nil
@@ -167,7 +167,7 @@ private struct GlobalBotPulseBar: View {
                 HStack(spacing: 10) {
                     Image(systemName: host.pendingApprovals.isEmpty ? "waveform" : "exclamationmark.shield.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(host.pendingApprovals.isEmpty ? DSTheme.brand : DSTheme.warning)
+                        .foregroundStyle(host.pendingApprovals.isEmpty ? DS.Color.accent : DS.Color.statusWarning)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(activeBotName)
                             .font(.caption.weight(.semibold))
@@ -182,13 +182,16 @@ private struct GlobalBotPulseBar: View {
             }
             .buttonStyle(.plain)
             Spacer(minLength: 4)
-            if !isPrivatePrimaryBot, let approval = host.pendingApprovals.first {
-                Button("批准") {
-                    Task { await host.respondToApproval(id: approval.id, approved: true) }
+            if !host.pendingApprovals.isEmpty {
+                Button("查看") {
+                    DSHaptics.impact(.light)
+                    onTapOpen()
                 }
-                .font(.caption.weight(.semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .buttonStyle(.borderedProminent)
+                .tint(DS.Color.statusWarning)
                 .controlSize(.mini)
+                .accessibilityLabel("打开原话题核对并处理审批")
             }
             if host.isStreaming {
                 Button("停止") {
@@ -196,7 +199,7 @@ private struct GlobalBotPulseBar: View {
                 }
                 .font(.caption.weight(.semibold))
                 .buttonStyle(.bordered)
-                .tint(DSTheme.danger)
+                .tint(DS.Color.statusDanger)
                 .controlSize(.mini)
             }
             if host.pendingApprovals.isEmpty {
@@ -237,29 +240,151 @@ public struct ToolsHubTabView: View {
     @ObservedObject private var budgetGovernor = CostBudgetGovernor.shared
     @State private var showAgentBrowser = false
     @State private var showWebWorkbench = false
+    @Environment(\.horizontalSizeClass) private var horizontalSize
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     public init(host: LocalAgentHost) {
         self.host = host
     }
 
     public var body: some View {
-        NavigationStack {
-            List {
+        if horizontalSize == .regular && !dynamicType.isAccessibilitySize {
+            NavigationSplitView {
+                workbenchList
+                    .navigationTitle("工作台")
+                    .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 360)
+            } detail: {
+                NavigationStack {
+                    CapabilityCenterView(host: host)
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            NavigationStack {
+                workbenchList
+                    .navigationTitle("工作台")
+            }
+        }
+    }
+
+    private var workbenchList: some View {
+        List {
+                // P2: Bento 2-Column Live Telemetry (Tri-Engine Memory + Budget)
+                Section {
+                    HStack(spacing: DS.Space.sm) {
+                        NavigationLink {
+                            DiagnosticsDashboardView(host: host)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "waveform.path.ecg")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DS.Color.statusRunning)
+                                    Text("三引擎内存")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DS.Color.inkSecondary)
+                                }
+                                Text(String(format: "%.0f MB", memoryGovernor.snapshot.physFootprintMB))
+                                    .font(DS.Font.display)
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                                Text(memoryGovernor.snapshot.tier.displayName)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(memoryGovernor.snapshot.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(DS.Space.sm)
+                            .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink {
+                            UsageDashboardView(host: host)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chart.bar.xaxis")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DS.Color.accent)
+                                    Text("用量与预算")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DS.Color.inkSecondary)
+                                }
+                                Text(budgetGovernor.activeBudgetWarning != nil ? "接近上限" : "状态正常")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                                Text("点击查看 Token 明细")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(DS.Space.sm)
+                            .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                    .listRowBackground(Color.clear)
+                }
+
+                // P2: Horizontal Recents Pill Rail
                 if !recents.items.isEmpty {
                     Section {
-                        ForEach(recents.items) { item in
-                            NavigationLink { WorkbenchDestinationView(host: host, destination: item) } label: {
-                                Text(item.title)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: DS.Space.xs) {
+                                ForEach(recents.items) { item in
+                                    NavigationLink {
+                                        WorkbenchDestinationView(host: host, destination: item)
+                                    } label: {
+                                        Text(item.title)
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(DS.Color.inkPrimary)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 30)
+                                            .background(DS.Color.surfaceElevated, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Button("清除") { recents.clear() }
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 30)
                             }
+                            .padding(.horizontal, 2)
                         }
-                        Button("清除最近使用") { recents.clear() }
-                            .frame(minHeight: 44).foregroundStyle(.secondary)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14))
+                        .listRowBackground(Color.clear)
                     } header: { Text("最近使用") }
                 }
-                Section("能力与工作区") {
-                    NavigationLink { WorkbenchDestinationView(host: host, destination: .capabilities) } label: {
-                        Label("能力中心", systemImage: "square.grid.2x2")
+
+                // P2: 2x2 Core Workspace Bento Grid
+                Section("核心工作区") {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: DS.Space.sm), GridItem(.flexible(), spacing: DS.Space.sm)], spacing: DS.Space.sm) {
+                        NavigationLink { DSBotTeamHubView() } label: {
+                            bentoCoreTile(icon: "person.3.sequence.fill", tint: .indigo, title: "团队与审批", subtitle: "群聊房间与审批")
+                        }
+                        .buttonStyle(.plain)
+
+                        Button { showWebWorkbench = true } label: {
+                            bentoCoreTile(icon: "macwindow.on.rectangle", tint: DS.Color.accent, title: "Web 工作台", subtitle: "本地回环 Web UI")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink { TerminalWorkspaceView(host: host) } label: {
+                            bentoCoreTile(icon: "terminal.fill", tint: DS.Color.statusRunning, title: "终端工作区", subtitle: "ARM64 Alpine PTY")
+                        }
+                        .buttonStyle(.plain)
+
+                        NavigationLink { WorkbenchDestinationView(host: host, destination: .capabilities) } label: {
+                            bentoCoreTile(icon: "square.grid.2x2.fill", tint: DS.Color.statusThinking, title: "能力中心", subtitle: "工具登记与授权")
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                    .listRowBackground(Color.clear)
                 }
                 // Hero Section: Embedded DSH Web Workbench + Built-in Agent Browser
                 Section {
@@ -268,7 +393,7 @@ public struct ToolsHubTabView: View {
                     } label: {
                         HStack(spacing: 14) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                                     .fill(Color.indigo.gradient)
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "person.3.sequence.fill")
@@ -297,19 +422,19 @@ public struct ToolsHubTabView: View {
                     } label: {
                         HStack(spacing: 14) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(DSTheme.brand.gradient)
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                                    .fill(DS.Color.accent.gradient)
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "macwindow.on.rectangle")
                                     .font(.title3.weight(.semibold))
-                                    .foregroundStyle(DSTheme3.onAccent)
+                                    .foregroundStyle(DS.Color.onAccent)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text("打开 DSH Web 工作台")
                                         .font(.headline)
                                         .foregroundStyle(.primary)
-                                    DSStatusBadge("本机", color: DSTheme.brand)
+                                    DSStatusBadge("本机", color: DS.Color.accent)
                                 }
                                 Text("内嵌官方 Web UI、会话 ZIP/Markdown 导出与社区 dsh-client-ui-* 插件")
                                     .font(.caption)
@@ -330,7 +455,7 @@ public struct ToolsHubTabView: View {
                     } label: {
                         HStack(spacing: 14) {
                             ZStack {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                                     .fill(Color.cyan.gradient)
                                     .frame(width: 48, height: 48)
                                 Image(systemName: "safari.fill")
@@ -384,7 +509,7 @@ public struct ToolsHubTabView: View {
                     } label: {
                         toolRow(
                             icon: "apple.terminal.fill",
-                            color: DSTheme3.brandAdaptive,
+                            color: DS.Color.accent,
                             title: "终端工作区",
                             subtitle: "多会话并行标签、深浅高对比主题、命令历史收藏与文件一键跳转"
                         )
@@ -440,7 +565,7 @@ public struct ToolsHubTabView: View {
                     } label: {
                         toolRow(
                             icon: "chevron.left.forwardslash.chevron.right",
-                            color: DSTheme.success,
+                            color: DS.Color.statusSuccess,
                             title: "端侧 QuickJS 沙盒与设备探针",
                             subtitle: "免 JIT 离线运行脚本，探测本机电量与温控状态"
                         )
@@ -511,7 +636,6 @@ public struct ToolsHubTabView: View {
             .fullScreenCover(isPresented: $showWebWorkbench) {
                 DSHWebUIView(host: host)
             }
-        }
     }
 
     private func toolRow(icon: String, color: Color, title: String, subtitle: String) -> some View {
@@ -521,12 +645,34 @@ public struct ToolsHubTabView: View {
                 .foregroundColor(color)
                 .frame(width: 36, height: 36)
                 .background(color.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(subtitle).font(.caption).foregroundColor(.secondary)
             }
         }
         .padding(.vertical, 2)
+    }
+
+    private func bentoCoreTile(icon: String, tint: Color, title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: 32, height: 32)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: DS.Radius.xs + 2, style: .continuous))
+            Text(title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(DS.Color.inkPrimary)
+                .lineLimit(1)
+            Text(subtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(DS.Color.inkTertiary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
+        .padding(DS.Space.sm)
+        .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
     }
 }

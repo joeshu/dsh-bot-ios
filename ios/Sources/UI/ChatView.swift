@@ -107,6 +107,7 @@ private enum ChatActiveSheet: Identifiable {
     case modelPicker
     case rulesEditor
     case skillsManager
+    case terminal
     case history(SessionHistoryPresentation)
 
     var id: String {
@@ -136,6 +137,7 @@ private enum ChatActiveSheet: Identifiable {
         case .modelPicker: return "modelPicker"
         case .rulesEditor: return "rulesEditor"
         case .skillsManager: return "skillsManager"
+        case .terminal: return "terminal"
         case .history(let presentation): return "history-\(presentation.id)"
         }
     }
@@ -234,6 +236,11 @@ public struct ChatView: View {
     @State private var pendingHistoryChange: ChatHistoryChange?
     @State private var historyChangeInFlight: Set<String> = []
     @State private var activeSheet: ChatActiveSheet?
+    @State private var spotlightCategory: ChatSessionMenu.SpotlightCategory = .all
+    @State private var showsLiveTelemetry = false
+    @State private var isLocatingStep = false
+    @State private var inspectorTab = 0
+    @State private var showsQuickCockpitPopover = false
     private struct ChatReference {
         let bot: BotProfile
         let sourceSessionID: String
@@ -347,7 +354,7 @@ public struct ChatView: View {
                     VStack(spacing: 12) {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 40))
-                            .foregroundStyle(DSTheme.warning)
+                            .foregroundStyle(DS.Color.statusWarning)
                         Text("私密会话已遮罩保护")
                             .font(.headline)
                         Text("返回应用后自动恢复显示")
@@ -428,40 +435,64 @@ public struct ChatView: View {
         .toolbar {
             if !isLocked {
                 ToolbarItem(placement: .principal) { sessionNavigationHeader }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { dispatchSessionAction(.model) } label: {
-                        Image(systemName: "cpu").frame(width: 44, height: 44)
-                    }
-                    .disabled(menuContext.sessionBusy)
-                    .accessibilityLabel("切换本话题模型")
-                    .accessibilityValue(selectedModel)
-                    .accessibilityHint(menuContext.sessionBusy ? "本话题运行期间不可切换" : "仅更改本话题的厂商和模型")
-                }
                 if horizontalSize == .regular && conversationWidth >= 900 && !dynamicType.isAccessibilitySize {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             showsTopicSidebar.toggle()
                             if showsTopicSidebar && conversationWidth < 1180 { showsInspector = false }
-                        } label: { Image(systemName: "sidebar.left").frame(width: 44, height: 44) }
+                        } label: { Image(systemName: "sidebar.left").font(.system(size: 14, weight: .medium)).frame(width: 36, height: 36) }
+                        .keyboardShortcut("\\", modifiers: .command)
                         .accessibilityLabel(showsTopicSidebar ? "收起话题侧栏" : "展开话题侧栏")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             showsInspector.toggle()
                             if showsInspector && conversationWidth < 1180 { showsTopicSidebar = false }
-                        } label: { Image(systemName: "sidebar.right").frame(width: 44, height: 44) }
-                            .accessibilityLabel(showsInspector ? "收起过程侧栏" : "展开过程侧栏")
+                        } label: { Image(systemName: "sidebar.right").font(.system(size: 14, weight: .medium)).frame(width: 36, height: 36) }
+                        .keyboardShortcut("i", modifiers: [.command, .option])
+                        .accessibilityLabel(showsInspector ? "收起过程侧栏" : "展开过程侧栏")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    let stepBadgeCount = host.dshToolActivities.filter { $0.sessionId == activeSessionId }.count
+                    Button {
+                        showsTrajectory = true
+                        DSHaptics.impact(.soft)
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "list.bullet.indent")
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 34, height: 34)
+                            if stepBadgeCount > 0 {
+                                Text("\(min(stepBadgeCount, 99))")
+                                    .font(DS.Font.microBadge)
+                                    .foregroundStyle(Color.white)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(DS.Color.accent, in: Capsule())
+                                    .offset(x: 4, y: 1)
+                            }
+                        }
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                    }
+                    .accessibilityLabel("运行轨迹")
+                    .accessibilityValue(stepBadgeCount > 0 ? "\(stepBadgeCount) 步" : "暂无步骤")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if dynamicType.isAccessibilitySize {
+                            Button { showsQuickCockpitPopover = true } label: {
+                                Label("模型与沙盒档位", systemImage: "cpu")
+                            }
+                        }
                         Button { showsTrajectory = true } label: {
-                            Label("运行轨迹", systemImage: "list.number")
+                            Label("运行轨迹", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                         }
                         sessionActionGroups(ChatSessionMenu.toolbar(in: menuContext))
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.body.weight(.medium))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                     }
                     .menuOrder(.fixed)
                     .accessibilityLabel("会话更多操作")
@@ -564,28 +595,141 @@ public struct ChatView: View {
     }
 
     private var sessionNavigationHeader: some View {
-        Button { dispatchSessionAction(.topics) } label: {
-            VStack(spacing: 2) {
-                HStack(spacing: 4) {
-                    if liveBot.isPrivate {
-                        Image(systemName: "lock.fill").font(.caption2).foregroundStyle(DSTheme.warning)
+        let isRunning = host.isSessionStreaming(activeSessionId)
+        return VStack(spacing: 1) {
+            HStack(spacing: 5) {
+                if isRunning {
+                    Button {
+                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                            showsLiveTelemetry.toggle()
+                        }
+                        DSHaptics.impact(.soft)
+                        if showsLiveTelemetry {
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 3_500_000_000)
+                                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                                    showsLiveTelemetry = false
+                                }
+                            }
+                        }
+                    } label: {
+                        Circle()
+                            .fill(DS.Color.statusRunning)
+                            .frame(width: 6, height: 6)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看实时流式遥测")
+                }
+                Button { dispatchSessionAction(.topics) } label: {
+                    HStack(spacing: 3) {
+                        Text(activeThread.isDefault ? liveBot.name : activeThread.title)
+                            .font(DS.Font.navTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(DS.Color.inkTertiary)
                             .accessibilityHidden(true)
                     }
-                    Text(activeThread.isDefault ? liveBot.name : activeThread.title)
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                 }
-                if !dynamicType.isAccessibilitySize {
-                    Text("\(selectedModel.isEmpty ? "选择模型" : selectedModel) · \(liveBot.permissionModeLabel)")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换或新建话题")
+                .accessibilityValue(activeThread.title)
+            }
+            if !dynamicType.isAccessibilitySize {
+                Button {
+                    showsQuickCockpitPopover = true
+                    DSHaptics.impact(.soft)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(ToolIntentPresenter.shortModelName(selectedModel))
+                        Text("·")
+                        Text(liveBot.permissionModeLabel)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(DS.Font.navMeta)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("快捷切换本话题模型与沙盒档位")
+                .popover(isPresented: $showsQuickCockpitPopover, arrowEdge: .top) {
+                    quickCockpitPopoverContent
                 }
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("切换或新建话题")
-        .accessibilityValue(activeThread.title)
+        .frame(minHeight: DS.Space.minTap)
+    }
+
+    private var quickCockpitPopoverContent: some View {
+        VStack(alignment: .leading, spacing: DS.Space.sm) {
+            HStack {
+                Text("本话题快捷开关")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkPrimary)
+                Spacer()
+                DSPresetBadge(liveBot.agentPreset)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+                Text("当前模型").font(.system(size: 11, weight: .semibold)).foregroundStyle(DS.Color.inkTertiary)
+                Button {
+                    showsQuickCockpitPopover = false
+                    dispatchSessionAction(.model)
+                } label: {
+                    HStack {
+                        Image(systemName: "cpu").font(.system(size: 12)).foregroundStyle(DS.Color.accent)
+                        Text(selectedModel.isEmpty ? "选择模型" : selectedModel)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(DS.Color.inkPrimary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("切换").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(DS.Color.accent)
+                    }
+                    .padding(.horizontal, DS.Space.sm)
+                    .frame(minHeight: 38)
+                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(menuContext.sessionBusy)
+            }
+            VStack(alignment: .leading, spacing: DS.Space.xs) {
+                Text("审批与沙盒档位").font(.system(size: 11, weight: .semibold)).foregroundStyle(DS.Color.inkTertiary)
+                let modes: [(String, String)] = [("ask", "标准审批"), ("autoReview", "沙盒免打扰"), ("readOnly", "只读保护")]
+                HStack(spacing: DS.Space.xs) {
+                    ForEach(modes, id: \.0) { mode in
+                        let selected = liveBot.permissionMode == mode.0
+                        Button {
+                            host.setPermissionMode(sessionId: activeSessionId, mode: mode.0)
+                            DSHaptics.impact(.light)
+                        } label: {
+                            Text(mode.1)
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? Color.white : DS.Color.inkSecondary)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 32)
+                                .background(selected ? DS.Color.accent : DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            Button {
+                showsQuickCockpitPopover = false
+                dispatchSessionAction(.settings)
+            } label: {
+                Text("完整模式与审批设置…")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(DS.Color.accent)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(DS.Space.md)
+        .frame(minWidth: 280, maxWidth: 320)
+        .presentationCompactAdaptation(.popover)
     }
 
     @ViewBuilder
@@ -623,7 +767,7 @@ public struct ChatView: View {
             return
         }
         if fromCommand {
-            guard ChatSessionMenu.commandToken(input) != nil else { return }
+            guard ChatSessionMenu.spotlightQueryToken(input) != nil else { return }
             input = ""
         }
         let session = activeSessionId
@@ -689,6 +833,21 @@ public struct ChatView: View {
                 guard activeSessionId == session, composerGeneration == generation, !isLocked, !liveBot.isPrivate else { return }
                 activeSheet = .webWorkbench
             }
+        case .terminal:
+            activeSheet = .terminal
+        case .trace:
+            showsTrajectory = true
+        case .reviewTemplate:
+            let fileNote = attachedFiles.last.map { "（文件：\($0.fileName)）" } ?? ""
+            input = ChatSessionMenu.reviewPrompt + fileNote
+            composerFocused = true
+        case .fixTemplate:
+            input = ChatSessionMenu.fixPrompt
+            composerFocused = true
+        case .explainTemplate:
+            let fileNote = attachedFiles.last.map { "（文件：\($0.fileName)）" } ?? ""
+            input = ChatSessionMenu.explainPrompt + fileNote
+            composerFocused = true
         }
     }
 
@@ -931,6 +1090,11 @@ public struct ChatView: View {
                 guard activeSessionId == target, composerGeneration == generation, !isLocked else { return }
                 selectedModel = newModel
             }
+        case .terminal:
+            NavigationStack {
+                TerminalWorkspaceView(host: host)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { activeSheet = nil } } }
+            }
         case .rulesEditor:
             SessionRulesEditorSheet(workspace: host.workspace)
         case .skillsManager:
@@ -966,7 +1130,7 @@ public struct ChatView: View {
                                 HStack(spacing: 12) {
                                     DSBotAvatar(
                                         initials: candidate.name,
-                                        color: DSTheme.botAvatarColor(candidate),
+                                        color: DS.Style.botAvatarColor(candidate),
                                         isPrivate: false,
                                         size: 36
                                     )
@@ -1095,7 +1259,7 @@ public struct ChatView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
-                        .background(DSTheme.brand.opacity(0.08))
+                        .background(DS.Color.accent.opacity(0.08))
                     }
                     if !liveBot.isPrivate, !browserController.currentURL.isEmpty,
                        browserController.needsHumanTakeover || browserController.isHumanControlling {
@@ -1106,7 +1270,7 @@ public struct ChatView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: isTakeoverActive ? (browserController.needsHumanTakeover ? "hand.raised.fill" : "lock.fill") : (browserController.isLoading ? "globe.badge.chevron.backward" : "safari.fill"))
                                     .font(.caption)
-                                    .foregroundStyle(isTakeoverActive ? .orange : DSTheme.brand)
+                                    .foregroundStyle(isTakeoverActive ? .orange : DS.Color.accent)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(browserController.needsHumanTakeover
                                          ? "内置浏览器 · 需要你手动接管"
@@ -1126,34 +1290,20 @@ public struct ChatView: View {
                                 Spacer()
                                 Text(browserController.needsHumanTakeover ? "立即接管" : (browserController.isHumanControlling ? "继续操作" : "查看 / 接管"))
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(isTakeoverActive ? .orange : DSTheme.brand)
+                                    .foregroundStyle(isTakeoverActive ? .orange : DS.Color.accent)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
-                            .background(isTakeoverActive ? Color.orange.opacity(0.14) : DSTheme.surfaceSecondary)
+                            .background(isTakeoverActive ? Color.orange.opacity(0.14) : DS.Color.surface)
                         }
                         .buttonStyle(.plain)
                     }
                     conversationReadingPill(proxy: proxy)
                     conversationScrollRegion(proxy: proxy, timeline: timeline)
 
-                    if !composerFocused && (!timeline.steps.isEmpty || !timeline.sessionActivities.isEmpty
-                                           || !timeline.sessionAudits.isEmpty || host.retryRequests[activeSessionId] != nil) {
-                        let position = followsLiveOutput ? timeline.steps.count :
-                            (timeline.steps.first { $0.id == selectedTimelineStepID }?.number ?? timeline.steps.count)
-                        ChatTimelineNavigator(position: position, count: timeline.steps.count, onStep: { ordinal in
-                            guard timeline.steps.indices.contains(ordinal - 1) else { return }
-                            let step = timeline.steps[ordinal - 1]
-                            selectedTimelineStepID = step.id
-                            locateTimelineRow(step.targetID, partID: step.id, using: proxy)
-                        }, onOpenTrajectory: {
-                            showsTrajectory = true
-                        })
-                        .padding(.horizontal, 12)
-                    }
                     conversationFooterNotices
                     if !dismissedRecommendations && !host.isSessionStreaming(activeSessionId)
-                       && ChatSessionMenu.commandToken(input) == nil && input.count <= 12 {
+                       && ChatSessionMenu.spotlightQueryToken(input) == nil && input.count <= 12 {
                         let recChips = host.recommendedCapabilities(
                             prompt: input.isEmpty ? activeSectionTitle : input,
                             sessionMode: liveBot.agentPreset,
@@ -1178,8 +1328,115 @@ public struct ChatView: View {
                             }
                         )
                     }
+                    // Bottom-Docked Approval & Question Dock (thumb zone, zero scroll jump)
+                    let sessionApprovals = host.pendingApprovals.filter { $0.sessionId == activeSessionId }
+                    let sessionQuestions = host.pendingDSHQuestions.filter { $0.sessionId == activeSessionId }
+                    BottomApprovalDockView(
+                        approvals: sessionApprovals,
+                        questions: sessionQuestions,
+                        onRespondApproval: { approval, approved in
+                            Task { await host.respondToApproval(id: approval.id, approved: approved) }
+                        },
+                        onApproveAndTrustSandbox: { approval in
+                            Task { await host.approveAndSwitchToAutoReview(id: approval.id) }
+                        },
+                        onApproveSessionLease: { approval in
+                            Task { await host.respondToApprovalWithLease(id: approval.id) }
+                        },
+                        onSubmitQuestion: { question, answers in
+                            Task { await host.respondToDSHQuestion(id: question.id, answers: answers) }
+                        },
+                        onOpenFullSheet: { activeSheet = .pendingDecision }
+                    )
+                    .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                     chatFlowStatus
                     composerBar
+                        .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+                }
+
+                // Floating top overlays: Tap-to-Peek Live Telemetry & On-Demand Step Locating Pill
+                VStack(spacing: DS.Space.xs) {
+                    if showsLiveTelemetry && host.isSessionStreaming(activeSessionId) {
+                        let stream = host.liveStream(for: activeSessionId)
+                        HStack(spacing: DS.Space.xs) {
+                            Circle().fill(DS.Color.statusRunning).frame(width: 5, height: 5)
+                            StreamingTurnTelemetry(
+                                startedAt: stream.startedAt,
+                                firstResponseMs: stream.firstResponseMs,
+                                outputBytes: stream.contentByteCount,
+                                reasoningBytes: stream.reasoningByteCount,
+                                bytesPerSecond: stream.bytesPerSecond
+                            )
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .frame(height: 26)
+                        .dsLiquidGlass(in: Capsule())
+                        .onTapGesture {
+                            withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) { showsLiveTelemetry = false }
+                        }
+                        .transition(.opacity)
+                    }
+
+                    if isLocatingStep && !timeline.steps.isEmpty {
+                        let position = timeline.steps.first { $0.id == selectedTimelineStepID }?.number ?? timeline.steps.count
+                        ChatTimelineNavigator(
+                            position: position,
+                            count: timeline.steps.count,
+                            onStep: { ordinal in
+                                guard timeline.steps.indices.contains(ordinal - 1) else { return }
+                                let step = timeline.steps[ordinal - 1]
+                                selectedTimelineStepID = step.id
+                                locateTimelineRow(step.targetID, partID: step.id, using: proxy)
+                            },
+                            onOpenTrajectory: { showsTrajectory = true },
+                            onDismiss: { isLocatingStep = false }
+                        )
+                        .padding(.horizontal, DS.Space.md)
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.top, DS.Space.xs)
+
+                // Top-level Spotlight 2.0 Overlay (never clipped by keyboard!)
+                if ChatSessionMenu.spotlightQueryToken(input) != nil, composerFocused {
+                    VStack {
+                        Spacer(minLength: 0)
+                        ChatSessionQuickPalette(
+                            groups: ChatSessionMenu.spotlightGroups(
+                                input: input,
+                                category: spotlightCategory,
+                                in: sessionMenuContext(ignoringCommand: true)
+                            ),
+                            onDismiss: {
+                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
+                            },
+                            onSelect: { dispatchSessionAction($0, fromCommand: true) },
+                            selectedCategory: $spotlightCategory,
+                            currentModel: selectedModel,
+                            permissionMode: liveBot.permissionMode,
+                            permissionModeLabel: liveBot.permissionModeLabel,
+                            planEnabled: isPlanMode,
+                            toolCount: host.dshToolActivities.filter { $0.sessionId == activeSessionId }.count,
+                            stepCount: timeline.steps.count,
+                            recentModels: [selectedModel, "deepseek-chat", "deepseek-reasoner"].filter { !$0.isEmpty },
+                            recentWorkspaceFiles: attachedFiles.map(\.relativePath),
+                            onQuickSelectModel: { model in
+                                selectedModel = model
+                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
+                            },
+                            onQuickSelectPermission: { mode in
+                                host.setPermissionMode(sessionId: activeSessionId, mode: mode)
+                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
+                            },
+                            onQuickAttachFile: { _ in
+                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
+                                dispatchSessionAction(.attachFile)
+                            }
+                        )
+                        .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+                        .padding(.bottom, 62)
+                    }
+                    .transition(reduceScrollMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .sheet(isPresented: $showsTrajectory) {
@@ -1209,24 +1466,46 @@ public struct ChatView: View {
                     Divider()
                 }
                 conversationScrollView(proxy: proxy, timeline: timeline)
-                    .id(activeSessionId).frame(maxWidth: .infinity)
+                    .id(activeSessionId)
+                    .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+                    .frame(maxWidth: .infinity)
                     .overlay(alignment: .bottomTrailing) { jumpToLatestRow(proxy: proxy) }
                 if horizontalSize == .regular && geometry.size.width >= 900 && showsInspector
                     && (!showsTopicSidebar || geometry.size.width >= 1180) && !dynamicType.isAccessibilitySize {
                     Divider()
                     VStack(spacing: 0) {
-                        HStack {
-                            Text("本话题过程").font(.headline)
-                            Spacer()
+                        HStack(spacing: DS.Space.xs) {
+                            Picker("侧栏视图", selection: $inspectorTab) {
+                                Text("轨迹").tag(0)
+                                Text("工具").tag(1)
+                                Text("统计").tag(2)
+                            }
+                            .pickerStyle(.segmented)
                             Button { showsInspector = false } label: {
-                                Image(systemName: "xmark").frame(width: 44, height: 44)
-                            }.accessibilityLabel("关闭过程侧栏")
-                        }.padding(.horizontal)
-                        ChatProcessTimelineView(snapshot: timeline) { entry in
-                            selectedTimelineStepID = entry.id
-                            locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 32, height: 32)
+                            }
+                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                            .accessibilityLabel("关闭过程侧栏")
                         }
-                    }.frame(width: 320).background(DSTheme3.contentSurface)
+                        .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, DS.Space.xs)
+                        Divider()
+                        if inspectorTab == 0 {
+                            ChatProcessTimelineView(snapshot: timeline) { entry in
+                                selectedTimelineStepID = entry.id
+                                isLocatingStep = true
+                                locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
+                            }
+                        } else if inspectorTab == 1 {
+                            SessionToolsDrawerView(host: host, sessionId: activeSessionId)
+                        } else {
+                            sessionStatisticsView
+                        }
+                    }
+                    .frame(width: 320)
+                    .background(DS.Color.canvas)
                 }
             }
             .onAppear { conversationWidth = geometry.size.width }
@@ -1288,7 +1567,7 @@ public struct ChatView: View {
                 Button { showsTrajectory = false } label: {
                     Label("有待处理请求 · 返回会话处理", systemImage: "hand.raised")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(DSTheme.warning)
+                        .foregroundStyle(DS.Color.statusWarning)
                         .frame(minHeight: 44)
                 }
             }
@@ -1547,11 +1826,11 @@ public struct ChatView: View {
                       : host.isSessionStreaming(activeSessionId) ? "回到生成中" : "回到最新",
                       systemImage: "arrow.down")
                     .font(typography.metaCaptionFont.weight(.semibold))
-                    .foregroundStyle(DSTheme.brand)
+                    .foregroundStyle(DS.Color.accent)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 44)
                     .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DSTheme.brand.opacity(0.2), lineWidth: 0.5))
+                    .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.2), lineWidth: 0.5))
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -1651,7 +1930,7 @@ public struct ChatView: View {
         if bot.isPrivate {
             DSBannerCard(
                 icon: "lock.shield.fill",
-                tint: DSTheme.warning,
+                tint: DS.Color.statusWarning,
                 message: "私密会话保存在本机并受 Web API / 导出全链路隔离。发送消息后，当前上下文会发给设置中选定的模型服务。"
             )
         }
@@ -1667,7 +1946,7 @@ public struct ChatView: View {
         } else if let historyError {
             DSBannerCard(
                 icon: "exclamationmark.circle.fill",
-                tint: DSTheme.warning,
+                tint: DS.Color.statusWarning,
                 message: historyError,
                 actionTitle: "重试"
             ) {
@@ -1849,14 +2128,14 @@ public struct ChatView: View {
                         if host.approvalReceiptErrors.contains(approval.id) {
                             Text("未收到审批回执，可重新提交本次决定。")
                                 .font(.footnote)
-                                .foregroundStyle(DSTheme.warning)
+                                .foregroundStyle(DS.Color.statusWarning)
                         }
                         approvalCard(approval).id(approval.id)
                     } else if let request = questions.first {
                         if host.questionReceiptErrors.contains(request.id) {
                             Text("未收到回答回执，原问题仍保留。可再次提交。")
                                 .font(.footnote)
-                                .foregroundStyle(DSTheme.warning)
+                                .foregroundStyle(DS.Color.statusWarning)
                         }
                         DSHUserQuestionCard(request: request) { answers in
                             Task { await host.respondToDSHQuestion(id: request.id, answers: answers) }
@@ -1918,44 +2197,45 @@ public struct ChatView: View {
         if running && host.liveStream(for: sessionId).phase == .cancelling {
             flowStatusRow("正在停止，等待运行时确认…", icon: "stop.circle", tint: Color.secondary)
         } else if approvalCount > 0 || questionCount > 0 {
-            flowStatusRow(
-                approvalCount > 0 ? "等待审批 · \(approvalCount) 项" : "等待你回答 · \(questionCount) 项",
-                icon: approvalCount > 0 ? "hand.raised" : "questionmark.bubble", tint: DSTheme.warning,
-                title: "查看待办", action: { activeSheet = .pendingDecision }
-            )
+            // Handled directly by BottomApprovalDockView above composer (zero duplicate chrome)
+            EmptyView()
         } else if host.runtimeRecovering && (running || host.runtimeInterruptedSessions.contains(sessionId)) {
-            flowStatusRow("引擎正在恢复，原请求不会自动重发", icon: "arrow.clockwise", tint: DSTheme.warning)
+            flowStatusRow("引擎正在恢复，原请求不会自动重发", icon: "arrow.clockwise", tint: DS.Color.statusWarning)
         } else if host.unconfirmedSubmissionSessions.contains(sessionId) {
-            flowStatusRow("发送回执未到，请勿重复发送", icon: "clock", tint: DSTheme.warning)
+            flowStatusRow("发送回执未到，请勿重复发送", icon: "clock", tint: DS.Color.statusWarning)
         } else if let requestId = host.retryRequests[sessionId] {
             let submitting = host.submittingRetryIDs.contains(requestId)
             flowStatusRow(
                 submitting ? "正在确认重试…" : feedback == .unconfirmed
                     ? "重试回执未到，可核对同一步" : "模型请求中断，可在两分钟内重试本步",
-                icon: "arrow.clockwise", tint: DSTheme.warning,
+                icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                 title: submitting ? nil : "重试本步",
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
         } else if running {
-            LiveChatFlowRow(stream: host.liveStream(for: sessionId), feedback: feedback,
-                activities: host.dshToolActivities.filter { $0.sessionId == sessionId && $0.turnId == host.liveStream(for: sessionId).turnId })
+            let liveStream = host.liveStream(for: sessionId)
+            // Avoid duplicating "正在思考" when live thinking/tool node is already rendered in transcript
+            if liveStream.segments.isEmpty {
+                LiveChatFlowRow(stream: liveStream, feedback: feedback,
+                    activities: host.dshToolActivities.filter { $0.sessionId == sessionId && $0.turnId == liveStream.turnId })
+            }
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
             let explanation = feedback == .expired ? "原步骤已失效，请核对后续写"
                 : host.runtimeInterruptedSessions.contains(sessionId) ? "本轮已中断，原工具不会重跑"
                 : host.streamErrorsBySession[sessionId] ?? "本轮未完成"
-            flowStatusRow(explanation, icon: "exclamationmark.triangle", tint: DSTheme.warning,
+            flowStatusRow(explanation, icon: "exclamationmark.triangle", tint: DS.Color.statusWarning,
                           title: previous == nil ? nil : "填入续写提示",
                           action: { fillContinuationPrompt(after: previous) })
         } else if host.deferredChatHistoryRepair[sessionId] != nil {
-            flowStatusRow("部分会话历史待补读", icon: "arrow.clockwise", tint: DSTheme.warning,
+            flowStatusRow("部分会话历史待补读", icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
         } else if host.lastCancelledSessionId == sessionId {
             flowStatusRow("已停止生成", icon: "stop.circle", tint: Color.secondary)
         } else if let last = sessionMessages.last, last.role == "assistant",
                   last.sequence != nil, last.incomplete != true, last.historyPreview != true {
-            flowStatusRow("本轮已完成", icon: "checkmark.circle", tint: DSTheme3.activeTeal)
+            flowStatusRow("本轮已完成", icon: "checkmark.circle", tint: DS.Color.statusRunning)
         }
     }
 
@@ -2003,7 +2283,7 @@ public struct ChatView: View {
         if let budgetWarn = CostBudgetGovernor.shared.activeBudgetWarning {
             DSBannerCard(
                 icon: "dollarsign.circle.fill",
-                tint: DSTheme.warning,
+                tint: DS.Color.statusWarning,
                 message: budgetWarn,
                 actionTitle: "知道了"
             ) {
@@ -2029,7 +2309,7 @@ public struct ChatView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
-            .background(DSTheme.surfaceSecondary.opacity(0.9))
+            .background(DS.Color.surface.opacity(0.9))
             .clipShape(Capsule())
             .padding(.horizontal, 12)
             .padding(.top, 4)
@@ -2163,40 +2443,40 @@ public struct ChatView: View {
     private var starterPrompts: [(icon: String, tint: Color, text: String)] {
         if bot.isGroup {
             return [
-                ("target", DSTheme.brand, "先对齐本次群目标并拆解阶段"),
-                ("checklist", DSTheme.success, "查看当前群待办清单"),
+                ("target", DS.Color.accent, "先对齐本次群目标并拆解阶段"),
+                ("checklist", DS.Color.statusSuccess, "查看当前群待办清单"),
                 ("person.2.wave.2", .indigo, "@Architect 帮我审查最新架构"),
             ]
         } else if bot.isPrivate {
             return [
-                ("lock.doc.fill", DSTheme.warning, "帮我整理当前私密对话中的备忘要点"),
-                ("text.quote", DSTheme.brand, "总结这段敏感文本的要点"),
+                ("lock.doc.fill", DS.Color.statusWarning, "帮我整理当前私密对话中的备忘要点"),
+                ("text.quote", DS.Color.accent, "总结这段敏感文本的要点"),
             ]
         } else if liveBot.agentPreset == "minimal" {
             return [
-                ("text.quote", DSTheme.brand, "总结这段文字的主要结论"),
+                ("text.quote", DS.Color.accent, "总结这段文字的主要结论"),
                 ("doc.text", .secondary, "阅读文件并解释内容")
             ]
         } else if liveBot.agentPreset == "ptc-python" {
             return [
                 ("chart.xyaxis.line", .teal, "用 Python 进行蒙特卡洛模拟并输出统计摘要"),
-                ("tablecells", DSTheme.brand, "分析工作区文件并用 Python 处理数据"),
+                ("tablecells", DS.Color.accent, "分析工作区文件并用 Python 处理数据"),
             ]
         } else if liveBot.agentPreset == "cordis" {
             return [
                 ("wrench.and.screwdriver", .indigo, "检查当前 DSH 运行时已注册的工具与 Cordis 服务"),
-                ("doc.badge.gearshape", DSTheme.brand, "帮我在工作区编写一个示例 SKILL.md 并校验格式"),
+                ("doc.badge.gearshape", DS.Color.accent, "帮我在工作区编写一个示例 SKILL.md 并校验格式"),
             ]
         } else if liveBot.agentPreset == "redteam" {
             return [
-                ("shield.lefthalf.filled", DSTheme.danger, "查看当前授权红队演练台的资产与阶段进度"),
+                ("shield.lefthalf.filled", DS.Color.statusDanger, "查看当前授权红队演练台的资产与阶段进度"),
                 ("list.bullet.clipboard", .orange, "汇总当前演练发现并生成待复核清单"),
             ]
         }
         return [
             ("chart.bar.doc.horizontal", .purple, "用 Python 分析数据并整理统计结果"),
             ("terminal", .teal, "用 Python 或 Alpine 终端检查工作区 files/ 文件"),
-            ("sparkles", DSTheme.brand, "帮我拟一份清晰的行动计划与时间表"),
+            ("sparkles", DS.Color.accent, "帮我拟一份清晰的行动计划与时间表"),
         ]
     }
 
@@ -2204,11 +2484,11 @@ public struct ChatView: View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(DSTheme.botAvatarColor(liveBot).opacity(0.14))
+                    .fill(DS.Style.botAvatarColor(liveBot).opacity(0.14))
                     .frame(width: 74, height: 74)
                 DSBotAvatar(
                     initials: liveBot.name,
-                    color: DSTheme.botAvatarColor(liveBot),
+                    color: DS.Style.botAvatarColor(liveBot),
                     isPrivate: liveBot.isPrivate,
                     size: 58
                 )
@@ -2241,7 +2521,7 @@ public struct ChatView: View {
                                 .foregroundStyle(item.tint)
                                 .frame(width: 28, height: 28)
                                 .background(item.tint.opacity(0.12))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                             Text(item.text)
                                 .font(typography.chatBodyFont)
                                 .foregroundColor(.primary)
@@ -2253,10 +2533,10 @@ public struct ChatView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
-                        .background(DSTheme.surfaceSecondary.opacity(0.85))
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .background(DS.Color.surface.opacity(0.85))
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.7)
                         )
                     }
@@ -2285,7 +2565,7 @@ public struct ChatView: View {
 
             if msg.incomplete == true && msg.retried != true {
                 HStack(spacing: 8) {
-                    DSStatusBadge("回复未完成", color: DSTheme.warning, icon: "exclamationmark.circle")
+                    DSStatusBadge("回复未完成", color: DS.Color.statusWarning, icon: "exclamationmark.circle")
                     if !isUser && !host.isSessionStreaming(activeSessionId) && msg.id == sessionMessages.last?.id {
                         Button {
                             fillContinuationPrompt(after: msg)
@@ -2393,13 +2673,13 @@ public struct ChatView: View {
                 .padding(.horizontal, isUser ? (host.useBubbleLayout ? 14 : 4) : 0)
                 .padding(.vertical, isUser ? (host.useBubbleLayout ? 11 : 4) : 0)
                 .background(
-                    host.useBubbleLayout && isUser ? DSTheme.brand.opacity(0.14) : Color.clear
+                    host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.14) : Color.clear
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                         .strokeBorder(
-                            host.useBubbleLayout && isUser ? DSTheme.brand.opacity(0.20) : Color.clear,
+                            host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.20) : Color.clear,
                             lineWidth: 0.7
                         )
                 )
@@ -2407,7 +2687,7 @@ public struct ChatView: View {
             if msg.retried == true {
                 Label("模型中断 · 已重试本步", systemImage: "arrow.clockwise")
                     .font(.footnote)
-                    .foregroundStyle(DSTheme.warning)
+                    .foregroundStyle(DS.Color.statusWarning)
                     .accessibilityAddTraits(.isHeader)
             }
             if !isUser && !liveBot.isPrivate {
@@ -2429,13 +2709,13 @@ public struct ChatView: View {
         .frame(maxWidth: .infinity, alignment: isUser && host.useBubbleLayout ? .trailing : .leading)
         .padding(8)
         .background {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(searchResultMessageID == msg.id ? DSTheme.brand.opacity(0.10) : .clear)
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .fill(searchResultMessageID == msg.id ? DS.Color.accent.opacity(0.10) : .clear)
         }
         .overlay {
             if searchResultMessageID == msg.id {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(DSTheme.brand.opacity(0.45), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                    .stroke(DS.Color.accent.opacity(0.45), lineWidth: 1)
             }
         }
     }
@@ -2599,13 +2879,7 @@ public struct ChatView: View {
     private var composerBar: some View {
         VStack(spacing: 0) {
             Divider()
-            if ChatSessionMenu.commandToken(input) != nil, composerFocused {
-                ChatSessionQuickPalette(
-                    groups: ChatSessionMenu.palette(input, in: sessionMenuContext(ignoringCommand: true)),
-                    onDismiss: { if ChatSessionMenu.commandToken(input) != nil { input = "" } },
-                    onSelect: { dispatchSessionAction($0, fromCommand: true) }
-                )
-            } else if !liveBot.isPrivate, let atRange = input.range(of: "@[^\\s@]*$", options: .regularExpression) {
+            if !liveBot.isPrivate, ChatSessionMenu.spotlightQueryToken(input) == nil, let atRange = input.range(of: "@[^\\s@]*$", options: .regularExpression) {
                 let mentionQuery = String(input[atRange].dropFirst())
                 ChatAtMentionPalette(
                     query: mentionQuery,
@@ -2638,10 +2912,10 @@ public struct ChatView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "list.bullet.clipboard.fill")
                         .font(.caption)
-                        .foregroundStyle(DSTheme.brand)
+                        .foregroundStyle(DS.Color.accent)
                     Text("计划模式已开启 · 提示模型先给方案")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(DSTheme.brand)
+                        .foregroundStyle(DS.Color.accent)
                     Spacer()
                     Button {
                         withAnimation(.easeInOut(duration: 0.16)) { isPlanMode = false }
@@ -2654,7 +2928,7 @@ public struct ChatView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
-                .background(DSTheme.brand.opacity(0.09))
+                .background(DS.Color.accent.opacity(0.09))
             }
             let queuedRows = host.queuedSubmissions(for: activeSessionId)
             let queueBusy = host.isQueueDispatchInFlight(activeSessionId)
@@ -2664,7 +2938,7 @@ public struct ChatView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "text.line.first.and.arrowtriangle.forward")
                             .font(.caption)
-                            .foregroundColor(DSTheme.brand)
+                            .foregroundColor(DS.Color.accent)
                         Text(headUnconfirmed
                              ? "待发送队列（\(queuedRows.count)）· 请先核对首条"
                              : (host.isSessionStreaming(activeSessionId)
@@ -2693,7 +2967,7 @@ public struct ChatView: View {
                             if needsReview {
                                 Text("未收回执")
                                     .font(.caption2)
-                                    .foregroundStyle(DSTheme.warning)
+                                    .foregroundStyle(DS.Color.statusWarning)
                             }
                             if !row.attachments.isEmpty {
                                 Text("📎\(row.attachments.count)")
@@ -2734,13 +3008,13 @@ public struct ChatView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(DSTheme.surfacePrimary)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(DS.Color.canvas)
+                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(DSTheme.brand.opacity(0.06))
+                .background(DS.Color.accent.opacity(0.06))
             }
             if !attachedFiles.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -2753,7 +3027,7 @@ public struct ChatView: View {
                                     HStack(spacing: 6) {
                                         Image(systemName: Self.attachmentIcon(for: file.fileName))
                                             .font(.caption)
-                                            .foregroundColor(DSTheme.brand)
+                                            .foregroundColor(DS.Color.accent)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(file.fileName)
                                                 .font(.caption.weight(.medium))
@@ -2775,7 +3049,7 @@ public struct ChatView: View {
                                     } label: {
                                         Image(systemName: "pencil.tip.crop.circle")
                                             .font(.caption)
-                                            .foregroundColor(DSTheme.brand)
+                                            .foregroundColor(DS.Color.accent)
                                     }
                                     .buttonStyle(.plain)
                                     .help("圈图标注")
@@ -2793,18 +3067,18 @@ public struct ChatView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(DSTheme.surfacePrimary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(DS.Color.canvas)
+                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(DSTheme.brand.opacity(0.22), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                                    .stroke(DS.Color.accent.opacity(0.22), lineWidth: 1)
                             )
                         }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                 }
-                .background(DSTheme.surfaceSecondary.opacity(0.75))
+                .background(DS.Color.surface.opacity(0.75))
             }
             if let ref = referencedBot {
                 HStack(spacing: 8) {
@@ -2845,7 +3119,7 @@ public struct ChatView: View {
                     } label: {
                         Label("添加", systemImage: "plus.circle.fill")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                             .padding(.horizontal, 10)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
@@ -2863,7 +3137,7 @@ public struct ChatView: View {
                         }
                     } label: {
                         Text("/").font(.body.weight(.semibold).monospaced())
-                            .foregroundStyle(DSTheme.brand)
+                            .foregroundStyle(DS.Color.accent)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -2906,7 +3180,7 @@ public struct ChatView: View {
                             } label: {
                                 Label("排队发送", systemImage: "clock.arrow.circlepath")
                                     .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(DSTheme.brand)
+                                    .foregroundStyle(DS.Color.accent)
                                     .padding(.horizontal, 6)
                                     .frame(minHeight: 44)
                                     .contentShape(Rectangle())
@@ -2987,11 +3261,11 @@ public struct ChatView: View {
                         } label: {
                             Image(systemName: command == nil ? "arrow.up" : "return")
                                 .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(canSend ? DSTheme3.onAccent : .secondary)
+                                .foregroundStyle(canSend ? DS.Color.onAccent : .secondary)
                                 .frame(width: 30, height: 30)
                                 .background(
                                     Circle()
-                                        .fill(canSend ? DSTheme.brand : Color.secondary.opacity(0.18))
+                                        .fill(canSend ? DS.Color.accent : Color.secondary.opacity(0.18))
                                 )
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -3003,7 +3277,7 @@ public struct ChatView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(DSTheme.surfaceSecondary.opacity(0.88))
+            .background(DS.Color.surface.opacity(0.88))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -3012,7 +3286,7 @@ public struct ChatView: View {
             .padding(.horizontal, 10)
             .padding(.top, 6)
             .padding(.bottom, 4)
-            .background(DSTheme.surfacePrimary)
+            .background(DS.Color.canvas)
 
         }
     }
@@ -3159,7 +3433,7 @@ private struct LiveChatFlowRow: View {
     var body: some View {
         Label(title, systemImage: stream.phase.icon)
             .font(.footnote)
-            .foregroundStyle(feedback == .expired ? DSTheme.warning : Color.secondary)
+            .foregroundStyle(feedback == .expired ? DS.Color.statusWarning : Color.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -3206,7 +3480,7 @@ private struct ChatStopButton: View {
         Button(action: stop) {
             Image(systemName: stopping ? "stop.circle" : "stop.circle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(stopping ? Color.secondary : DSTheme.danger)
+                .foregroundStyle(stopping ? Color.secondary : DS.Color.statusDanger)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
