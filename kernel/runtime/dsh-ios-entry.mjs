@@ -2347,7 +2347,18 @@ async function boot() {
   // v4 Stage A complete: signal ready to Swift BEFORE post-ready maintenance.
   // Sessions can be created from here on; Stage B only does maintenance
   // that must never block time-to-ready.
-  await rpc.request('runtime.ready', runtimeInfo(), 30_000)
+  const READY_MAX_ATTEMPTS = 3
+  const READY_TIMEOUT_MS = 45_000
+  for (let attempt = 1; attempt <= READY_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await rpc.request('runtime.ready', runtimeInfo(), READY_TIMEOUT_MS)
+      break
+    } catch (err) {
+      const isTimeout = /IPC request timeout/i.test(String(err?.message ?? err))
+      if (!isTimeout || attempt === READY_MAX_ATTEMPTS) throw err
+      console.error(`dsh: runtime.ready attempt ${attempt}/${READY_MAX_ATTEMPTS} timed out; retrying`)
+    }
+  }
   runtime.readySent = true
   // v4 Stage B (post-ready maintenance). Awaited so boot() failures surface
   // in one place, but every step is individually guarded: a maintenance
