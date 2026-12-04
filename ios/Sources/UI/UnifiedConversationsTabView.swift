@@ -221,7 +221,7 @@ public struct UnifiedConversationsTabView: View {
                         DSEmptyStateView(
                             icon: "bubble.left.and.bubble.right",
                             title: "选择一个对话",
-                            message: "从左侧选择智能体或话题开始协作。"
+                            subtitle: "从左侧选择智能体或话题开始协作。"
                         )
                     }
                 }

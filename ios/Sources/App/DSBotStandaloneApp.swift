@@ -67,7 +67,7 @@ public struct DSBotStandaloneApp: App {
                     DSEmptyStateView(
                         icon: "bubble.left.and.bubble.right",
                         title: "未找到对应会话",
-                        message: "请从主窗口选择一个智能体或话题打开。"
+                        subtitle: "请从主窗口选择一个智能体或话题打开。"
                     )
                 }
             }
