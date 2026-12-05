@@ -967,8 +967,8 @@ public final class StreamingTurnState: ObservableObject {
     public func appendContent(_ delta: String) {
         guard !delta.isEmpty else { return }
         content += delta
-        contentByteCount += delta.utf8.count
         let renderDelta = StreamingMarkdownPresentation.normalizeNewlines(delta, trailingCR: &renderTrailingCR)
+        contentByteCount += delta.utf8.count
 
         if let lastIndex = segments.indices.last,
            case .text(let existing, _, _, false) = segments[lastIndex].kind {
