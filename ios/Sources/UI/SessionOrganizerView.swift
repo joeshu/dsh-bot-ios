@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -28,9 +29,13 @@ public struct SessionOrganizerView: View {
     @State private var selectedTag: String? = nil
     @State private var newFolderName = ""
     @State private var showCreateFolder = false
-    @State private var exportedContent: String?
+    @State private var exportDocument: OrganizerExportDocument?
+    @State private var exportType: UTType = .plainText
+    @State private var showExporter = false
+    @State private var isWorking = false
     @State private var exportFilename = ""
     @State private var statusBanner: String?
+    @State private var statusIsError = false
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -84,21 +89,20 @@ public struct SessionOrganizerView: View {
                         selectedFolderId = folder.id
                     }
                     .dropDestination(for: String.self) { droppedSessionIds, _ in
-                        guard let sid = droppedSessionIds.first else { return false }
+                        guard !isWorking, let sid = droppedSessionIds.first,
+                              sessions.contains(where: { $0.sessionId == sid }) else { return false }
                         Task {
-                            await host.assignSession(sid, toFolder: folder.id)
-                            await reloadData()
-                            statusBanner = "已将 \(sid) 归类至「\(folder.name)」"
-                            DSHaptics.notify(.success)
+                        await move(sid, to: folder)
                         }
                         return true
                     }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task {
-                                await host.deleteOrganizerFolder(id: folder.id)
-                                if selectedFolderId == folder.id { selectedFolderId = nil }
-                                await reloadData()
+                                await mutate {
+                                    try await host.deleteOrganizerFolder(id: folder.id)
+                                    if selectedFolderId == folder.id { selectedFolderId = nil }
+                                }
                             }
                         } label: {
                             Label("删除", systemImage: "trash")
@@ -153,8 +157,7 @@ public struct SessionOrganizerView: View {
                                     ForEach(folders) { folder in
                                         Button {
                                             Task {
-                                                await host.assignSession(item.sessionId, toFolder: folder.id)
-                                                await reloadData()
+                                                await move(item.sessionId, to: folder)
                                             }
                                         } label: {
                                             Label("移至「\(folder.name)」", systemImage: "folder")
@@ -181,10 +184,11 @@ public struct SessionOrganizerView: View {
                 Section {
                     Text(statusBanner)
                         .font(.caption)
-                        .foregroundStyle(DS.Color.statusRunning)
+                        .foregroundStyle(statusIsError ? DS.Color.statusDanger : DS.Color.statusRunning)
                 }
             }
         }
+        .disabled(isWorking)
         .navigationTitle("会话整理与导出")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -198,63 +202,106 @@ public struct SessionOrganizerView: View {
             Button("取消", role: .cancel) { newFolderName = "" }
             Button("创建") {
                 let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                newFolderName = ""
                 guard !name.isEmpty else { return }
                 Task {
-                    await host.createOrganizerFolder(name: name)
-                    await reloadData()
-                }
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { exportedContent != nil },
-            set: { if !$0 { exportedContent = nil } }
-        )) {
-            NavigationStack {
-                ScrollView {
-                    Text(exportedContent ?? "")
-                        .font(DS.Font.monoFootnote)
-                        .textSelection(.enabled)
-                        .padding()
-                }
-                .navigationTitle(exportFilename)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { exportedContent = nil }
+                    await mutate {
+                        try await host.createOrganizerFolder(name: name)
+                        newFolderName = ""
                     }
                 }
             }
         }
-        .task { await reloadData() }
+        .fileExporter(isPresented: $showExporter, document: exportDocument,
+                      contentType: exportType, defaultFilename: exportFilename) { result in
+            switch result {
+            case .success:
+                statusIsError = false
+                statusBanner = "已保存：\(exportFilename)"
+                DSHaptics.notify(.success)
+            case .failure(let error):
+                statusIsError = true
+                statusBanner = "保存失败：\(error.localizedDescription)"
+                DSHaptics.notify(.error)
+            }
+            exportDocument = nil
+        }
+        .task { _ = await reloadData() }
+        .refreshable { _ = await reloadData() }
     }
 
-    private func reloadData() async {
-        folders = await host.listOrganizerFolders()
-        sessions = await host.listOrganizedSessions()
+    private func reloadData() async -> Bool {
+        do {
+            let loadedFolders = try await host.listOrganizerFolders()
+            let loadedSessions = try await host.listOrganizedSessions()
+            try Task.checkCancellation()
+            folders = loadedFolders
+            sessions = loadedSessions
+            return true
+        } catch {
+            if !Task.isCancelled {
+                statusBanner = "无法刷新列表，保留上次内容：\(error.localizedDescription)"
+                statusIsError = true
+            }
+            return false
+        }
     }
 
     private func export(sessionId: String, format: String) async {
+        guard !isWorking, !showExporter else { return }
+        isWorking = true
+        defer { isWorking = false }
         guard let result = await host.exportOrganizedSession(sessionId: sessionId, format: format) else {
+            statusIsError = true
             statusBanner = "导出失败，请确认会话已写入索引"
             return
         }
         if format == "html-pdf" {
             #if canImport(UIKit)
             let pdfData = Self.renderHTMLToPDF(html: result.content)
-            let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent(result.filename)
-            try? pdfData.write(to: tmpURL, options: .atomic)
-            statusBanner = "已渲染真实 PDF（\(pdfData.count) 字节）：\(result.filename)"
+            exportDocument = OrganizerExportDocument(bytes: pdfData)
+            exportType = .pdf
             #endif
         } else {
-            statusBanner = "已生成 Markdown：\(result.filename)"
+            exportDocument = OrganizerExportDocument(bytes: Data(result.content.utf8))
+            exportType = UTType(filenameExtension: "md") ?? .plainText
         }
-        exportFilename = result.filename
-        exportedContent = result.content
-        DSHaptics.notify(.success)
+        exportFilename = URL(fileURLWithPath: result.filename).lastPathComponent
+        statusBanner = "已生成文件，请选择保存位置。"
+        statusIsError = false
+        showExporter = true
+    }
+
+    @MainActor
+    private func move(_ sessionId: String, to folder: SessionFolderRecord) async {
+        await mutate {
+            try await host.assignSession(sessionId, toFolder: folder.id)
+        }
+    }
+
+    @MainActor
+    private func mutate(_ action: () async throws -> Void) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await action()
+            if await reloadData() {
+                statusBanner = "操作已保存。"
+                statusIsError = false
+            } else {
+                statusBanner = "操作已保存，但列表刷新失败。请下拉重试。"
+                statusIsError = true
+            }
+            DSHaptics.notify(.success)
+        } catch {
+            statusBanner = "操作失败：\(error.localizedDescription)"
+            statusIsError = true
+            DSHaptics.notify(.error)
+        }
     }
 
     #if canImport(UIKit)
-    private static func renderHTMLToPDF(html: String) -> Data {
+    static func renderHTMLToPDF(html: String) -> Data {
         let formatter = UIMarkupTextPrintFormatter(markupText: html)
         let renderer = UIPrintPageRenderer()
         renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
@@ -272,4 +319,19 @@ public struct SessionOrganizerView: View {
         return data as Data
     }
     #endif
+}
+
+/// Exports the generated bytes, including binary PDF, instead of presenting
+/// the source HTML in a text-only sheet.
+struct OrganizerExportDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.data]
+    let bytes: Data
+
+    init(bytes: Data) { self.bytes = bytes }
+    init(configuration: ReadConfiguration) throws {
+        bytes = configuration.file.regularFileContents ?? Data()
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: bytes)
+    }
 }

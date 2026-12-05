@@ -440,6 +440,7 @@ public struct TerminalWorkspaceView: View {
         let cmd = commandInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cmd.isEmpty, tabs.indices.contains(activeTabIndex) else { return }
         let idx = activeTabIndex
+        let tabId = tabs[idx].id
         let cwd = tabs[idx].cwd
         tabs[idx].outputLines.append("[\(cwd)]$ \(cmd)")
         commandInput = ""
@@ -450,11 +451,11 @@ public struct TerminalWorkspaceView: View {
             let nextCwd = target.hasPrefix("/workspace") ? target : "/workspace/\(target.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
             tabs[idx].cwd = nextCwd
             tabs[idx].outputLines.append("已切换工作目录：\(nextCwd)")
-            Task { await host.updateTerminalTabCwd(tabId: tabs[idx].id, cwd: nextCwd) }
+            Task { await host.updateTerminalTabCwd(tabId: tabId, cwd: nextCwd) }
         }
 
         Task {
-            await host.recordTerminalCommand(tabId: tabs[idx].id, command: cmd, cwd: cwd)
+            await host.recordTerminalCommand(tabId: tabId, command: cmd, cwd: cwd)
             history = await host.searchTerminalHistory(query: "")
             let files = await host.extractTerminalFileRefs(outputText: cmd)
             if !files.isEmpty { detectedFiles = files }

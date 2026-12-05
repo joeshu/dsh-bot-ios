@@ -759,6 +759,8 @@ public struct PluginDetailView: View {
     @State private var auditError: String = ""
     @State private var configText: String = "{}"
     @State private var configLoaded = false
+    @State private var configLoading = false
+    @State private var configLoadError: String?
     @State private var configSaving = false
     @State private var configStatus: String = ""
     @State private var configRestartNeeded = false
@@ -885,11 +887,23 @@ public struct PluginDetailView: View {
                 }
 
                 Section("插件配置 (JSON)") {
+                    if !configLoaded {
+                        if let configLoadError {
+                            Text(configLoadError).font(.caption).foregroundStyle(DS.Color.statusDanger)
+                            Button("重新读取配置") {
+                                Task { await loadConfig(name: plugin.name) }
+                            }
+                            .disabled(configLoading)
+                        } else {
+                            ProgressView("正在读取已有配置…")
+                        }
+                    }
                     TextEditor(text: $configText)
                         .font(.caption.monospaced())
                         .frame(minHeight: 88, maxHeight: 180)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .disabled(!configLoaded || configSaving)
                     HStack {
                         Button {
                             configSaving = true
@@ -909,7 +923,7 @@ public struct PluginDetailView: View {
                         } label: {
                             Label(configSaving ? "正在保存…" : "保存配置", systemImage: "square.and.arrow.down")
                         }
-                        .disabled(configSaving)
+                        .disabled(!configLoaded || configSaving)
                         Spacer()
                         if !configStatus.isEmpty {
                             Text(configStatus)
@@ -1005,13 +1019,11 @@ public struct PluginDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: plugin?.name) {
             if let name = plugin?.name {
+                // Load the saved configuration before enabling editing. An audit
+                // may take 15 seconds; its later completion must not overwrite
+                // a draft entered into the initial placeholder configuration.
+                if !configLoaded { await loadConfig(name: name) }
                 await runAudit(name: name)
-                if !configLoaded {
-                    configLoaded = true
-                    if let loaded = try? await host.loadPluginConfig(name: name) {
-                        configText = loaded
-                    }
-                }
             }
         }
         .fullScreenCover(isPresented: $showWebWorkbench) {
@@ -1027,6 +1039,24 @@ public struct PluginDetailView: View {
                 }
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    @MainActor
+    private func loadConfig(name: String) async {
+        guard !configLoading else { return }
+        configLoading = true
+        configLoadError = nil
+        defer { configLoading = false }
+        do {
+            let loaded = try await host.loadPluginConfig(name: name)
+            try Task.checkCancellation()
+            guard plugin?.name == name else { return }
+            configText = loaded
+            configLoaded = true
+        } catch is CancellationError {
+        } catch {
+            configLoadError = "无法读取已有配置：\(error.localizedDescription)"
         }
     }
 

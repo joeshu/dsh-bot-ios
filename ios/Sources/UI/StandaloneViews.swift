@@ -15,6 +15,28 @@ private struct PulseOpenTarget: Identifiable {
     var id: String { address.canonicalSessionId }
 }
 
+/// One selection drives the global bar's title, status, open target and stop action.
+/// Pending decisions take priority over unrelated background output.
+struct GlobalPulseActivity: Equatable {
+    enum Kind: Equatable { case approval, question, streaming }
+    let sessionID: String
+    let kind: Kind
+
+    var requiresDecision: Bool { kind != .streaming }
+
+    static func select(approvalSessionIDs: [String], questionSessionIDs: [String],
+                       streamingSessionIDs: [String], visibleSessionID: String?) -> Self? {
+        for (sessions, kind) in [(approvalSessionIDs, Kind.approval),
+                                 (questionSessionIDs, Kind.question),
+                                 (streamingSessionIDs, Kind.streaming)] {
+            if let session = sessions.first(where: { $0 != visibleSessionID }) {
+                return Self(sessionID: session, kind: kind)
+            }
+        }
+        return nil
+    }
+}
+
 /// Native 3-Tab Agent Navigation (对话 / 工作台 / 设置)
 /// with iPadOS adaptive sidebar (iOS 18+) and iOS 26 Liquid Glass progressive enhancement.
 public struct MainTabView: View {
@@ -32,24 +54,30 @@ public struct MainTabView: View {
         host.pendingApprovals.count + host.pendingDSHQuestions.count
     }
 
-    private var pulseSessionId: String? {
-        host.streamingSessionId ?? host.pendingApprovals.first?.sessionId
+    private var pulseActivity: GlobalPulseActivity? {
+        GlobalPulseActivity.select(
+            approvalSessionIDs: host.pendingApprovals.map(\.sessionId),
+            questionSessionIDs: host.pendingDSHQuestions.map(\.sessionId),
+            streamingSessionIDs: host.activeStreamingSessionIds,
+            visibleSessionID: host.visibleChatSessionId
+        )
     }
 
     private var activePulseTarget: PulseOpenTarget? {
-        guard let sid = pulseSessionId,
+        guard let sid = pulseActivity?.sessionID,
               let address = host.resolveAddress(sid),
               let bot = host.bot(for: address) else { return nil }
         return PulseOpenTarget(bot: bot, address: address)
     }
 
     private var showPulseBar: Bool {
-        guard let sid = pulseSessionId else { return false }
-        if host.visibleChatSessionId != nil { return false }
-        if let activeTurn = host.activeTurnId, dismissedPulseTurnId == activeTurn, host.pendingApprovals.isEmpty {
+        guard let activity = pulseActivity else { return false }
+        if activity.requiresDecision { return true }
+        if let activeTurn = host.liveStream(for: activity.sessionID).turnId,
+           dismissedPulseTurnId == activeTurn {
             return false
         }
-        return host.isStreaming || !host.pendingApprovals.isEmpty
+        return true
     }
 
     @ViewBuilder
@@ -86,16 +114,17 @@ public struct MainTabView: View {
                     GlobalMemoryCrisisBanner(host: host)
                 }
 
-            if showPulseBar {
+            if showPulseBar, let activity = pulseActivity {
                 GlobalBotPulseBar(
                     host: host,
+                    activity: activity,
                     onTapOpen: {
                         if let target = activePulseTarget {
                             pulseOpenTarget = target
                         }
                     },
                     onDismiss: {
-                        dismissedPulseTurnId = host.activeTurnId
+                        dismissedPulseTurnId = host.liveStream(for: activity.sessionID).turnId
                     }
                 )
                 .padding(.horizontal, 12)
@@ -105,9 +134,6 @@ public struct MainTabView: View {
         }
         .tint(DS.Color.accent)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showPulseBar)
-        .onChange(of: host.activeTurnId) { _ in
-            dismissedPulseTurnId = nil
-        }
         .sheet(item: $pulseOpenTarget) { target in
             NavigationStack {
                 ChatView(bot: target.bot, host: host, initialAddress: target.address)
@@ -123,39 +149,37 @@ public struct MainTabView: View {
 
 private struct GlobalBotPulseBar: View {
     @ObservedObject var host: LocalAgentHost
+    let activity: GlobalPulseActivity
     let onTapOpen: () -> Void
     let onDismiss: () -> Void
 
-    private var primarySessionId: String? {
-        host.streamingSessionId ?? host.pendingApprovals.first?.sessionId
-    }
+    private var primarySessionId: String { activity.sessionID }
 
     private var isPrivatePrimaryBot: Bool {
-        guard let sid = primarySessionId,
-              let address = host.resolveAddress(sid),
+        guard let address = host.resolveAddress(primarySessionId),
               let bot = host.bot(for: address) else { return false }
         return bot.isPrivate
     }
 
     private var activeBotName: String {
-        guard let sid = primarySessionId,
-              let address = host.resolveAddress(sid),
+        guard let address = host.resolveAddress(primarySessionId),
               let bot = host.bot(for: address) else { return "智能体" }
         let baseName = bot.isPrivate ? "私密会话" : bot.name
         let threadSuffix = (!bot.isPrivate ? BotThreadStore.shared.threadTitle(for: address).map { " · \($0)" } : nil) ?? ""
-        let extra = host.activeStreamingSessionIds.count > 1 ? " (+\(host.activeStreamingSessionIds.count - 1))" : ""
+        let otherStreams = host.activeStreamingSessionIds.filter { $0 != primarySessionId }.count
+        let extra = otherStreams > 0 ? " (+\(otherStreams))" : ""
         return baseName + threadSuffix + extra
     }
 
     private var statusSubtitle: String {
         if isPrivatePrimaryBot {
-            return host.pendingApprovals.isEmpty ? "正在执行后台任务…" : "需解锁私密会话后查看并处理"
+            return activity.requiresDecision ? "需解锁私密会话后查看并处理" : "正在执行后台任务…"
         }
-        if let approval = host.pendingApprovals.first {
+        if let approval = host.pendingApprovals.first(where: { $0.sessionId == primarySessionId }) {
             return "待审批：\(approval.tool)"
         }
-        if let sid = primarySessionId,
-           let activeTool = host.dshToolActivities.last(where: { $0.sessionId == sid && $0.phase == "started" }) {
+        if activity.kind == .question { return "智能体有问题等待你回答" }
+        if let activeTool = host.dshToolActivities.last(where: { $0.sessionId == primarySessionId && $0.phase == "started" }) {
             return "正在执行：\(activeTool.toolName)"
         }
         return "正在生成回复…"
@@ -165,9 +189,9 @@ private struct GlobalBotPulseBar: View {
         HStack(spacing: 10) {
             Button(action: onTapOpen) {
                 HStack(spacing: 10) {
-                    Image(systemName: host.pendingApprovals.isEmpty ? "waveform" : "exclamationmark.shield.fill")
+                    Image(systemName: activity.requiresDecision ? "exclamationmark.shield.fill" : "waveform")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(host.pendingApprovals.isEmpty ? DS.Color.accent : DS.Color.statusWarning)
+                        .foregroundStyle(activity.requiresDecision ? DS.Color.statusWarning : DS.Color.accent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(activeBotName)
                             .font(.caption.weight(.semibold))
@@ -182,7 +206,7 @@ private struct GlobalBotPulseBar: View {
             }
             .buttonStyle(.plain)
             Spacer(minLength: 4)
-            if !host.pendingApprovals.isEmpty {
+            if activity.requiresDecision {
                 Button("查看") {
                     DSHaptics.impact(.light)
                     onTapOpen()
@@ -191,9 +215,9 @@ private struct GlobalBotPulseBar: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DS.Color.statusWarning)
                 .controlSize(.mini)
-                .accessibilityLabel("打开原话题核对并处理审批")
+                .accessibilityLabel("打开原话题核对并处理待办")
             }
-            if host.isStreaming {
+            if host.isSessionStreaming(primarySessionId) {
                 Button("停止") {
                     Task { await host.abortActiveTurn(sessionId: primarySessionId) }
                 }
@@ -202,7 +226,7 @@ private struct GlobalBotPulseBar: View {
                 .tint(DS.Color.statusDanger)
                 .controlSize(.mini)
             }
-            if host.pendingApprovals.isEmpty {
+            if !activity.requiresDecision {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.semibold))

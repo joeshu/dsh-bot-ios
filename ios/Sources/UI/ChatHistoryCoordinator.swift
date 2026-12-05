@@ -234,6 +234,7 @@ extension ChatView {
                 actionStatus = output.isEmpty ? "上下文压缩完成。" : output
                 DSHaptics.notify(.success)
             } catch {
+                guard activeSessionId == targetId, composerGeneration == generation, !isLocked else { return }
                 actionStatus = "上下文压缩失败：\(error.localizedDescription)"
                 DSHaptics.notify(.error)
             }

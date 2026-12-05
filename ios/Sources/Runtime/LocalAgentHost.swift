@@ -826,9 +826,10 @@ public final class LocalAgentHost: ObservableObject {
 
     // MARK: - Batch 1 Feature Bridges (Organizer / Branch / CostTracker / ProviderRouter)
 
-    public func listOrganizerFolders() async -> [SessionFolderRecord] {
-        guard let res = try? await channel?.request("organizer.folders.list", params: [:], timeoutSeconds: 8),
-              let rows = res["folders"] as? [[String: Any]] else { return [] }
+    public func listOrganizerFolders() async throws -> [SessionFolderRecord] {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("organizer.folders.list", params: [:], timeoutSeconds: 8)
+        guard let rows = res["folders"] as? [[String: Any]] else { throw IPCFrameError.invalidJSON }
         return rows.compactMap { r in
             guard let id = r["id"] as? String, let name = r["name"] as? String else { return nil }
             return SessionFolderRecord(
@@ -840,23 +841,27 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func createOrganizerFolder(name: String) async {
-        _ = try? await channel?.request("organizer.folders.create", params: ["name": name], timeoutSeconds: 8)
+    public func createOrganizerFolder(name: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("organizer.folders.create", params: ["name": name], timeoutSeconds: 8)
     }
 
-    public func deleteOrganizerFolder(id: String) async {
-        _ = try? await channel?.request("organizer.folders.delete", params: ["folderId": id], timeoutSeconds: 8)
+    public func deleteOrganizerFolder(id: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("organizer.folders.delete", params: ["folderId": id], timeoutSeconds: 8)
     }
 
-    public func assignSession(_ sessionId: String, toFolder folderId: String?) async {
+    public func assignSession(_ sessionId: String, toFolder folderId: String?) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
         var params: [String: Any] = ["sessionId": sessionId]
         if let folderId { params["folderId"] = folderId }
-        _ = try? await channel?.request("organizer.session.assignFolder", params: params, timeoutSeconds: 8)
+        _ = try await channel.request("organizer.session.assignFolder", params: params, timeoutSeconds: 8)
     }
 
-    public func listOrganizedSessions() async -> [OrganizedSessionRecord] {
-        guard let res = try? await channel?.request("organizer.sessions.list", params: [:], timeoutSeconds: 8),
-              let rows = res["sessions"] as? [[String: Any]] else { return [] }
+    public func listOrganizedSessions() async throws -> [OrganizedSessionRecord] {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("organizer.sessions.list", params: [:], timeoutSeconds: 8)
+        guard let rows = res["sessions"] as? [[String: Any]] else { throw IPCFrameError.invalidJSON }
         return rows.compactMap { r in
             guard let sid = r["sessionId"] as? String else { return nil }
             return OrganizedSessionRecord(
@@ -1118,10 +1123,12 @@ public final class LocalAgentHost: ObservableObject {
         baseUrl: String,
         models: [String],
         isDefault: Bool = false
-    ) async {
+    ) async throws {
+        guard state == .ready, let channel else { throw IPCFrameError.channelClosed }
+        let generation = runtimeGeneration
         let trimmedBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModels = models.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        _ = try? await channel?.request(
+        _ = try await channel.request(
             "providers.upsert",
             params: [
                 "id": id,
@@ -1133,6 +1140,7 @@ public final class LocalAgentHost: ObservableObject {
             ],
             timeoutSeconds: 8
         )
+        guard generation == runtimeGeneration, self.channel === channel else { throw IPCFrameError.channelClosed }
         // Single Source of Truth: keep endpoint cache, ProviderProfileStore, active apiBaseURL,
         // and DSH model catalog in lockstep so configuring once works everywhere immediately.
         if !trimmedBase.isEmpty && !cleanModels.isEmpty {
@@ -1172,9 +1180,46 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func deleteLLMProvider(id: String) async {
-        _ = try? await channel?.request("providers.delete", params: ["id": id], timeoutSeconds: 8)
-        ProviderProfileStore.shared.delete(id: id)
+    public func deleteLLMProvider(id: String) async throws {
+        guard id != "deepseek" else {
+            throw IPCFrameError.remoteError(code: -32000, message: "不能删除内置 DeepSeek 厂商。")
+        }
+        guard state == .ready, let channel else { throw IPCFrameError.channelClosed }
+        let generation = runtimeGeneration
+        // Read the authoritative catalog without legacy auto-reconciliation. If
+        // the deleted endpoint remains active, listLLMProviders would import it
+        // back as a custom provider on the very next refresh.
+        let catalog = try await channel.request("providers.list", params: [:], timeoutSeconds: 8)
+        guard generation == runtimeGeneration, self.channel === channel,
+              let providers = catalog["providers"] as? [[String: Any]] else { throw IPCFrameError.channelClosed }
+        let target = providers.first { $0["id"] as? String == id }
+        func normalized(_ raw: String) -> String {
+            (try? ModelProvider(raw).baseURL.absoluteString) ?? raw.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        let deletedBase = target?["baseUrl"] as? String ?? ""
+        let remaining = providers.filter { $0["id"] as? String != id }
+        if target?["isDefault"] as? Bool == true || (!deletedBase.isEmpty && normalized(apiBaseURL) == normalized(deletedBase)) {
+            guard let fallback = remaining.first(where: { $0["isDefault"] as? Bool == true })
+                    ?? remaining.first(where: { $0["id"] as? String == "deepseek" }) ?? remaining.first,
+                  let fallbackID = fallback["id"] as? String,
+                  let fallbackBase = fallback["baseUrl"] as? String,
+                  let fallbackModels = fallback["models"] as? [String], !fallbackModels.isEmpty else {
+                throw IPCFrameError.remoteError(code: -32000, message: "请先配置另一个可用的默认厂商。")
+            }
+            // Select a valid fallback before removing the active route. If the
+            // request fails, preserve the original provider and its credentials.
+            try await upsertLLMProvider(id: fallbackID, name: fallback["name"] as? String ?? fallbackID,
+                protocolKind: fallback["protocol"] as? String ?? "openai", baseUrl: fallbackBase,
+                models: fallbackModels, isDefault: true)
+        }
+        guard generation == runtimeGeneration, self.channel === channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("providers.delete", params: ["id": id], timeoutSeconds: 8)
+        guard generation == runtimeGeneration, self.channel === channel else { throw IPCFrameError.channelClosed }
+        let endpointStillUsed = remaining.contains { normalized($0["baseUrl"] as? String ?? "") == normalized(deletedBase) }
+        for profile in ProviderProfileStore.shared.profiles where profile.id == id ||
+            (!deletedBase.isEmpty && !endpointStillUsed && normalized(profile.apiBaseURL) == normalized(deletedBase)) {
+            ProviderProfileStore.shared.delete(id: profile.id)
+        }
         for (sid, route) in sessionBoundRoutes where route.providerId == id {
             sessionBoundRoutes.removeValue(forKey: sid)
         }
@@ -1397,12 +1442,14 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func updateLongTermMemory(id: String, content: String) async {
-        _ = try? await channel?.request("knowledge.memory.update", params: ["id": id, "content": content], timeoutSeconds: 8)
+    public func updateLongTermMemory(id: String, content: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("knowledge.memory.update", params: ["id": id, "content": content], timeoutSeconds: 8)
     }
 
-    public func forgetLongTermMemory(id: String) async {
-        _ = try? await channel?.request("knowledge.memory.forget", params: ["id": id], timeoutSeconds: 8)
+    public func forgetLongTermMemory(id: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("knowledge.memory.forget", params: ["id": id], timeoutSeconds: 8)
     }
 
     public func fetchMemoryTimeline(botId: String) async -> [MemoryTimelineEvent] {
@@ -1435,12 +1482,14 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func ingestKnowledgeDoc(title: String, kind: String, content: String) async {
-        _ = try? await channel?.request("knowledge.docs.ingest", params: ["title": title, "kind": kind, "content": content], timeoutSeconds: 15)
+    public func ingestKnowledgeDoc(title: String, kind: String, content: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("knowledge.docs.ingest", params: ["title": title, "kind": kind, "content": content], timeoutSeconds: 15)
     }
 
-    public func deleteKnowledgeDoc(docId: String) async {
-        _ = try? await channel?.request("knowledge.docs.delete", params: ["docId": docId], timeoutSeconds: 8)
+    public func deleteKnowledgeDoc(docId: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        _ = try await channel.request("knowledge.docs.delete", params: ["docId": docId], timeoutSeconds: 8)
     }
 
     public func queryKnowledgeRAG(query: String) async -> [KnowledgeCitationHit] {
@@ -1537,15 +1586,16 @@ public final class LocalAgentHost: ObservableObject {
 
     // MARK: - Batch 3 Feature Bridges (Privacy / Diagnostics / PluginDev / BackupRestore)
 
-    public func fetchPrivacyDashboard() async -> (inventory: [PrivacyInventoryItem], permissions: [String: Bool], previews: [PrivacyOutboundPreview], audits: [PrivacyAuditItem]) {
-        guard let res = try? await channel?.request("privacy.dashboard", params: [:], timeoutSeconds: 8) else {
-            return ([], [:], [], [])
-        }
+    public func fetchPrivacyDashboard() async throws -> (inventory: [PrivacyInventoryItem], permissions: [String: Bool], previews: [PrivacyOutboundPreview], audits: [PrivacyAuditItem]) {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("privacy.dashboard", params: [:], timeoutSeconds: 8)
+        guard let permissions = res["permissions"] as? [String: Bool],
+              ["toolsEnabled", "workspaceFileWrite", "networkOutbound", "icloudBackupSync"]
+                .allSatisfy({ permissions[$0] != nil }) else { throw IPCFrameError.invalidJSON }
         let inv = (res["inventory"] as? [[String: Any]] ?? []).compactMap { r -> PrivacyInventoryItem? in
             guard let loc = r["location"] as? String else { return nil }
             return PrivacyInventoryItem(location: loc, contents: r["contents"] as? String ?? "", encryptedAtRest: r["encryptedAtRest"] as? String ?? "")
         }
-        let perms = res["permissions"] as? [String: Bool] ?? [:]
         let prevs = (res["outboundPreviews"] as? [[String: Any]] ?? []).compactMap { r -> PrivacyOutboundPreview? in
             guard let id = r["id"] as? String else { return nil }
             return PrivacyOutboundPreview(
@@ -1561,21 +1611,35 @@ public final class LocalAgentHost: ObservableObject {
             guard let id = r["id"] as? String else { return nil }
             return PrivacyAuditItem(id: id, category: r["category"] as? String ?? "", action: r["action"] as? String ?? "", detail: r["detail"] as? String ?? "")
         }
-        return (inv, perms, prevs, auds)
+        return (inv, permissions, prevs, auds)
     }
 
-    public func setPrivacyPermission(key: String, enabled: Bool) async {
-        _ = try? await channel?.request("privacy.permission.set", params: ["key": key, "enabled": enabled], timeoutSeconds: 8)
+    public func setPrivacyPermission(key: String, enabled: Bool) async throws -> [String: Bool] {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("privacy.permission.set", params: ["key": key, "enabled": enabled], timeoutSeconds: 8)
+        guard let permissions = res["permissions"] as? [String: Bool], permissions[key] == enabled else {
+            throw IPCFrameError.invalidJSON
+        }
+        return permissions
     }
 
-    public func exportAllPersonalDataJSON() async -> String {
-        guard let res = try? await channel?.request("privacy.exportAll", params: [:], timeoutSeconds: 15),
-              let json = res["json"] as? String else { return "{}" }
+    public func exportAllPersonalDataJSON() async throws -> String {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("privacy.exportAll", params: [:], timeoutSeconds: 15)
+        guard let json = res["json"] as? String,
+              let data = json.data(using: .utf8),
+              (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
+            throw IPCFrameError.invalidJSON
+        }
         return json
     }
 
-    public func clearPrivacyData(scope: String, confirmPhrase: String) async {
-        _ = try? await channel?.request("privacy.clear", params: ["scope": scope, "confirmPhrase": confirmPhrase], timeoutSeconds: 10)
+    public func clearPrivacyData(scope: String, confirmPhrase: String) async throws {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("privacy.clear", params: ["scope": scope, "confirmPhrase": confirmPhrase], timeoutSeconds: 10)
+        guard res["cleared"] as? Bool == true, res["scope"] as? String == scope else {
+            throw IPCFrameError.invalidJSON
+        }
     }
 
     public func fetchDiagnosticsSnapshot() async -> (engines: [EngineHealthRecord], memorySeries: [MemorySamplePoint], toolRanking: [ToolLatencyStat], errors: [DiagnosticErrorItem]) {
@@ -1646,27 +1710,36 @@ public final class LocalAgentHost: ObservableObject {
         return ("dsbot-support-\(Int(now.timeIntervalSince1970)).json", content)
     }
 
-    public func scaffoldLocalPlugin(name: String, description: String, version: String, tools: [String], outputDir: String) async -> String {
-        guard let res = try? await channel?.request(
+    public func scaffoldLocalPlugin(name: String, description: String, version: String, tools: [String], outputDir: String) async throws -> String {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request(
             "plugindev.scaffold",
             params: ["name": name, "description": description, "version": version, "tools": tools, "outputDir": outputDir],
             timeoutSeconds: 10
-        ) else { return "模板生成失败" }
+        )
+        try Task.checkCancellation()
+        guard res["name"] as? String != nil, res["outputDir"] as? String == outputDir else { throw IPCFrameError.invalidJSON }
         return "已生成 \(res["name"] as? String ?? name)@\(res["version"] as? String ?? version) -> \(outputDir)"
     }
 
-    public func smokeTestLocalPlugin(pluginDir: String) async -> String {
-        guard let res = try? await channel?.request("plugindev.smoketest", params: ["pluginDir": pluginDir], timeoutSeconds: 15) else {
-            return "冒烟测试调用失败"
+    public func smokeTestLocalPlugin(pluginDir: String) async throws -> String {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("plugindev.smoketest", params: ["pluginDir": pluginDir], timeoutSeconds: 15)
+        try Task.checkCancellation()
+        guard res["passed"] as? Bool == true else {
+            let failures = (res["checks"] as? [[String: Any]] ?? []).filter { $0["ok"] as? Bool != true }
+                .compactMap { $0["message"] as? String }.joined(separator: "; ")
+            throw IPCFrameError.remoteError(code: -32000, message: failures.isEmpty ? "冒烟测试未通过" : failures)
         }
-        let passed = res["passed"] as? Bool ?? false
         let tools = (res["registeredTools"] as? [String] ?? []).joined(separator: ", ")
-        return passed ? "PASS · 已注册工具：\(tools)" : "FAIL · 请检查 package.json 与 index.mjs"
+        return "PASS · 已注册工具：\(tools)"
     }
 
-    public func packageLocalPluginRelease(pluginDir: String) async -> String {
-        guard let res = try? await channel?.request("plugindev.package", params: ["pluginDir": pluginDir], timeoutSeconds: 15),
-              let integrity = res["integrity"] as? String else { return "打包校验失败" }
+    public func packageLocalPluginRelease(pluginDir: String) async throws -> String {
+        guard let channel else { throw IPCFrameError.channelClosed }
+        let res = try await channel.request("plugindev.package", params: ["pluginDir": pluginDir], timeoutSeconds: 15)
+        try Task.checkCancellation()
+        guard let integrity = res["integrity"] as? String else { throw IPCFrameError.invalidJSON }
         return "打包通过 · \(res["byteCount"] as? Int ?? 0) B · \(integrity.prefix(28))…"
     }
 

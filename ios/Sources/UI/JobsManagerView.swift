@@ -184,8 +184,8 @@ public struct JobsManagerView: View {
             try Task.checkCancellation()
             guard generation == host.runtimeGeneration else { return }
             guard response["found"] as? Bool == true else {
-                errorMessage = "任务已结束或不属于当前 Bot。请刷新任务列表。"
                 await reload()
+                errorMessage = "任务已结束或不属于当前 Bot。请核对刷新后的任务列表。"
                 return
             }
             errorMessage = ""
@@ -284,9 +284,8 @@ private struct JobOutputView: View {
     let job: [String: Any]
 
     @State private var currentJob: [String: Any]
-    @State private var output = ""
+    @State private var outputBuffer = JobOutputBuffer()
     @State private var nextOutputOffset = 0
-    @State private var lossy = false
     @State private var isLoading = false
     @State private var errorMessage = ""
 
@@ -298,6 +297,8 @@ private struct JobOutputView: View {
     }
 
     private var jobId: String { job["id"] as? String ?? "" }
+    private var output: String { outputBuffer.text }
+    private var lossy: Bool { outputBuffer.lossy }
 
     var body: some View {
         List {
@@ -313,7 +314,7 @@ private struct JobOutputView: View {
             }
             Section("输出 · \(outputByteCount)") {
                 if lossy {
-                    Text("保留窗口之前的部分输出已被滚动丢弃。")
+                    Text("部分较早输出已被丢弃；此页最多保留最近约 50 KB。")
                         .font(.caption)
                         .foregroundStyle(DS.Color.statusWarning)
                 }
@@ -413,10 +414,9 @@ private struct JobOutputView: View {
             }.joined()
             let didLoseOutput = response["lossy"] as? Bool == true
             if didLoseOutput {
-                lossy = true
                 if delta.isEmpty { delta = "\n…（此前输出已丢弃）…\n" }
             }
-            output += delta
+            outputBuffer.append(delta, remoteLoss: didLoseOutput)
             if let next = response["next"] as? Int, next >= nextOutputOffset {
                 nextOutputOffset = next
             }

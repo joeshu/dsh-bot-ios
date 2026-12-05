@@ -98,6 +98,7 @@ public struct ProviderSettingsView: View {
     @State private var editorTarget: EditorTarget?
     @State private var deleteTarget: LLMProviderRecord?
     @State private var statusBanner: String?
+    @State private var mutatingProvider = false
 
     private let keychain = KeychainBridge()
 
@@ -167,8 +168,8 @@ public struct ProviderSettingsView: View {
             if let statusBanner {
                 Section {
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(DS.Color.statusRunning)
+                        Image(systemName: statusBanner.hasPrefix("未完成") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(statusBanner.hasPrefix("未完成") ? Color.orange : DS.Color.statusRunning)
                         Text(SecretRedactor.redactCommonTokens(statusBanner))
                             .font(.caption)
                             .foregroundStyle(.primary)
@@ -191,6 +192,7 @@ public struct ProviderSettingsView: View {
                 }
             }
         }
+        .disabled(mutatingProvider || !probingIds.isEmpty)
         .navigationTitle("模型服务、厂商与凭据")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -217,9 +219,9 @@ public struct ProviderSettingsView: View {
             Button("删除", role: .destructive) {
                 guard let target = deleteTarget else { return }
                 deleteTarget = nil
-                Task {
-                    _ = try? keychain.deleteSecret(account: target.keychainAccount)
-                    await host.deleteLLMProvider(id: target.id)
+                performProviderMutation {
+                    try await host.deleteLLMProvider(id: target.id)
+                    _ = try keychain.deleteSecret(account: target.keychainAccount)
                     statusBanner = "已删除厂商 \(target.name)"
                     await reloadProviders()
                 }
@@ -276,8 +278,8 @@ public struct ProviderSettingsView: View {
                     ForEach(provider.models, id: \.self) { m in
                         let isCurrentGlobal = provider.isDefault && currentGlobalDefaultModel == m
                         Button {
-                            Task {
-                                await host.upsertLLMProvider(
+                            performProviderMutation {
+                                try await host.upsertLLMProvider(
                                     id: provider.id,
                                     name: provider.name,
                                     protocolKind: provider.protocolKind,
@@ -352,8 +354,8 @@ public struct ProviderSettingsView: View {
 
                 if !provider.isDefault {
                     Button {
-                        Task {
-                            await host.upsertLLMProvider(
+                        performProviderMutation {
+                            try await host.upsertLLMProvider(
                                 id: provider.id,
                                 name: provider.name,
                                 protocolKind: provider.protocolKind,
@@ -395,6 +397,20 @@ public struct ProviderSettingsView: View {
         .padding(.vertical, 4)
     }
 
+    private func performProviderMutation(_ work: @escaping @MainActor () async throws -> Void) {
+        guard !mutatingProvider, probingIds.isEmpty else { return }
+        mutatingProvider = true
+        Task { @MainActor in
+            defer { mutatingProvider = false }
+            do { try await work() }
+            catch {
+                statusBanner = "未完成操作。请检查 DSH 引擎和钥匙串状态后重试。"
+                DSHaptics.notify(.error)
+                await reloadProviders()
+            }
+        }
+    }
+
     private func reloadProviders() async {
         let list = await host.listLLMProviders()
         providers = list
@@ -406,6 +422,7 @@ public struct ProviderSettingsView: View {
     }
 
     private func testProvider(_ provider: LLMProviderRecord) async {
+        guard probingIds.isEmpty, !mutatingProvider else { return }
         probingIds.insert(provider.id)
         defer { probingIds.remove(provider.id) }
         let res = await host.fetchRemoteProviderModels(
@@ -417,7 +434,14 @@ public struct ProviderSettingsView: View {
             probeStatusById[provider.id] = "✗ \(err)（\(res.latencyMs) ms）"
             DSHaptics.notify(.error)
         } else {
-            // Merge any newly discovered models automatically so users don't need a second step
+            let refreshed = await host.listLLMProviders()
+            let current = refreshed.first(where: { $0.id == provider.id })
+            guard current == provider else {
+                probeStatusById[provider.id] = "厂商配置已变更，本次探测结果未写入，请重新测速。"
+                await reloadProviders()
+                return
+            }
+            // Merge only if the provider still matches the request snapshot.
             var merged = provider.models
             var addedCount = 0
             for m in res.models where !merged.contains(m) {
@@ -425,14 +449,20 @@ public struct ProviderSettingsView: View {
                 addedCount += 1
             }
             if addedCount > 0 {
-                await host.upsertLLMProvider(
-                    id: provider.id,
-                    name: provider.name,
-                    protocolKind: provider.protocolKind,
-                    baseUrl: provider.baseUrl,
-                    models: merged,
-                    isDefault: provider.isDefault
-                )
+                do {
+                    try await host.upsertLLMProvider(
+                        id: provider.id,
+                        name: provider.name,
+                        protocolKind: provider.protocolKind,
+                        baseUrl: provider.baseUrl,
+                        models: merged,
+                        isDefault: provider.isDefault
+                    )
+                } catch {
+                    probeStatusById[provider.id] = "✗ 模型已查询，但配置未能保存，请检查引擎状态后重试。"
+                    DSHaptics.notify(.error)
+                    return
+                }
                 await reloadProviders()
                 probeStatusById[provider.id] = "✓ HTTP \(res.statusCode) · \(res.latencyMs) ms · 已自动同步新增 \(addedCount) 个模型（共 \(merged.count) 个）"
             } else {
@@ -462,10 +492,16 @@ private struct ProviderEditorSheet: View {
     @State private var newModelInput: String = ""
     @State private var discoveredModels: [String] = []
     @State private var isFetchingModels = false
+    @State private var isSaving = false
     @State private var fetchFeedback: String?
     @State private var validationError: String?
 
     var isEditing: Bool { existing != nil }
+
+    private var endpointChanged: Bool {
+        guard let existing else { return false }
+        return (try? ModelProvider(existing.baseUrl).baseURL) != (try? ModelProvider(baseUrl).baseURL)
+    }
 
     var body: some View {
         NavigationStack {
@@ -632,16 +668,19 @@ private struct ProviderEditorSheet: View {
                     }
                 }
             }
+            .disabled(isSaving)
             .navigationTitle(isEditing ? "编辑厂商" : "新增模型厂商")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { dismiss() }.disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { saveProvider() }
+                    Button(isSaving ? "保存中…" : "保存") { saveProvider() }
+                        .disabled(isSaving || isFetchingModels)
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .onAppear {
                 if let p = existing {
                     displayName = p.name
@@ -683,15 +722,25 @@ private struct ProviderEditorSheet: View {
     }
 
     private func fetchRemoteModels() async {
+        guard !isFetchingModels, !isSaving else { return }
+        let requestedBase = baseUrl
+        let requestedProtocol = protocolKind
+        let requestedKey = apiKeyInput
         isFetchingModels = true
         fetchFeedback = nil
         defer { isFetchingModels = false }
         let res = await host.fetchRemoteProviderModels(
             baseUrl: baseUrl,
             apiKey: apiKeyInput.isEmpty ? nil : apiKeyInput,
-            keychainAccount: existing?.keychainAccount,
+            // Editing an endpoint must not send the old endpoint's saved key
+            // to the newly typed host during model discovery.
+            keychainAccount: endpointChanged ? nil : existing?.keychainAccount,
             protocolKind: protocolKind
         )
+        guard requestedBase == baseUrl, requestedProtocol == protocolKind, requestedKey == apiKeyInput else {
+            fetchFeedback = "服务地址或凭据已变更，请重新拉取模型。"
+            return
+        }
         if let err = res.error {
             fetchFeedback = "✗ 拉取失败：\(err)（\(res.latencyMs) ms）"
             DSHaptics.notify(.error)
@@ -708,6 +757,7 @@ private struct ProviderEditorSheet: View {
     }
 
     private func saveProvider() {
+        guard !isSaving, !isFetchingModels else { return }
         appendManualModels()
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -715,8 +765,8 @@ private struct ProviderEditorSheet: View {
             validationError = "请输入厂商显示名称"
             return
         }
-        guard trimmedURL.lowercased().hasPrefix("http://") || trimmedURL.lowercased().hasPrefix("https://") else {
-            validationError = "Base URL 必须以 http:// 或 https:// 开头"
+        guard !trimmedURL.isEmpty, (try? ModelProvider(trimmedURL)) != nil else {
+            validationError = "请输入有效的 HTTP 或 HTTPS 服务地址，不含用户名或密码"
             return
         }
         guard !models.isEmpty else {
@@ -728,33 +778,40 @@ private struct ProviderEditorSheet: View {
             return candidate.isEmpty ? slugifyProviderId(trimmedName) : slugifyProviderId(candidate)
         }()
         let finalKey = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !endpointChanged || !hasSavedKey || !finalKey.isEmpty else {
+            validationError = "服务地址已变更，请重新填写 API Key，确认新地址可以接收此凭据。"
+            return
+        }
 
-        Task {
-            await host.upsertLLMProvider(
-                id: finalId,
-                name: trimmedName,
-                protocolKind: protocolKind,
-                baseUrl: trimmedURL,
-                models: models,
-                isDefault: isDefault
-            )
-            let record = LLMProviderRecord(
-                id: finalId,
-                name: trimmedName,
-                protocolKind: protocolKind,
-                baseUrl: trimmedURL,
-                keychainAccount: existing?.keychainAccount ?? "provider.api_key.\(finalId)",
-                models: models,
-                isDefault: isDefault
-            )
-            if !finalKey.isEmpty {
-                let keychain = KeychainBridge()
-                _ = try? keychain.setSecret(account: record.keychainAccount, value: finalKey)
-                try? host.saveProviderAPIKey(provider: record, apiKey: finalKey)
+        let savedProtocol = protocolKind
+        let savedModels = models
+        let savedDefault = isDefault
+        isSaving = true
+        validationError = nil
+        Task { @MainActor in
+            defer { isSaving = false }
+            do {
+                let record = LLMProviderRecord(
+                    id: finalId, name: trimmedName, protocolKind: savedProtocol,
+                    baseUrl: trimmedURL,
+                    keychainAccount: existing?.keychainAccount ?? "provider.api_key.\(finalId)",
+                    models: savedModels, isDefault: savedDefault
+                )
+                if !finalKey.isEmpty {
+                    try host.saveProviderAPIKey(provider: record, apiKey: finalKey)
+                }
+                try await host.upsertLLMProvider(
+                    id: finalId, name: trimmedName, protocolKind: savedProtocol,
+                    baseUrl: trimmedURL, models: savedModels, isDefault: savedDefault
+                )
+                apiKeyInput = ""
+                DSHaptics.notify(.success)
+                onSaved("已保存厂商 \(trimmedName)（\(savedModels.count) 个模型\(finalKey.isEmpty ? "" : " · 密钥已同步")）")
+                dismiss()
+            } catch {
+                validationError = "未完成保存。请检查 DSH 引擎和钥匙串状态后重试，编辑内容已保留。"
+                DSHaptics.notify(.error)
             }
-            DSHaptics.notify(.success)
-            onSaved("已保存厂商 \(trimmedName)（\(models.count) 个模型\(finalKey.isEmpty ? "" : " · 密钥已同步")）")
-            dismiss()
         }
     }
 }

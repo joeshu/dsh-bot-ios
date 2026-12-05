@@ -40,6 +40,9 @@ public struct PrivacyCenterView: View {
     @State private var showWipeConfirm = false
     @State private var wipeScope = "all"
     @State private var statusBanner: String?
+    @State private var operationError: String?
+    @State private var operationInFlight = false
+    @State private var permissionsLoaded = false
 
     private let keychain = KeychainBridge()
 
@@ -95,33 +98,30 @@ public struct PrivacyCenterView: View {
                 DSSettingsToggleRow(
                     title: "允许 Agent 调用已授权工具",
                     subtitle: "关闭后将拦截除纯对话外的全部工具调用。",
-                    isOn: $toolsEnabled
+                    isOn: permissionBinding($toolsEnabled, key: "toolsEnabled", label: "工具调用权限")
                 )
-                .onChange(of: toolsEnabled) { v in Task { await updatePerm("toolsEnabled", v, label: "工具调用权限") } }
 
                 DSSettingsToggleRow(
                     title: "允许写入沙盒工作区文件",
                     subtitle: "控制智能体是否可在 files/ 目录创建或修改文件。",
-                    isOn: $workspaceFileWrite
+                    isOn: permissionBinding($workspaceFileWrite, key: "workspaceFileWrite", label: "工作区写入权限")
                 )
-                .onChange(of: workspaceFileWrite) { v in Task { await updatePerm("workspaceFileWrite", v, label: "工作区写入权限") } }
 
                 DSSettingsToggleRow(
                     title: "允许出站网络访问",
                     subtitle: "控制网页搜索与远程连接器的出站网络请求。",
-                    isOn: $networkOutbound
+                    isOn: permissionBinding($networkOutbound, key: "networkOutbound", label: "出站网络权限")
                 )
-                .onChange(of: networkOutbound) { v in Task { await updatePerm("networkOutbound", v, label: "出站网络权限") } }
 
                 DSSettingsToggleRow(
                     title: "允许加密备份同步至 iCloud Drive",
                     subtitle: "仅同步端到端加密后的备份文件，不含明文口令。",
-                    isOn: $icloudBackupSync
+                    isOn: permissionBinding($icloudBackupSync, key: "icloudBackupSync", label: "iCloud 备份同步")
                 )
-                .onChange(of: icloudBackupSync) { v in Task { await updatePerm("icloudBackupSync", v, label: "iCloud 备份同步") } }
             } header: {
                 settingsSectionHeader("权限总开关与实时审计")
             }
+            .disabled(isLoading || !permissionsLoaded || operationInFlight)
 
             Section {
                 if previews.isEmpty {
@@ -187,16 +187,25 @@ public struct PrivacyCenterView: View {
 
             Section {
                 DSActionButton("导出全部个人数据（JSON · 不含密钥）", icon: "square.and.arrow.up", variant: .glass) {
+                    guard !operationInFlight else { return }
+                    operationInFlight = true
+                    statusBanner = nil
                     Task {
-                        exportedJSON = await host.exportAllPersonalDataJSON()
-                        statusBanner = "已生成脱敏个人数据导出 JSON。"
-                        DSHaptics.notify(.success)
+                        defer { operationInFlight = false }
+                        do {
+                            exportedJSON = try await host.exportAllPersonalDataJSON()
+                            statusBanner = "已生成脱敏个人数据导出 JSON。"
+                            DSHaptics.notify(.success)
+                        } catch { operationError = "导出失败：\(error.localizedDescription)" }
                     }
                 }
-                DSActionButton("清除会话 / 记忆 / 密钥（二次确认）", icon: "trash.fill", variant: .dangerL2) {
+                DSActionButton("清除隐私预览、审计与内置厂商密钥", icon: "trash.fill", variant: .dangerL2) {
                     wipeScope = "all"
                     showWipeConfirm = true
                 }
+                Text("此处清除隐私预览、审计、DeepSeek / OpenAI / Anthropic 内置密钥与备份口令。会话、记忆及自定义厂商凭据请到对应页面管理。")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkSecondary)
                 if let statusBanner {
                     Text(statusBanner)
                         .dsFont(.captionRegular)
@@ -206,22 +215,31 @@ public struct PrivacyCenterView: View {
             } header: {
                 settingsSectionHeader("个人数据导出与一键清除", subtitle: "危险操作需二次确认")
             }
+            .disabled(operationInFlight)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(DS.Color.surfaceGrouped)
         .navigationTitle("安全与隐私中心")
         .navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("确认清除个人隐私记录与密钥？此操作不可撤销。", isPresented: $showWipeConfirm, titleVisibility: .visible) {
-            Button("清除隐私记录与全部厂商 Keychain 密钥", role: .destructive) {
+        .confirmationDialog("确认清除隐私预览、审计、内置厂商密钥及备份口令？此操作不可撤销。", isPresented: $showWipeConfirm, titleVisibility: .visible) {
+            Button("清除所列隐私记录与密钥", role: .destructive) {
+                guard !operationInFlight else { return }
+                operationInFlight = true
+                statusBanner = nil
                 Task {
-                    await host.clearPrivacyData(scope: wipeScope, confirmPhrase: "CONFIRM_CLEAR")
-                    for acct in ["provider.api_key.deepseek", "provider.api_key.openai", "provider.api_key.anthropic", "backup.encryption.passphrase"] {
-                        _ = try? keychain.deleteSecret(account: acct)
+                    defer { operationInFlight = false }
+                    do {
+                        try await host.clearPrivacyData(scope: wipeScope, confirmPhrase: "CONFIRM_CLEAR")
+                        for acct in ["provider.api_key.deepseek", "provider.api_key.openai", "provider.api_key.anthropic", "backup.encryption.passphrase"] {
+                            _ = try keychain.deleteSecret(account: acct)
+                        }
+                        await reload()
+                        statusBanner = "已清除隐私预览、审计与所列 Keychain 密钥。"
+                        DSHaptics.notify(.warning)
+                    } catch {
+                        operationError = "清除未完整完成，部分记录或密钥可能已经清除：\(error.localizedDescription)"
                     }
-                    await reload()
-                    statusBanner = "已按二次确认清除隐私记录与对应 Keychain 密钥"
-                    DSHaptics.notify(.warning)
                 }
             }
             Button("取消", role: .cancel) {}
@@ -243,25 +261,60 @@ public struct PrivacyCenterView: View {
                 }
             }
         }
+        .alert("操作未完成", isPresented: Binding(
+            get: { operationError != nil },
+            set: { if !$0 { operationError = nil } }
+        )) {
+            Button("知道了", role: .cancel) { operationError = nil }
+        } message: { Text(operationError ?? "") }
+        .refreshable {
+            guard !operationInFlight else { return }
+            await reload()
+        }
         .task { await reload() }
     }
 
     private func reload() async {
         isLoading = true
         defer { isLoading = false }
-        let dash = await host.fetchPrivacyDashboard()
-        inventory = dash.inventory
-        previews = dash.previews
-        audits = dash.audits
-        toolsEnabled = dash.permissions["toolsEnabled"] ?? true
-        workspaceFileWrite = dash.permissions["workspaceFileWrite"] ?? true
-        networkOutbound = dash.permissions["networkOutbound"] ?? true
-        icloudBackupSync = dash.permissions["icloudBackupSync"] ?? false
+        do {
+            let dash = try await host.fetchPrivacyDashboard()
+            inventory = dash.inventory
+            previews = dash.previews
+            audits = dash.audits
+            applyPermissions(dash.permissions)
+            permissionsLoaded = true
+        } catch {
+            operationError = "读取隐私设置失败：\(error.localizedDescription)"
+        }
     }
 
-    private func updatePerm(_ key: String, _ enabled: Bool, label: String) async {
-        await host.setPrivacyPermission(key: key, enabled: enabled)
-        audits = (await host.fetchPrivacyDashboard()).audits
-        statusBanner = "\(label)\(enabled ? "已开启" : "已停用")并记录审计。"
+    private func applyPermissions(_ permissions: [String: Bool]) {
+        toolsEnabled = permissions["toolsEnabled"] ?? toolsEnabled
+        workspaceFileWrite = permissions["workspaceFileWrite"] ?? workspaceFileWrite
+        networkOutbound = permissions["networkOutbound"] ?? networkOutbound
+        icloudBackupSync = permissions["icloudBackupSync"] ?? icloudBackupSync
+    }
+
+    /// Readback updates never invoke these setters; only a user toggle sends a mutation.
+    private func permissionBinding(_ value: Binding<Bool>, key: String, label: String) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue }, set: { enabled in
+            guard !operationInFlight, !isLoading, permissionsLoaded,
+                  value.wrappedValue != enabled else { return }
+            operationInFlight = true
+            statusBanner = nil
+            Task {
+                defer { operationInFlight = false }
+                do {
+                    let saved = try await host.setPrivacyPermission(key: key, enabled: enabled)
+                    applyPermissions(saved)
+                    statusBanner = "\(label)\(enabled ? "已开启" : "已停用")并记录审计。"
+                    do { audits = try await host.fetchPrivacyDashboard().audits }
+                    catch { operationError = "权限已保存，刷新审计失败：\(error.localizedDescription)" }
+                } catch {
+                    operationError = "保存\(label)失败，请刷新核对实际设置：\(error.localizedDescription)"
+                }
+            }
+        })
     }
 }

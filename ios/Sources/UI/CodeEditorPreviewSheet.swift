@@ -29,6 +29,8 @@ public struct CodeEditorPreviewSheet: View {
     @State private var loadError: String?
     @State private var searchMatchCount: Int?
     @State private var isSaving = false
+    @State private var savedTextContent: String?
+    @State private var showDiscardConfirmation = false
     #if canImport(UIKit)
     @State private var previewImage: UIImage?
     #endif
@@ -57,6 +59,10 @@ public struct CodeEditorPreviewSheet: View {
     private var isEditableText: Bool { activeRenderer == .text || activeRenderer == .markdown || activeRenderer == .webPreview }
 
     private var canEditSource: Bool { textSource?.isComplete == true }
+    private var hasUnsavedChanges: Bool {
+        guard let savedTextContent else { return false }
+        return textContent != savedTextContent
+    }
     private var lineCount: Int { textSource?.lineCount ?? 0 }
 
     private var formattedSize: String {
@@ -392,7 +398,11 @@ public struct CodeEditorPreviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") {
+                        if hasUnsavedChanges { showDiscardConfirmation = true }
+                        else { dismiss() }
+                    }
+                    .disabled(isSaving)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     #if canImport(PencilKit) && canImport(UIKit)
@@ -468,6 +478,11 @@ public struct CodeEditorPreviewSheet: View {
             }
             #endif
         }
+        .interactiveDismissDisabled(hasUnsavedChanges || isSaving)
+        .confirmationDialog("文件有未保存的修改", isPresented: $showDiscardConfirmation, titleVisibility: .visible) {
+            Button("放弃修改并关闭", role: .destructive) { dismiss() }
+            Button("继续编辑", role: .cancel) {}
+        }
     }
 
     @ViewBuilder
@@ -489,6 +504,7 @@ public struct CodeEditorPreviewSheet: View {
         loadError = nil
         textSource = nil
         textContent = ""
+        savedTextContent = nil
         #if canImport(UIKit)
         previewImage = nil
         #endif
@@ -502,6 +518,7 @@ public struct CodeEditorPreviewSheet: View {
                 }
                 try Task.checkCancellation()
                 textContent = source.text
+                savedTextContent = source.text
                 textSource = source
             }
             #if canImport(UIKit)
@@ -536,6 +553,7 @@ public struct CodeEditorPreviewSheet: View {
                     return DSPreviewSource(complete: edited)
                 }.value
                 textSource = snapshot
+                savedTextContent = edited
                 isEditing = false
                 statusBanner = "已保存回工作区"
                 DSHaptics.notify(.success)

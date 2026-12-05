@@ -927,13 +927,17 @@ public struct ChatView: View {
                             chips: recChips,
                             installingIDs: installingChipIDs,
                             onTapChip: { chip in
-                                installingChipIDs.insert(chip.id)
+                                guard !isLocked, installingChipIDs.insert(chip.id).inserted else { return }
+                                let sessionId = activeSessionId
+                                let generation = composerGeneration
                                 actionStatus = "正在为当前会话安装 \(chip.toolName)…"
                                 Task {
-                                    let receipt = await host.provisionSessionToolReceipt(sessionId: activeSessionId, name: chip.toolName)
+                                    let receipt = await host.provisionSessionToolReceipt(sessionId: sessionId, name: chip.toolName)
+                                    await host.refreshProvisionerReadiness(sessionId: sessionId)
+                                    guard activeSessionId == sessionId, composerGeneration == generation,
+                                          !isLocked else { return }
                                     installingChipIDs.remove(chip.id)
                                     actionStatus = receipt.message
-                                    await host.refreshProvisionerReadiness(sessionId: activeSessionId)
                                     DSHaptics.notify(receipt.succeeded ? .success : .error)
                                 }
                             },
@@ -2148,15 +2152,26 @@ public struct ChatView: View {
                         }
                         if !liveBot.isPrivate {
                             Button {
+                                let sessionId = activeSessionId
+                                let generation = composerGeneration
+                                let botId = liveBot.id
                                 Task {
                                     do {
+                                        guard activeSessionId == sessionId, composerGeneration == generation,
+                                              !isLocked, !liveBot.isPrivate else { return }
                                         guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
                                         _ = try await rpc.request("memory.add", params: [
-                                            "botId": bot.id, "title": String(msg.content.prefix(24)),
+                                            "botId": botId, "title": String(msg.content.prefix(24)),
                                             "content": msg.content, "layer": "pinned"
                                         ])
+                                        guard activeSessionId == sessionId, composerGeneration == generation,
+                                              !isLocked, !liveBot.isPrivate else { return }
                                         actionStatus = "已存入常驻记忆。"
-                                    } catch { actionStatus = error.localizedDescription }
+                                    } catch {
+                                        guard activeSessionId == sessionId, composerGeneration == generation,
+                                              !isLocked, !liveBot.isPrivate else { return }
+                                        actionStatus = error.localizedDescription
+                                    }
                                 }
                             } label: {
                                 Label("存入常驻记忆", systemImage: "brain.head.profile")
@@ -2269,7 +2284,7 @@ public struct ChatView: View {
     private func smartActionCardsBar(for lastAssistant: ChatMessageItem) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if lastAssistant.content.count >= 600 {
+                if !liveBot.isPrivate && lastAssistant.historyPreview != true && lastAssistant.content.count >= 600 {
                     Button {
                         saveAssistantSummaryToMemory(lastAssistant.content)
                     } label: {
@@ -2279,7 +2294,7 @@ public struct ChatView: View {
                     .buttonStyle(.bordered)
                 }
 
-                if !liveBot.isPrivate && lastAssistant.content.contains("```") {
+                if !liveBot.isPrivate && lastAssistant.historyPreview != true && lastAssistant.content.contains("```") {
                     Button {
                         saveAssistantContentToWorkspace(lastAssistant.content)
                     } label: {
@@ -2294,34 +2309,48 @@ public struct ChatView: View {
     }
 
     private func saveAssistantSummaryToMemory(_ content: String) {
+        guard !isLocked, !liveBot.isPrivate else { return }
+        let sessionId = activeSessionId
+        let generation = composerGeneration
+        let botId = liveBot.id
         Task {
             do {
-                guard let rpc = host.rpc() else { return }
+                guard activeSessionId == sessionId, composerGeneration == generation,
+                      !isLocked, !liveBot.isPrivate else { return }
+                guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
                 let summary = String(content.prefix(600))
                 let title = "对话要点 · \(Date().formatted(date: .abbreviated, time: .shortened))"
                 _ = try await rpc.request("memory.add", params: [
-                    "botId": liveBot.id,
+                    "botId": botId,
                     "title": title,
                     "content": summary,
                     "layer": "delta"
                 ])
+                guard activeSessionId == sessionId, composerGeneration == generation,
+                      !isLocked, !liveBot.isPrivate else { return }
                 actionStatus = "已存入 Bot 记忆"
                 DSHaptics.notify(.success)
             } catch {
+                guard activeSessionId == sessionId, composerGeneration == generation,
+                      !isLocked, !liveBot.isPrivate else { return }
                 actionStatus = error.localizedDescription
             }
         }
     }
 
     private func saveAssistantContentToWorkspace(_ content: String) {
-        guard !liveBot.isPrivate else { return }
-        let dir = LocalAgentTransport.defaultWorkspace.appendingPathComponent("files", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fileName = "snippet-\(Int(Date().timeIntervalSince1970)).md"
-        let target = dir.appendingPathComponent(fileName, isDirectory: false)
-        if (try? content.write(to: target, atomically: true, encoding: .utf8)) != nil {
+        guard !isLocked, !liveBot.isPrivate else { return }
+        let dir = host.workspace.appendingPathComponent("files", isDirectory: true)
+        let fileName = "snippet-\(UUID().uuidString).md"
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let target = dir.appendingPathComponent(fileName, isDirectory: false)
+            try content.write(to: target, atomically: true, encoding: .utf8)
             actionStatus = "已保存到工作区：files/\(fileName)"
             DSHaptics.notify(.success)
+        } catch {
+            actionStatus = "保存到工作区失败：\(error.localizedDescription)"
+            DSHaptics.notify(.error)
         }
     }
 

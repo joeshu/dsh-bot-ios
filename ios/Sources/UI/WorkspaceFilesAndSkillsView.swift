@@ -64,8 +64,10 @@ public struct WorkspaceFilesView: View {
 
     private var filteredEntries: [FileEntry] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return entries }
-        return entries.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        return entries.filter {
+            WorkspaceFileCategory.matches(fileTypeFilter, url: $0.url, isDirectory: $0.isDirectory)
+                && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+        }
     }
 
     public var body: some View {
@@ -230,6 +232,7 @@ public struct WorkspaceFilesView: View {
                     TextEditor(text: $newFileContent)
                         .font(.caption.monospaced())
                         .frame(minHeight: 160)
+                    if !status.isEmpty { Text(status).font(.caption) }
                 }
                 .navigationTitle("新建工作区文件")
                 .navigationBarTitleDisplayMode(.inline)
@@ -243,7 +246,9 @@ public struct WorkspaceFilesView: View {
                             guard !clean.isEmpty else { return }
                             let dest = filesRoot.appendingPathComponent(clean, isDirectory: false)
                             do {
-                                try Data(newFileContent.utf8).write(to: dest, options: .atomic)
+                                // New means create only: never replace an existing file
+                                // (or follow a symbolic link with the same name).
+                                try Data(newFileContent.utf8).write(to: dest, options: .withoutOverwriting)
                                 status = "已创建：files/\(clean)"
                                 newFileName = ""
                                 newFileContent = ""
@@ -552,6 +557,7 @@ public struct SkillsManagerView: View {
                     TextEditor(text: $newContent)
                         .font(.caption.monospaced())
                         .frame(minHeight: 200)
+                    if !status.isEmpty { Text(status).font(.caption) }
                 }
                 .navigationTitle("新建 SKILL.md")
                 .navigationBarTitleDisplayMode(.inline)
@@ -568,7 +574,7 @@ public struct SkillsManagerView: View {
                             let file = dir.appendingPathComponent("SKILL.md", isDirectory: false)
                             do {
                                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                                try Data(newContent.utf8).write(to: file, options: .atomic)
+                                try Data(newContent.utf8).write(to: file, options: .withoutOverwriting)
                                 status = "已保存技能：\(folder)/SKILL.md"
                                 newName = ""
                                 showCreate = false
