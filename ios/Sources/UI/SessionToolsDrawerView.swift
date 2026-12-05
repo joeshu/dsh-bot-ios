@@ -34,15 +34,13 @@ public struct IntentRecommendationBar: View {
 
     public var body: some View {
         if !chips.isEmpty {
-            DSGlassContainer(spacing: DS.Space.s8) {
-                ViewThatFits(in: .horizontal) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                DSGlassContainer(spacing: DS.Space.s8) {
                     chipRow
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        chipRow
-                    }
                 }
+                .padding(.horizontal, DS.Space.s16)
             }
-            .padding(.horizontal, DS.Space.s16)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.bottom, DS.Space.s8)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }

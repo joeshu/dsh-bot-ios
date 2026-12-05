@@ -1641,9 +1641,10 @@ public struct EndpointModelPickerSheet: View {
 /// Reliable UIKit document picker presenter that never conflicts with SwiftUI sheets/alerts
 /// and uses `asCopy: true` with `[.item]` so iOS copies any selected file cleanly into the sandbox.
 @MainActor
-public final class NativeDocumentPicker: NSObject, UIDocumentPickerDelegate {
+public final class NativeDocumentPicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
     private static var activePresenter: NativeDocumentPicker?
     private let onComplete: ([URL]) -> Void
+    private var didComplete = false
 
     private init(onComplete: @escaping ([URL]) -> Void) {
         self.onComplete = onComplete
@@ -1654,8 +1655,48 @@ public final class NativeDocumentPicker: NSObject, UIDocumentPickerDelegate {
         allowsMultipleSelection: Bool = true,
         onComplete: @escaping ([URL]) -> Void
     ) {
-        guard let root = topViewController() else {
+        guard activePresenter == nil else {
             onComplete([])
+            return
+        }
+        let coordinator = NativeDocumentPicker(onComplete: onComplete)
+        activePresenter = coordinator
+        // Defer one main-queue turn so any triggering SwiftUI Menu/Popover finishes
+        // tearing down its presentation transition before UIKit presents the picker.
+        DispatchQueue.main.async {
+            Self.presentWhenReady(
+                coordinator: coordinator,
+                contentTypes: contentTypes,
+                allowsMultipleSelection: allowsMultipleSelection,
+                attempt: 0
+            )
+        }
+    }
+
+    private static func presentWhenReady(
+        coordinator: NativeDocumentPicker,
+        contentTypes: [UTType],
+        allowsMultipleSelection: Bool,
+        attempt: Int
+    ) {
+        guard activePresenter === coordinator, !coordinator.didComplete else { return }
+        guard let root = topViewController() else {
+            coordinator.finish([], from: nil)
+            return
+        }
+        if let existing = root.presentedViewController, existing.isBeingDismissed {
+            if attempt < 8 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    Self.presentWhenReady(
+                        coordinator: coordinator,
+                        contentTypes: contentTypes,
+                        allowsMultipleSelection: allowsMultipleSelection,
+                        attempt: attempt + 1
+                    )
+                }
+                return
+            }
+            coordinator.finish([], from: nil)
             return
         }
         let includesDirectory = contentTypes.contains(.folder) || contentTypes.contains(.directory)
@@ -1666,29 +1707,61 @@ public final class NativeDocumentPicker: NSObject, UIDocumentPickerDelegate {
             picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
         }
         picker.allowsMultipleSelection = allowsMultipleSelection
-        let coordinator = NativeDocumentPicker(onComplete: onComplete)
         picker.delegate = coordinator
-        activePresenter = coordinator
+        picker.presentationController?.delegate = coordinator
         root.present(picker, animated: true)
     }
 
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        let cb = onComplete
-        Self.activePresenter = nil
-        cb(urls)
+        finish(urls, from: controller)
     }
 
     public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        finish([], from: controller)
+    }
+
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish([], from: nil)
+    }
+
+    private func finish(_ urls: [URL], from controller: UIDocumentPickerViewController?) {
+        guard !didComplete else { return }
+        didComplete = true
         let cb = onComplete
-        Self.activePresenter = nil
-        cb([])
+        if Self.activePresenter === self {
+            Self.activePresenter = nil
+        }
+        let deliver: @MainActor () -> Void = {
+            DispatchQueue.main.async {
+                cb(urls)
+            }
+        }
+        guard let controller else {
+            deliver()
+            return
+        }
+        if let transition = controller.transitionCoordinator {
+            transition.animate(alongsideTransition: nil) { _ in
+                deliver()
+            }
+        } else if controller.presentingViewController != nil && !controller.isBeingDismissed {
+            controller.dismiss(animated: true) {
+                deliver()
+            }
+        } else {
+            deliver()
+        }
     }
 
     private static func topViewController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.flatMap(\.windows).first
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let window = activeScene?.windows.first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? activeScene?.windows.first
+            ?? scenes.flatMap(\.windows).first
         var top = window?.rootViewController
-        while let presented = top?.presentedViewController {
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
             top = presented
         }
         return top

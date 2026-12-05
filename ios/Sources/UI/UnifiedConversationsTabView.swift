@@ -245,6 +245,7 @@ public struct UnifiedConversationsTabView: View {
     }
 
     private func recordSelection(botId: String, address: SessionAddress?) {
+        guard usesSplitView else { return }
         guard splitSelectedBotId != botId || splitSelectedAddress != address else { return }
         splitSelectedBotId = botId
         splitSelectedAddress = address
@@ -282,7 +283,9 @@ public struct UnifiedConversationsTabView: View {
         .sheet(item: $activeSheet, onDismiss: {
             if let pending = pendingThreadChat {
                 pendingThreadChat = nil
-                activeSheet = .threadChat(pending.0, pending.1)
+                DispatchQueue.main.async {
+                    activeSheet = .threadChat(pending.0, pending.1)
+                }
             }
         }) { sheet in
             switch sheet {
@@ -648,7 +651,9 @@ public struct UnifiedConversationsTabView: View {
                             splitSelectedBotId = mainBot.id
                             splitSelectedAddress = thread.address
                         } else {
-                            activeSheet = .threadChat(mainBot, thread.address)
+                            DispatchQueue.main.async {
+                                activeSheet = .threadChat(mainBot, thread.address)
+                            }
                         }
                         DSHaptics.impact(.light)
                     } label: {
@@ -1123,7 +1128,9 @@ public struct UnifiedConversationsTabView: View {
                         splitSelectedBotId = bot.id
                         splitSelectedAddress = thread.address
                     } else {
-                        activeSheet = .threadChat(bot, thread.address)
+                        DispatchQueue.main.async {
+                            activeSheet = .threadChat(bot, thread.address)
+                        }
                     }
                 } label: {
                     Label("新建子话题", systemImage: "plus.bubble")

@@ -5,8 +5,6 @@ public struct DSBotTeamHubView: View {
     @ObservedObject private var host = LocalAgentHost.shared
     @StateObject private var team: DSBotTeamModel
 
-    private enum Destination: Hashable { case room(String), approvals, bot(String) }
-
     public init() {
         _team = StateObject(wrappedValue: DSBotTeamModel(host: .shared))
     }
@@ -14,7 +12,9 @@ public struct DSBotTeamHubView: View {
     public var body: some View {
         List {
             Section {
-                NavigationLink(value: Destination.approvals) {
+                NavigationLink {
+                    DSBotTeamApprovalsView(team: team)
+                } label: {
                     Label("审批中心", systemImage: "checkmark.shield")
                 }
             }
@@ -30,7 +30,9 @@ public struct DSBotTeamHubView: View {
                 Section("群聊房间") {
                     if snapshot.rooms.isEmpty { Text("暂无群聊房间").foregroundStyle(.secondary) }
                     ForEach(snapshot.rooms) { room in
-                        NavigationLink(value: Destination.room(room.id)) {
+                        NavigationLink {
+                            DSBotRoomView(team: team, roomId: room.id)
+                        } label: {
                             summary(room.name, preview: room.preview, icon: "person.3")
                         }
                     }
@@ -38,7 +40,9 @@ public struct DSBotTeamHubView: View {
                 Section("团队 Bot") {
                     if snapshot.bots.isEmpty { Text("暂无团队 Bot").foregroundStyle(.secondary) }
                     ForEach(snapshot.bots) { bot in
-                        NavigationLink(value: Destination.bot(bot.id)) {
+                        NavigationLink {
+                            TeamBotRoom(team: team, botId: bot.id)
+                        } label: {
                             summary(bot.name, preview: bot.preview ?? bot.role, icon: "person.crop.circle")
                         }
                     }
@@ -50,13 +54,6 @@ public struct DSBotTeamHubView: View {
         .task(id: host.runtimeGeneration) {
             team.invalidate()
             await team.refresh()
-        }
-        .navigationDestination(for: Destination.self) { destination in
-            switch destination {
-            case .room(let id): DSBotRoomView(team: team, roomId: id)
-            case .approvals: DSBotTeamApprovalsView(team: team)
-            case .bot(let id): TeamBotRoom(team: team, botId: id)
-            }
         }
     }
 

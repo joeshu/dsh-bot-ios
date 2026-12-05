@@ -281,8 +281,15 @@ extension ChatView {
                 .focused($composerFocused)
                 .font(typography.composerFont)
                 .lineLimit(1...5)
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if !isLocked && !composerFocused {
+                        composerFocused = true
+                    }
+                }
 
                 HStack(spacing: 2) {
                     Menu {
@@ -622,32 +629,39 @@ extension ChatView {
     func presentAttachmentPicker() {
         #if canImport(UIKit)
         guard !isLocked, !liveBot.isPrivate, !host.isSessionStreaming(activeSessionId) else { return }
+        composerFocused = false
         let sessionId = activeSessionId
         let generation = composerGeneration
         NativeDocumentPicker.present(allowsMultipleSelection: true) { urls in
-            guard !urls.isEmpty, !isLocked, composerGeneration == generation, activeSessionId == sessionId else { return }
-            var addedCount = 0
-            var lastError: String?
-            for url in urls {
-                do {
-                    let imported = try host.importFileToWorkspace(from: url)
-                    if attachmentsBySession[sessionId]?.contains(where: { $0.relativePath == imported.relativePath }) != true {
-                        attachmentsBySession[sessionId, default: []].append(imported)
+            guard !urls.isEmpty else { return }
+            Task { @MainActor in
+                await Task.yield()
+                guard !isLocked, composerGeneration == generation, activeSessionId == sessionId else { return }
+                var addedCount = 0
+                var lastError: String?
+                for url in urls {
+                    guard !isLocked, composerGeneration == generation, activeSessionId == sessionId else { return }
+                    do {
+                        let imported = try host.importFileToWorkspace(from: url)
+                        if attachmentsBySession[sessionId]?.contains(where: { $0.relativePath == imported.relativePath }) != true {
+                            attachmentsBySession[sessionId, default: []].append(imported)
+                        }
+                        addedCount += 1
+                    } catch {
+                        lastError = error.localizedDescription
                     }
-                    addedCount += 1
-                } catch {
-                    lastError = error.localizedDescription
+                    await Task.yield()
                 }
-            }
-            guard activeSessionId == sessionId else { return }
-            if addedCount > 0 {
-                actionStatus = addedCount == 1
-                    ? "已附加：files/\(attachedFiles.last?.relativePath ?? "")"
-                    : "已附加 \(addedCount) 个文件到工作区"
-                DSHaptics.notify(.success)
-            } else if let lastError {
-                actionStatus = "附加失败：\(lastError)"
-                DSHaptics.notify(.error)
+                guard !isLocked, composerGeneration == generation, activeSessionId == sessionId else { return }
+                if addedCount > 0 {
+                    actionStatus = addedCount == 1
+                        ? "已附加：files/\(attachedFiles.last?.relativePath ?? "")"
+                        : "已附加 \(addedCount) 个文件到工作区"
+                    DSHaptics.notify(.success)
+                } else if let lastError {
+                    actionStatus = "附加失败：\(lastError)"
+                    DSHaptics.notify(.error)
+                }
             }
         }
         #else
