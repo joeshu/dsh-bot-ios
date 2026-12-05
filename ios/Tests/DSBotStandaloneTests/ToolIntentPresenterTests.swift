@@ -66,6 +66,18 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertTrue(ToolIntentPresenter.present(activity).outcomeSummary?.hasPrefix("预览 ") == true)
     }
 
+    @MainActor
+    func testRequestUsageMapsRuntimeSessionToVisibleTopicAndRejectsUnknownTopics() {
+        let host = LocalAgentHost()
+        host.recordRequestUsageMetrics(["sessionId": "ios:main", "inputTokens": 1234, "model": "model-a"])
+        XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
+        XCTAssertNil(host.telemetryBySession["ios:main"])
+        host.recordRequestUsageMetrics(["sessionId": "unknown-bot", "inputTokens": 999])
+        XCTAssertNil(host.telemetryBySession["unknown-bot"])
+        host.recordRequestUsageMetrics(["sessionId": "main", "inputTokens": -1])
+        XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
+    }
+
     func testOversizedPayloadRemainsStrictlyBounded() {
         let huge = "{\"path\":\"files/big.py\",\"data\":\"" + String(repeating: "x", count: 100_000) + "\"}"
         let activity = DSHToolActivity(
