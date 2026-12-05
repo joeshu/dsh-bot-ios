@@ -932,11 +932,11 @@ struct MessageWorkspaceFileCards: View {
         let byteCount: Int64
     }
 
-    private static let fileRefRegex: NSRegularExpression? = try? NSRegularExpression(
+    private nonisolated static let fileRefRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: #"(?:files/[A-Za-z0-9._/\-]+)"#
     )
 
-    private static func resolveFiles(text: String, workspace: URL) -> [ResolvedFile] {
+    private nonisolated static func resolveFiles(text: String, workspace: URL) -> [ResolvedFile] {
         guard let regex = Self.fileRefRegex else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var seen = Set<String>()
