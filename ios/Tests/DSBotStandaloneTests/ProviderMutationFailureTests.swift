@@ -14,7 +14,6 @@ final class ProviderMutationFailureTests: XCTestCase {
             throw IPCFrameError.channelClosed
         }
         let originalEndpoint = host.apiBaseURL
-        let originalModels = host.models
         let originalBots = host.bots
         let originalProviders = await host.listLLMProviders()
         let originalDefault = try XCTUnwrap(originalProviders.first(where: \.isDefault) ?? originalProviders.first)
@@ -39,7 +38,6 @@ final class ProviderMutationFailureTests: XCTestCase {
             protocolKind: originalDefault.protocolKind, baseUrl: originalDefault.baseUrl,
             models: originalDefault.models, isDefault: true)
         host.apiBaseURL = originalEndpoint
-        host.models = originalModels
         host.bots = originalBots
         if let failure { throw failure }
     }
