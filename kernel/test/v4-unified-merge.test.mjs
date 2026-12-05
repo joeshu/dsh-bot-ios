@@ -186,6 +186,9 @@ test('request context metrics use real input footprint without double-counting O
   const metrics = notices.filter((item) => item.method === 'usage.request.metrics')
   assert.deepEqual(metrics.map((item) => [item.params.sessionId, item.params.inputTokens]), [['context-a', 100], ['context-b', 110]])
   assert.equal(calls.length, 2)
+  ctx.emit('llm/response', { sessionId: 'output-only', usage: { output_tokens: 5 } })
+  assert.equal(notices.filter((item) => item.method === 'usage.request.metrics').length, 2,
+    'An output-only receipt must not invent a zero-sized context')
   handle.dispose()
 })
 
