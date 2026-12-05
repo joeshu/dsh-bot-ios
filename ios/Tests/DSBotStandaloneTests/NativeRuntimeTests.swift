@@ -325,7 +325,6 @@ final class NativeRuntimeTests: XCTestCase {
             let rootfsMarker = "dsbot-rootfs-persist-\(UUID().uuidString.lowercased())"
             let rootfsMarkerValue = "DSBOT_ISH_ROOTFS_PERSISTED_\(UUID().uuidString.lowercased())"
             let workspaceScript = """
-            stty -echo
             printf '%s\\n' '\(rootfsMarkerValue)' > '/etc/\(rootfsMarker)'
             printf '%s\\n' 'shared project file' > '/workspace/\(workspaceProbe)'
             if [ -e '/workspace/\(privateSentinel.lastPathComponent)' ]; then echo DSBOT_PRIVATE_'DATA_EXPOSED'; exit 1; fi
@@ -338,13 +337,14 @@ final class NativeRuntimeTests: XCTestCase {
             printf '%s\\n' DSBOT_ISH_ARM64_'PTY_OK'
             exit
             """
-            try await runtime.sendInput(
-                Data((workspaceScript + "\n").utf8),
-                owner: owner
+            let result = try await Self.runISHScriptAfterPrompt(
+                runtime: runtime,
+                owner: owner,
+                stream: stream,
+                script: workspaceScript,
+                onScriptSent: { print("DSBOT_ISH_TEST_STAGE workspace-script-sent") },
+                timeoutSeconds: 60
             )
-            print("DSBOT_ISH_TEST_STAGE workspace-script-sent")
-
-            let result = try await Self.collectISHPTY(stream, timeoutSeconds: 60)
             print("DSBOT_ISH_TEST_STAGE workspace-script-exited-\(result.1)")
             XCTAssertTrue(String(decoding: result.0, as: UTF8.self).contains("DSBOT_ISH_ARM64_PTY_OK"))
             let workspaceOutput = String(decoding: result.0, as: UTF8.self)
@@ -364,12 +364,14 @@ final class NativeRuntimeTests: XCTestCase {
                 owner: backgroundOwner, rows: 24, columns: 80, timeoutSeconds: 60
             )
             print("DSBOT_ISH_TEST_STAGE background-pty-opened")
-            try await runtime.sendInput(
-                Data("stty -echo\ntrap '' HUP\nsleep 60 &\nprintf '%s%s:%s\\n' DSBOT_ISH_BACKGROUND_ PID \"$!\"\nexit\nexit\n".utf8),
-                owner: backgroundOwner
+            let backgroundResult = try await Self.runISHScriptAfterPrompt(
+                runtime: runtime,
+                owner: backgroundOwner,
+                stream: backgroundStream,
+                script: "trap '' HUP\nsleep 60 &\nprintf '%s%s:%s\\n' DSBOT_ISH_BACKGROUND_ PID \"$!\"\nexit\nexit",
+                onScriptSent: { print("DSBOT_ISH_TEST_STAGE background-script-sent") },
+                timeoutSeconds: 60
             )
-            print("DSBOT_ISH_TEST_STAGE background-script-sent")
-            let backgroundResult = try await Self.collectISHPTY(backgroundStream, timeoutSeconds: 60)
             print("DSBOT_ISH_TEST_STAGE background-script-exited-\(backgroundResult.1)")
             XCTAssertEqual(backgroundResult.1, 0)
             let backgroundText = String(decoding: backgroundResult.0, as: UTF8.self)
@@ -395,19 +397,26 @@ final class NativeRuntimeTests: XCTestCase {
                 offsetBy: rootfsMarkerValue.count / 2
             )
             let markerShellValue = "'\(rootfsMarkerValue[..<markerSplit])''\(rootfsMarkerValue[markerSplit...])'"
-            let persistenceScript = """
-            stty -echo
+            let persistenceAndReapScript = """
             if [ "$(cat '/etc/\(rootfsMarker)' 2>/dev/null)" != \(markerShellValue) ]; then
               echo DSBOT_ISH_ROOTFS_NOT_PERSISTED
               exit 1
             fi
             cat '/etc/\(rootfsMarker)'
             rm -f '/etc/\(rootfsMarker)'
+            i=0
+            while [ -e /proc/\(guestPID) ] && [ "$i" -lt 4 ]; do sleep 1; i=$((i + 1)); done
+            if [ -e /proc/\(guestPID) ]; then echo DSBOT_ISH_BACKGROUND_LEAK; exit 1; fi
+            echo DSBOT_ISH_BACKGROUND_REAPED
+            exit
             """
-            try await runtime.sendInput(Data((persistenceScript + "\n").utf8), owner: verifierOwner)
-            let reapScript = "stty -echo\ni=0\nwhile [ -e /proc/\(guestPID) ] && [ \"$i\" -lt 4 ]; do sleep 1; i=$((i + 1)); done\nif [ -e /proc/\(guestPID) ]; then echo DSBOT_ISH_BACKGROUND_LEAK; exit 1; fi\necho DSBOT_ISH_BACKGROUND_REAPED\nexit\n"
-            try await runtime.sendInput(Data(reapScript.utf8), owner: verifierOwner)
-            let verifierResult = try await Self.collectISHPTY(verifierStream, timeoutSeconds: 20)
+            let verifierResult = try await Self.runISHScriptAfterPrompt(
+                runtime: runtime,
+                owner: verifierOwner,
+                stream: verifierStream,
+                script: persistenceAndReapScript,
+                timeoutSeconds: 20
+            )
             let verifierOutput = String(decoding: verifierResult.0, as: UTF8.self)
             print("DSBOT_ISH_TEST_STAGE background-reap-verified")
             XCTAssertTrue(String(decoding: verifierResult.0, as: UTF8.self).contains("DSBOT_ISH_BACKGROUND_REAPED"))
@@ -442,11 +451,13 @@ final class NativeRuntimeTests: XCTestCase {
             let coexistStream = try await runtime.openPTY(
                 owner: coexistOwner, rows: 24, columns: 80, timeoutSeconds: 30
             )
-            try await runtime.sendInput(
-                Data("stty -echo\nprintf '%s%s\\n' DSBOT_ISH_NODE_ COEXISTS\nexit\n".utf8),
-                owner: coexistOwner
+            let coexistResult = try await Self.runISHScriptAfterPrompt(
+                runtime: runtime,
+                owner: coexistOwner,
+                stream: coexistStream,
+                script: "printf '%s%s\\n' DSBOT_ISH_NODE_ COEXISTS\nexit",
+                timeoutSeconds: 30
             )
-            let coexistResult = try await Self.collectISHPTY(coexistStream, timeoutSeconds: 30)
             let coexistOutput = String(decoding: coexistResult.0, as: UTF8.self)
             XCTAssertTrue(coexistOutput.contains("DSBOT_ISH_NODE_COEXISTS"))
             XCTAssertEqual(coexistResult.1, 0)
@@ -579,6 +590,72 @@ final class NativeRuntimeTests: XCTestCase {
             await runtime.closePTY(owner: owner)
             await runtime.stop()
             throw error
+        }
+    }
+
+    /// Synchronizes multi-line script delivery with BusyBox `ash -i` prompt readiness:
+    /// waits for prompt #1 (after `/etc/profile` and any `ask_terminal` CPR probe),
+    /// sends `stty -echo` alone, waits for prompt #2 (echo disabled), and only then
+    /// sends the script body so `TCSETSF` / lineedit teardown cannot discard unread lines.
+    private static func runISHScriptAfterPrompt(
+        runtime: any LinuxPTYRuntime,
+        owner: ARM64GuestPTYOwner,
+        stream: AsyncThrowingStream<ARM64GuestPTYEvent, Error>,
+        script: String,
+        onScriptSent: (@Sendable () -> Void)? = nil,
+        timeoutSeconds: UInt64,
+        operation: String = "iSH Simulator shell"
+    ) async throws -> (Data, Int32) {
+        let capture = ISHPTYOutputCapture()
+        let promptMarker = Data("# ".utf8)
+        return try await withThrowingTaskGroup(of: (Data, Int32).self) { group in
+            group.addTask {
+                enum Phase {
+                    case waitingInitialPrompt
+                    case waitingPostSttyPrompt(afterOffset: Int)
+                    case runningScript
+                }
+                var output = Data()
+                var phase: Phase = .waitingInitialPrompt
+                for try await event in stream {
+                    switch event {
+                    case .output(let bytes):
+                        output.append(bytes)
+                        capture.append(bytes)
+                        switch phase {
+                        case .waitingInitialPrompt:
+                            if let range = output.range(of: promptMarker) {
+                                phase = .waitingPostSttyPrompt(afterOffset: range.upperBound)
+                                try await runtime.sendInput(Data("stty -echo\n".utf8), owner: owner)
+                            }
+                        case .waitingPostSttyPrompt(let afterOffset):
+                            if afterOffset <= output.count,
+                               output.range(of: promptMarker, options: [], in: afterOffset..<output.count) != nil {
+                                phase = .runningScript
+                                try await runtime.sendInput(Data((script + "\n").utf8), owner: owner)
+                                onScriptSent?()
+                            }
+                        case .runningScript:
+                            break
+                        }
+                    case .exited(let status):
+                        return (output, status)
+                    }
+                }
+                throw ARM64GuestPTYProtocolError.transportClosed
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: min(timeoutSeconds, 120) * 1_000_000_000)
+                let tail = capture.tail()
+                throw ARM64GuestPTYProtocolError.timeout(
+                    "\(operation); output tail: \(tail.debugDescription)"
+                )
+            }
+            guard let result = try await group.next() else {
+                throw ARM64GuestPTYProtocolError.transportClosed
+            }
+            group.cancelAll()
+            return result
         }
     }
 
