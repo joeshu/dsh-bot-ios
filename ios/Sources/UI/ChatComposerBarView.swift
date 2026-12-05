@@ -284,12 +284,6 @@ extension ChatView {
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if !isLocked && !composerFocused {
-                        composerFocused = true
-                    }
-                }
 
                 HStack(spacing: 2) {
                     Menu {

@@ -39,12 +39,14 @@ test('BOT-CONV-REG-2: UnifiedConversationsTabView guards recordSelection to spli
   assert.match(sheetBlock, /DispatchQueue\.main\.async\s*\{\s*activeSheet\s*=\s*\.threadChat\(/, 'onDismiss handoff to .threadChat must defer one main-queue turn');
 });
 
-test('BOT-CONV-REG-3: ChatComposerBarView TextField has full-width/min-height tap-to-focus hit area and tap fallback', () => {
+test('BOT-CONV-REG-3: ChatComposerBarView TextField keeps full-width/min-height native frame without attaching .onTapGesture directly on TextField', () => {
   const cb = readUI('ChatComposerBarView.swift');
   const tfStart = cb.indexOf('TextField(');
   assert.notEqual(tfStart, -1, 'ChatComposerBarView TextField must exist');
-  const tfBlock = cb.slice(tfStart, tfStart + 800);
-  assert.match(tfBlock, /\.frame\(maxWidth:\s*\.infinity,\s*minHeight:\s*36,\s*alignment:\s*\.leading\)/, 'Composer TextField must have a full-width 36pt min-height hit area');
-  assert.match(tfBlock, /\.contentShape\(Rectangle\(\)\)/, 'Composer TextField must set .contentShape(Rectangle())');
-  assert.match(tfBlock, /composerFocused\s*=\s*true/, 'Composer TextField tap fallback must focus composer');
+  const hstackStart = cb.indexOf('HStack(spacing: 2)', tfStart);
+  assert.notEqual(hstackStart, -1, 'Composer action HStack must follow TextField');
+  const tfBlock = cb.slice(tfStart, hstackStart);
+  assert.match(tfBlock, /\.focused\(\$composerFocused\)/, 'Composer TextField must bind @FocusState $composerFocused');
+  assert.match(tfBlock, /\.frame\(maxWidth:\s*\.infinity,\s*minHeight:\s*36,\s*alignment:\s*\.leading\)/, 'Composer TextField must keep a full-width 36pt min-height native frame');
+  assert.doesNotMatch(tfBlock, /\.onTapGesture\b/, 'Composer TextField must NOT attach .onTapGesture directly (steals native UITextView tap/first-responder gesture on iOS)');
 });
