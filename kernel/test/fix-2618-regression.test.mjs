@@ -134,14 +134,13 @@ test('Fix2618-C: diagnostics serialization precheck, INSTALL_DIR, live activePlu
   assert.ok(expandedSwift.includes('记录缺失≠未激活'))
 })
 
-test('Fix2618-D: build-unsigned-ipa.sh wires PEP 730 framework packaging + resign-ios-ipa.sh and ios-ipa-build.yml runs D2 gate', () => {
+test('Fix2618-D: the IPA builder packages and verifies PEP 730 frameworks before staging the artifact', () => {
   const buildSh = fs.readFileSync(path.join(REPO_ROOT, 'scripts/build-unsigned-ipa.sh'), 'utf8')
   assert.ok(buildSh.includes('lib-dynload') && buildSh.includes('package-python-ios-frameworks.py'))
-  assert.ok(buildSh.includes('scripts/resign-ios-ipa.sh'))
+  assert.ok(buildSh.includes('scripts/verify-unsigned-ipa.py'))
 
   const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ios-ipa-build.yml'), 'utf8')
-  assert.ok(workflow.includes('Verify Python PEP 730 lib-dynload .fwork + Frameworks layout'))
-  assert.ok(workflow.includes('pyext_*.framework'))
+  assert.match(workflow, /name: Build and verify the unsigned IPA[\s\S]*?run: bash scripts\/build-unsigned-ipa\.sh/)
 
   const verifyPy = fs.readFileSync(path.join(REPO_ROOT, 'scripts/verify-unsigned-ipa.py'), 'utf8')
   assert.ok(verifyPy.includes('def macho_has_code_signature('))

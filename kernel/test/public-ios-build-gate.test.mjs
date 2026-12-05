@@ -11,12 +11,16 @@ test('only the intended public main branch stages native build verification', ()
   assert.match(flow, /permissions:\n\s+contents: read/)
 })
 
-test('successful public CI cannot upload staged IPA, compiled libraries or the guest filesystem', () => {
-  const pub = flow.split('- name: Upload public verification (no binaries)')[1].split('  verify-native-python-route-c:')[0]
-  assert.match(pub, /success\(\) && github\.event\.repository\.private == false/)
-  assert.match(pub, /candidate-verification\.json/)
-  assert.match(pub, /rootfs\/base-packages\.json/)
-  assert.doesNotMatch(pub, /\.ipa\b|\*|rootfs\.zip|\/libraries\//)
+test('public main builds publish only the verified IPA; build artifacts stay private', () => {
+  const publisher = readFileSync(new URL('../../scripts/publish-ios-unsigned-release.py', import.meta.url), 'utf8')
+  assert.doesNotMatch(flow, /github\.event\.repository\.private == false/)
+  assert.match(flow, /build-security-slice:\n\s+if: github\.event\.repository\.private == true/)
+  assert.match(flow, /Upload assembled NodeMobile 24\.22\.3 XCFramework artifact\n\s+if: github\.event\.repository\.private == true/)
+  assert.match(flow, /uses: actions\/upload-artifact@v4\n\s+if: github\.event\.repository\.private == true/)
+  assert.match(flow, /uses: actions\/upload-artifact@v4\n\s+if: always\(\) && github\.event\.repository\.private == true/)
   assert.match(flow, /Upload private candidate after iOS Simulator succeeds\n\s+if: success\(\) && github\.event\.repository\.private == true/)
   assert.match(flow, /if: github\.event\.repository\.private == true\n\s+with:\n\s+name: dsbot-ish-arm64-source-and-build/)
+  assert.match(flow, /Publish verified unsigned IPA prerelease\n\s+if: success\(\) && github\.repository == 'joeshu\/dsh-bot-ios'/)
+  assert.match(publisher, /expected = \{ipa_path\.name\}/)
+  assert.match(publisher, /uploaded != expected/)
 })

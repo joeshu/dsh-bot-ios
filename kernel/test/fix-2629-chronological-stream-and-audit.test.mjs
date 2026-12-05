@@ -62,7 +62,11 @@ test('v2.6.29-kernel-guards: unbreakable systemUpdates setter, stale running-age
 
   const nativeToolsSrc = await readFile(join(REPO_ROOT, 'kernel/runtime/ios-host-package/native-tools.mjs'), 'utf8')
   assert.ok(nativeToolsSrc.includes("join(workspace, 'files', 'skills')"), 'ios_runtime_inspect must scan files/skills')
-  assert.ok(nativeToolsSrc.includes("join(workspace, 'redteam', 'skills')"), 'ios_runtime_inspect must scan redteam/skills')
+  assert.ok(nativeToolsSrc.includes("join(iosHost().workspace || process.env.DSH_HOME || '', 'redteam', 'skills')"), 'ios_runtime_inspect must resolve the redteam skill directory from the active workspace')
+  assert.match(nativeToolsSrc, /const redteamAvailable = runtime\?\.redteamToolsEnabled === true[\s\S]*?registeredToolNames\.some\(\(name\) => String\(name\)\.startsWith\('redteam_'\)\)/,
+    'redteam skills are available only when the active turn and registered tools enable them')
+  assert.match(nativeToolsSrc, /if \(redteamAvailable\) skillScanDirs\.push\(\.\.\.redteamSkillDirs\)/,
+    'ios_runtime_inspect must gate the redteam disk scan on effective availability')
 })
 
 test('v2.6.29-swift-chronological-streaming-and-ui: interleaved StreamingSegment timeline, directory filter, and no pyodide-data-pack', async () => {

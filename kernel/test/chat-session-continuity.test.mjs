@@ -79,7 +79,8 @@ test('retry distinguishes acknowledged, expired and unconfirmed without regenera
 test('queue action is visible text and live performance counters moved to details', () => {
   const stream = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
   const stats = section(chat, 'private var sessionStatisticsView:', 'func attachMarkedImage')
-  assert.match(chat, /Label\("排队发送", systemImage:/)
+  assert.match(chat, /Text\("排队"\)/)
+  assert.match(chat, /accessibilityLabel\("排队发送"\)/)
   assert.match(chat, /let position = .*queuedRows\.firstIndex/)
   assert.match(stats, /LiveChatMetricsRow/)
   assert.doesNotMatch(stream.split('public struct StreamingTurnRow')[1], /StreamingTurnTelemetry\(/)
