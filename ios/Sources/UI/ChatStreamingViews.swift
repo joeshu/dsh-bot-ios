@@ -224,8 +224,8 @@ struct StreamingTurnTelemetry: View {
 
     var body: some View {
         if let startedAt {
-            TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                summary(elapsed: max(0, Int(context.date.timeIntervalSince(startedAt))))
+            ChatActivityClockView { now in
+                summary(elapsed: max(0, Int(now.timeIntervalSince(startedAt))))
             }
         } else {
             summary(elapsed: 0)
@@ -383,7 +383,7 @@ public struct StreamingTurnRow: View {
 
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
-        return VStack(alignment: .leading, spacing: 9) {
+        return VStack(alignment: .leading, spacing: 5) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
@@ -510,8 +510,8 @@ private struct StreamStallNoticeRow: View {
     let lastProgressDate: Date
 
     var body: some View {
-        TimelineView(.periodic(from: lastProgressDate, by: 2)) { context in
-            let silent = Int(context.date.timeIntervalSince(lastProgressDate))
+        ChatActivityClockView { now in
+            let silent = Int(now.timeIntervalSince(lastProgressDate))
             if silent >= 8, let message = message(for: silent) {
                 HStack(spacing: DS.Space.xs) {
                     Circle()
@@ -546,3 +546,50 @@ private struct StreamStallNoticeRow: View {
 /// DesignSystem 4.0 Thumb-Zone Bottom Approval & Question Dock.
 /// Anchored directly above the composer so readers inspecting history can approve/deny
 /// without scrolling the transcript or losing context. Zero height when idle.
+
+/// Stays beside the latest transcript content, outside the keyboard/composer stack.
+/// Bytes/sec and provider tokens/sec deliberately retain their actual units.
+struct ChatSessionMetricsStrip: View {
+    @ObservedObject var stream: StreamingTurnState
+    let metrics: SessionLiveTelemetry?
+    let running: Bool
+    let onOpen: () -> Void
+
+    private var parts: [String] {
+        var values: [String] = []
+        if let input = metrics?.latestRequestInputTokens {
+            values.append("上下文（最近输入） \(input.formatted()) tok")
+        }
+        if running, stream.bytesPerSecond > 0 {
+            values.append(String(format: "%.1f KiB/s", Double(stream.bytesPerSecond) / 1024))
+        } else if !running, let rate = metrics?.tokensPerSecond {
+            values.append(String(format: "平均 %.1f tok/s", rate))
+        }
+        if running, let first = stream.firstTokenMs {
+            values.append(String(format: "首响应 %.1fs", Double(first) / 1000))
+        }
+        return values
+    }
+
+    var body: some View {
+        let values = parts
+        if !values.isEmpty {
+            Button(action: onOpen) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.bar.xaxis")
+                    Text(values.joined(separator: " · "))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption2)
+                }
+                .font(DSTypographySettings.shared.metaCaptionFont.monospacedDigit())
+                .foregroundStyle(DS.Color.inkSecondary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(values.joined(separator: "，"))
+            .accessibilityHint("查看上下文用量、缓存命中和速度明细")
+        }
+    }
+}

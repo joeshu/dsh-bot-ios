@@ -918,8 +918,13 @@ struct MessageWorkspaceFileCards: View {
     let text: String
     let workspace: URL
     @State private var previewFile: ResolvedFile?
+    @State private var files: [ResolvedFile] = []
+    private struct FileInput: Equatable, Sendable {
+        let text: String
+        let workspace: URL
+    }
 
-    private struct ResolvedFile: Identifiable {
+    private struct ResolvedFile: Identifiable, Sendable {
         let id: String
         let relativePath: String
         let fileName: String
@@ -931,23 +936,24 @@ struct MessageWorkspaceFileCards: View {
         pattern: #"(?:files/[A-Za-z0-9._/\-]+)"#
     )
 
-    private var resolvedFiles: [ResolvedFile] {
+    private static func resolveFiles(text: String, workspace: URL) -> [ResolvedFile] {
         guard let regex = Self.fileRefRegex else { return [] }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var seen = Set<String>()
         var out: [ResolvedFile] = []
-        for match in regex.matches(in: text, range: range) {
-            guard let swiftRange = Range(match.range, in: text) else { continue }
+        regex.enumerateMatches(in: text, range: range) { match, _, stop in
+            guard let match else { return }
+            guard let swiftRange = Range(match.range, in: text) else { return }
             let raw = String(text[swiftRange]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:)]}>\"'`"))
-            guard !raw.isEmpty, !raw.contains(".."), seen.insert(raw).inserted else { continue }
+            guard !raw.isEmpty, !raw.contains(".."), seen.insert(raw).inserted else { return }
             let url = workspace.appendingPathComponent(raw).standardizedFileURL
             let filesRoot = workspace.appendingPathComponent("files", isDirectory: true).standardizedFileURL.path
-            guard url.path.hasPrefix(filesRoot) else { continue }
+            guard url.path.hasPrefix(filesRoot) else { return }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
                   !isDir.boolValue,
                   let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let size = attrs[.size] as? NSNumber else { continue }
+                  let size = attrs[.size] as? NSNumber else { return }
             out.append(ResolvedFile(
                 id: raw,
                 relativePath: raw,
@@ -955,13 +961,13 @@ struct MessageWorkspaceFileCards: View {
                 url: url,
                 byteCount: size.int64Value
             ))
-            if out.count >= 4 { break }
+            if out.count >= 4 { stop.pointee = true }
         }
         return out
     }
 
     var body: some View {
-        let files = resolvedFiles
+        VStack(spacing: 0) {
         if !files.isEmpty {
             VStack(spacing: 6) {
                 ForEach(files) { file in
@@ -977,7 +983,7 @@ struct MessageWorkspaceFileCards: View {
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                    Text("\(file.relativePath) · \(ByteCountFormatter.string(fromByteCount: file.byteCount, countStyle: .file))")
+                                    Text("\((file.fileName as NSString).pathExtension.uppercased()) · \(ByteCountFormatter.string(fromByteCount: file.byteCount, countStyle: .file))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
@@ -987,9 +993,11 @@ struct MessageWorkspaceFileCards: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("预览文件 \(file.fileName)")
 
                         Button {
                             shareFile(file.url)
@@ -997,12 +1005,13 @@ struct MessageWorkspaceFileCards: View {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .padding(6)
+                                .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("分享文件 \(file.fileName)")
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.leading, 8)
+                    .padding(.vertical, 2)
                     .background(DS.Color.surface)
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     .overlay(
@@ -1019,6 +1028,15 @@ struct MessageWorkspaceFileCards: View {
                     onSaved: {}
                 )
             }
+        }
+        }
+        .task(id: FileInput(text: text, workspace: workspace)) {
+            let input = FileInput(text: text, workspace: workspace)
+            let resolved = await Task.detached(priority: .utility) {
+                Self.resolveFiles(text: input.text, workspace: input.workspace)
+            }.value
+            guard !Task.isCancelled else { return }
+            files = resolved
         }
     }
 
@@ -1039,7 +1057,7 @@ struct MessageWorkspaceFileCards: View {
         return Text(badgeText)
             .dsFont(.microBadge)
             .foregroundStyle(.white)
-            .frame(width: 34, height: 34)
+            .frame(width: 28, height: 28)
             .background(color.gradient)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
     }
@@ -1067,14 +1085,13 @@ struct MessageFooterActionBar: View {
     let canRegenerate: Bool
     let onRegenerate: () -> Void
     var onSelectCopy: (() -> Void)? = nil
+    var onSaveMemory: (() -> Void)? = nil
+    var onSaveFile: (() -> Void)? = nil
     @State private var copied = false
     @State private var copyFeedbackGeneration = UUID()
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            fullActionRow
-            compactActionRow
-        }
+        compactActionRow
         .padding(.top, 2)
         .padding(.horizontal, 2)
         .task(id: copyFeedbackGeneration) {
@@ -1102,6 +1119,12 @@ struct MessageFooterActionBar: View {
             Menu {
                 if let onSelectCopy {
                     Button(action: onSelectCopy) { Label("自由选字复制", systemImage: "text.cursor") }
+                }
+                if let onSaveMemory {
+                    Button(action: onSaveMemory) { Label("存为记忆", systemImage: "brain") }
+                }
+                if let onSaveFile {
+                    Button(action: onSaveFile) { Label("存为工作区文件", systemImage: "doc.badge.plus") }
                 }
                 Button { shareText(text) } label: { Label("分享回复", systemImage: "square.and.arrow.up") }
                 if canRegenerate {
@@ -1726,7 +1749,7 @@ struct BotThreadsSheet: View {
                     Image(systemName: thread.isPinned ? "pin.fill" : (thread.isDefault ? "bubble.left.and.bubble.right.fill" : "bubble.left"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(isCurrent ? DS.Color.accent : Color.secondary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 28, height: 28)
                         .background(isCurrent ? DS.Color.accentSoft : DS.Color.surfaceGrouped,
                                     in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                         .accessibilityHidden(true)

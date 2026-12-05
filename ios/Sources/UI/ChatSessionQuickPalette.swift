@@ -5,7 +5,7 @@ import SwiftUI
 /// - Recent & live status quick-control bar (`计划`, `审批`)
 /// - 4-category filter chips + Chinese/English/Pinyin 3-mode fuzzy search
 /// - Inline drill-down for `/permission` and `/file` without breaking typing flow
-/// - Guaranteed >= 4 rows visible without keyboard clipping
+/// - Keyboard-sized results; secondary controls live in the full command sheet
 struct ChatSessionQuickPalette: View {
     enum Drilldown: Equatable {
         case permission
@@ -16,6 +16,7 @@ struct ChatSessionQuickPalette: View {
     let onDismiss: () -> Void
     let onSelect: (ChatSessionAction) -> Void
 
+    var availableHeight: CGFloat = 220
     var selectedCategory: Binding<ChatSessionMenu.SpotlightCategory>? = nil
     var permissionMode: String = "ask"
     var permissionModeLabel: String = "标准审批"
@@ -52,12 +53,12 @@ struct ChatSessionQuickPalette: View {
             headerBar
 
             if let drilldown = activeDrilldown {
-                drilldownContent(drilldown)
+                ScrollView {
+                    drilldownContent(drilldown)
+                }
+                    .frame(maxHeight: resultHeight)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             } else {
-                quickStatusStrip
-                categoryChipsStrip
-
                 if groups.isEmpty {
                     Text("没有匹配的会话指令（支持英文、中文或拼音首字母）")
                         .dsFont(.thinkingBody)
@@ -69,7 +70,7 @@ struct ChatSessionQuickPalette: View {
                         rows
                     }
                     .scrollDismissesKeyboard(.never)
-                    .frame(maxHeight: verticalSize == .compact ? 156 : (dynamicType.isAccessibilitySize ? 240 : 260))
+                    .frame(maxHeight: resultHeight)
                     .padding(.bottom, DS.Space.xs)
                 }
             }
@@ -85,6 +86,10 @@ struct ChatSessionQuickPalette: View {
         .padding(.horizontal, DS.Space.sm)
         .padding(.bottom, DS.Space.xs)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: activeDrilldown)
+    }
+
+    private var resultHeight: CGFloat {
+        max(44, min(verticalSize == .compact ? 88 : 144, availableHeight - 44))
     }
 
     private var headerBar: some View {
@@ -106,7 +111,7 @@ struct ChatSessionQuickPalette: View {
                 Image(systemName: "command")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DS.Color.accent)
-                Text("会话指令中心")
+                Text("指令 · 继续输入筛选")
                     .dsFont(.intentTitle)
                     .foregroundStyle(DS.Color.inkPrimary)
                     .accessibilityAddTraits(.isHeader)
@@ -114,13 +119,25 @@ struct ChatSessionQuickPalette: View {
 
             Spacer(minLength: 4)
 
-            if verticalSize == .compact, let onExpandFullSheet {
+            Menu {
+                ForEach(ChatSessionMenu.SpotlightCategory.allCases) { category in
+                    Button { setCategory(category) } label: {
+                        Label(category.rawValue, systemImage: activeCategory == category ? "checkmark" : "line.3.horizontal.decrease")
+                    }
+                }
+            } label: {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("筛选指令类别")
+
+            if let onExpandFullSheet {
                 Button(action: onExpandFullSheet) {
-                    Text("全屏")
+                    Text("全部")
                         .dsFont(.captionSemibold)
                         .foregroundStyle(DS.Color.accent)
                         .padding(.horizontal, 8)
-                        .frame(minHeight: 32)
+                        .frame(minHeight: 44)
                 }
                 .buttonStyle(.plain)
             }
@@ -138,7 +155,7 @@ struct ChatSessionQuickPalette: View {
         }
         .padding(.leading, DS.Space.md)
         .padding(.trailing, DS.Space.xs)
-        .frame(height: 36)
+        .frame(height: 44)
     }
 
     private var quickStatusStrip: some View {
@@ -218,12 +235,6 @@ struct ChatSessionQuickPalette: View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(group.title)
-                        .dsFont(.microBadge)
-                        .foregroundStyle(DS.Color.inkTertiary)
-                        .accessibilityAddTraits(.isHeader)
-                        .padding(.leading, 6)
-                        .padding(.top, 2)
                     ForEach(group.entries) { item in
                         row(item)
                     }
@@ -258,7 +269,7 @@ struct ChatSessionQuickPalette: View {
                     Text(item.title)
                         .dsFont(.intentTitle)
                         .foregroundStyle(DS.Color.inkPrimary)
-                    if let subtitle = supportingText(for: item) {
+                    if !item.enabled, let subtitle = supportingText(for: item) {
                         Text(subtitle)
                             .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkTertiary)

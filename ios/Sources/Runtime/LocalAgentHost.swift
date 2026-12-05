@@ -6468,6 +6468,17 @@ public final class LocalAgentHost: ObservableObject {
                     self.state = .failed(message)
                     continue
                 }
+                if method == "usage.request.metrics" {
+                    if let id = params["sessionId"] as? String,
+                       self.resolveAddress(id) != nil,
+                       let input = Self.nonnegativeUsageCount(params["inputTokens"]) {
+                        var metrics = self.telemetryBySession[id] ?? SessionLiveTelemetry()
+                        metrics.latestRequestInputTokens = input
+                        metrics.latestRequestModel = params["model"] as? String
+                        if metrics != self.telemetryBySession[id] { self.telemetryBySession[id] = metrics }
+                    }
+                    continue
+                }
                 if method == "plugins.progress" {
                     if let detail = params["detail"] as? String, !detail.isEmpty {
                         self.pluginInstallStage = detail

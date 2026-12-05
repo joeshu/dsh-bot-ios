@@ -1002,7 +1002,7 @@ public struct ModelPickerSheet: View {
                     if !currentModel.isEmpty || !initialModel.isEmpty {
                         LabeledContent("当前模型", value: currentModel.isEmpty ? initialModel : currentModel)
                     }
-                    Text("这里选的模型只用于本话题。全局默认请到模型服务设置。")
+                    Text("运行中也可选择。已发出的请求继续完成，新选择用于本话题后续请求。全局默认请到模型服务设置。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if bindingModel { ProgressView("正在保存本话题的模型…") }

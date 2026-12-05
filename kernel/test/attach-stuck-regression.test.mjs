@@ -41,15 +41,8 @@ test('ATTACH-REG-2: ChatComposerBarView.presentAttachmentPicker clears focus, yi
   assert.doesNotMatch(cb, /\.fileImporter\s*\(/, 'ChatComposerBarView must not introduce .fileImporter(');
 });
 
-test('ATTACH-REG-3: IntentRecommendationBar avoids nesting ViewThatFits inside DSGlassContainer (iOS 26 GlassEffectContainer)', () => {
-  const st = readUI('SessionToolsDrawerView.swift');
-  const start = st.indexOf('public struct IntentRecommendationBar');
-  assert.notEqual(start, -1, 'IntentRecommendationBar must exist');
-  const end = st.indexOf('public struct SessionToolsDrawerView', start);
-  assert.notEqual(end, -1, 'SessionToolsDrawerView must follow IntentRecommendationBar');
-  const block = st.slice(start, end);
-
-  assert.doesNotMatch(block, /ViewThatFits\s*\(/, 'IntentRecommendationBar must not nest ViewThatFits inside DSGlassContainer');
-  assert.match(block, /ScrollView\(\.horizontal,\s*showsIndicators:\s*false\)/, 'IntentRecommendationBar must use a single horizontal ScrollView');
-  assert.match(block, /DSGlassContainer\(/, 'IntentRecommendationBar must preserve DSGlassContainer for Liquid Glass chips');
+test('ATTACH-REG-3: tool recommendations stay in the drawer without nested adaptive glass layouts', () => {
+  const st = readFileSync(join(repoRoot, 'ios/Sources/UI/SessionToolsDrawerView.swift'), 'utf8');
+  assert.match(st, /recommendedPackages/);
+  assert.doesNotMatch(st, /ViewThatFits\s*\(/);
 });

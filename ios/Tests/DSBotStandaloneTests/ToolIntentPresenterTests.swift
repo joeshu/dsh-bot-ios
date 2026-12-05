@@ -39,6 +39,33 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(pyPres.outcomeSummary, "通过 · 400ms")
     }
 
+    func testPurposeIsDecodedAndCacheTracksResultChanges() {
+        var activity = DSHToolActivity(
+            id: "purpose", callId: "purpose-call", sessionId: "s1", turnId: "t1",
+            toolName: "python_exec", phase: "running",
+            arguments: #"{"purpose":"检查 \"migu.py\" 的路径拼接","code":"assert True"}"#,
+            result: "", timestamp: .distantPast
+        )
+        XCTAssertTrue(ToolIntentPresenter.present(activity).title.contains("migu.py"))
+        XCTAssertTrue(ToolIntentPresenter.present(activity).title.contains("路径拼接"))
+        activity.phase = "failed"
+        activity.result = "Error: path mismatch"
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: path mismatch")
+        activity.result = "Error: another failure"
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: another failure")
+        ToolIntentPresenter.clearCache()
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: another failure")
+    }
+
+    func testLongReadOutcomeUsesBoundedPreview() {
+        let activity = DSHToolActivity(
+            id: "long-read", callId: "long-read-call", sessionId: "s1", turnId: "t1",
+            toolName: "read", phase: "completed", arguments: "{}",
+            result: String(repeating: "line\n", count: 100_000), timestamp: .distantPast
+        )
+        XCTAssertTrue(ToolIntentPresenter.present(activity).outcomeSummary?.hasPrefix("预览 ") == true)
+    }
+
     func testOversizedPayloadRemainsStrictlyBounded() {
         let huge = "{\"path\":\"files/big.py\",\"data\":\"" + String(repeating: "x", count: 100_000) + "\"}"
         let activity = DSHToolActivity(

@@ -361,6 +361,8 @@ public struct DSHApprovalAudit: Identifiable, Equatable {
 }
 
 public struct SessionLiveTelemetry: Equatable, Sendable {
+    public var latestRequestInputTokens: Int?
+    public var latestRequestModel: String?
     public var inputTokens: Int = 0
     public var cacheReadTokens: Int = 0
     public var outputTokens: Int = 0

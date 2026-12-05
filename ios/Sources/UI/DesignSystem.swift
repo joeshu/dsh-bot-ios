@@ -558,6 +558,7 @@ public struct DSMarkdownText: View, Equatable {
     }
 
     public static func clearRenderCache() {
+        ToolIntentPresenter.clearCache()
         DSMarkdownBlockCache.shared.removeAll()
         DSMarkdownSegmentCache.shared.removeAll()
     }

@@ -11,70 +11,6 @@ struct SessionToolItem: Identifiable, Equatable, Sendable {
     var id: String { toolID }
 }
 
-/// Progressive-disclosure Top-3 intent recommendation bar floating 8 pt above the Chat composer.
-/// Automatically hides when no high-confidence match exists or the user is drafting a long message.
-public struct IntentRecommendationBar: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let chips: [CapabilityRecommendationChip]
-    let installingIDs: Set<String>
-    let onTapChip: (CapabilityRecommendationChip) -> Void
-    let onDismiss: () -> Void
-
-    public init(
-        chips: [CapabilityRecommendationChip],
-        installingIDs: Set<String>,
-        onTapChip: @escaping (CapabilityRecommendationChip) -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.chips = Array(chips.prefix(3))
-        self.installingIDs = installingIDs
-        self.onTapChip = onTapChip
-        self.onDismiss = onDismiss
-    }
-
-    public var body: some View {
-        if !chips.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                DSGlassContainer(spacing: DS.Space.s8) {
-                    chipRow
-                }
-                .padding(.horizontal, DS.Space.s16)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.bottom, DS.Space.s8)
-            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-        }
-    }
-
-    private var chipRow: some View {
-        HStack(spacing: DS.Space.s8) {
-            ForEach(chips) { chip in
-                let isInstalling = installingIDs.contains(chip.id)
-                DSActionButton(
-                    "+ \(chip.toolName)",
-                    icon: isInstalling ? nil : "sparkles",
-                    variant: .chip,
-                    isLoading: isInstalling
-                ) {
-                    onTapChip(chip)
-                }
-                .accessibilityLabel("推荐装载 \(chip.toolName)，\(chip.subtitle)")
-            }
-            Button {
-                DSHaptics.impact(.soft)
-                onDismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44)
-            }
-            .dsLiquidGlass(in: Circle())
-            .accessibilityLabel("收起工具推荐")
-        }
-    }
-}
-
 /// Shows actual registrations and the signed package catalog scoped to this topic.
 public struct SessionToolsDrawerView: View {
     @ObservedObject var host: LocalAgentHost
@@ -112,6 +48,11 @@ public struct SessionToolsDrawerView: View {
                 || $0.description.localizedStandardContains(term)
                 || $0.category.localizedStandardContains(term)
         }
+    }
+
+    private var recommendedPackages: [LocalAgentHost.ProvisionerPackage] {
+        let names = Set(host.recommendedCapabilities(prompt: query).map(\.toolName))
+        return Array(packages.filter { names.contains($0.name) }.prefix(3))
     }
 
     private var provisionerScopeLoaded: Bool {
@@ -180,6 +121,11 @@ public struct SessionToolsDrawerView: View {
                     .padding(.vertical, 4)
                 }
 
+                if !recommendedPackages.isEmpty {
+                    Section("推荐工具 · 点按后安装") {
+                        ForEach(recommendedPackages) { package in packageRow(package) }
+                    }
+                }
                 Section {
                     if host.provisionerReadiness?.sessionId != sessionId && !isLoading {
                         Label("正在读取运行时签名目录…", systemImage: "arrow.triangle.2.circlepath")
@@ -188,7 +134,9 @@ public struct SessionToolsDrawerView: View {
                         Text(query.isEmpty ? "签名目录暂未提供可装配包。" : "没有匹配的签名包。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    ForEach(packages) { package in
+                    ForEach(packages.filter { package in
+                        !recommendedPackages.contains(where: { $0.name == package.name })
+                    }) { package in
                         packageRow(package)
                     }
                 } header: {

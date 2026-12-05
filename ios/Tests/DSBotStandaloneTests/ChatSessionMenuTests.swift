@@ -33,7 +33,7 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertEqual(ChatSessionMenu.entry(.export, in: privateChat)?.subtitle, "导出前需再次确认")
         XCTAssertNotNil(ChatSessionMenu.entry(.lock, in: privateChat))
         let busy = context(busy: true)
-        for action in [ChatSessionAction.attachFile, .model, .compact, .clear, .rewind] {
+        for action in [ChatSessionAction.attachFile, .compact, .clear, .rewind] {
             XCTAssertEqual(ChatSessionMenu.entry(action, in: busy)?.enabled, false)
         }
         XCTAssertEqual(ChatSessionMenu.entry(.editBot, in: context(botBusy: true))?.enabled, false)
@@ -91,7 +91,8 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertNil(ChatSessionMenu.entry(.tasks, in: context(privateChat: true)))
         XCTAssertEqual(ChatSessionMenu.entry(.tasks, in: context())?.scope, "当前 Bot")
         XCTAssertEqual(ChatSessionMenu.entry(.search, in: context())?.scope, "当前话题")
-        XCTAssertNotNil(ChatSessionMenu.entry(.model, in: context(busy: true))?.disabledReason)
+        XCTAssertNil(ChatSessionMenu.entry(.model, in: context(busy: true))?.disabledReason)
+        XCTAssertEqual(ChatSessionMenu.entry(.model, in: context(busy: true))?.enabled, true)
         XCTAssertNil(ChatSessionMenu.entry(.model, in: context())?.disabledReason)
         XCTAssertEqual(ChatSessionMenu.entry(.editBot, in: context())?.scope, "此 Bot 默认")
         XCTAssertEqual(ChatSessionMenu.entry(.search, in: context(hasHistory: false))?.enabled, true,
