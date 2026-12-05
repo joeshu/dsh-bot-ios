@@ -83,7 +83,7 @@ final class ToolIntentPresenterTests: XCTestCase {
         let activity = DSHToolActivity(
             id: "ptc-purpose", callId: "ptc-call", sessionId: "s1", turnId: "t1",
             toolName: "run_code", phase: "running",
-            arguments: #"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"#,
+            arguments: ##"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"##,
             result: "", timestamp: .distantPast
         )
         XCTAssertEqual(ToolIntentPresenter.present(activity).title, "正在检查 migu.py 的 URL 拼接")
