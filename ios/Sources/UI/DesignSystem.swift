@@ -1890,15 +1890,28 @@ private struct DSElevationModifier: ViewModifier {
     let level: DSElevationLevel
 
     func body(content: Content) -> some View {
+        // Keep the content in one structural branch. The composer changes this
+        // level when it gains focus; branching around content destroys/recreates
+        // the text input while UIKit is making it first responder.
+        content.shadow(color: DS.Color.shadowAmbient.opacity(level == .flat ? 0 : 1),
+                       radius: shadowRadius, y: shadowOffset)
+    }
+
+    private var shadowRadius: CGFloat {
         switch level {
-        case .flat:
-            content
-        case .card:
-            content.shadow(color: DS.Color.shadowAmbient, radius: 4, y: 1.5)
-        case .floating:
-            content.shadow(color: DS.Color.shadowAmbient, radius: 10, y: 3)
-        case .dock:
-            content.shadow(color: DS.Color.shadowAmbient, radius: 16, y: 5)
+        case .flat: return 0
+        case .card: return 4
+        case .floating: return 10
+        case .dock: return 16
+        }
+    }
+
+    private var shadowOffset: CGFloat {
+        switch level {
+        case .flat: return 0
+        case .card: return 1.5
+        case .floating: return 3
+        case .dock: return 5
         }
     }
 }

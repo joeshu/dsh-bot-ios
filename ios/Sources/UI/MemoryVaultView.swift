@@ -28,6 +28,8 @@ public struct MemoryVaultView: View {
     }
 
     @State private var journal: [Record] = []
+    @State private var journalBotId: String?
+    @State private var reloadGeneration = UUID()
     @State private var legacy: [Record] = []
     @State private var showsLegacy = false
     @State private var status = ""
@@ -55,7 +57,8 @@ public struct MemoryVaultView: View {
     }
 
     private var filteredJournal: [Record] {
-        journal.filter { row in
+        guard journalBotId == activeBotId else { return [] }
+        return journal.filter { row in
             let matchesLayer = layerFilter == "all" || row.layer == layerFilter
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let matchesSearch = q.isEmpty || row.title.lowercased().contains(q) || row.content.lowercased().contains(q)
@@ -66,6 +69,7 @@ public struct MemoryVaultView: View {
     public var body: some View {
         List {
             KnowledgeBaseAndTimelineSection(host: host, botId: activeBotId)
+                .id(activeBotId)
             if allowsSwitchingBot && publicBots.count > 1 {
                 Section("选择智能体记忆空间") {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -75,7 +79,6 @@ public struct MemoryVaultView: View {
                                 Button {
                                     activeBotId = bot.id
                                     DSHaptics.impact(.light)
-                                    Task { await reload() }
                                 } label: {
                                     HStack(spacing: 6) {
                                         Circle()
@@ -124,7 +127,8 @@ public struct MemoryVaultView: View {
                             memoryRow(row)
                             Spacer()
                             Button("撤销", role: .destructive) {
-                                Task { await mutate("memory.undo", id: row.id) }
+                                let targetBot = activeBotId
+                                Task { await mutate("memory.undo", id: row.id, botId: targetBot) }
                             }
                             .buttonStyle(.bordered)
                             .font(.caption)
@@ -158,7 +162,10 @@ public struct MemoryVaultView: View {
                         HStack {
                             memoryRow(row)
                             Spacer()
-                            Button("分配给当前 Bot") { Task { await mutate("memory.assign", id: row.id) } }
+                            Button("分配给当前 Bot") {
+                                let targetBot = activeBotId
+                                Task { await mutate("memory.assign", id: row.id, botId: targetBot) }
+                            }
                                 .buttonStyle(.bordered)
                                 .font(.caption)
                         }
@@ -248,25 +255,39 @@ public struct MemoryVaultView: View {
         }
     }
 
-    private func mutate(_ method: String, id: String) async {
+    private func mutate(_ method: String, id: String, botId: String) async {
         do {
             guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-            let result = try await rpc.request(method, params: ["botId": activeBotId, "journalId": id])
+            let result = try await rpc.request(method, params: ["botId": botId, "journalId": id])
+            guard activeBotId == botId else { return }
             status = (result["assigned"] as? Bool == true || result["undone"] as? Bool == true) ? "" : "这条记忆已变更。"
             await reload()
-        } catch { status = error.localizedDescription }
+        } catch {
+            if activeBotId == botId { status = error.localizedDescription }
+        }
     }
 
     private func reload() async {
+        let targetBot = activeBotId
+        let generation = UUID()
+        reloadGeneration = generation
         do {
             guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-            let current = try await rpc.request("memory.journal", params: ["botId": activeBotId])
+            let current = try await rpc.request("memory.journal", params: ["botId": targetBot])
+            guard !Task.isCancelled, reloadGeneration == generation, activeBotId == targetBot else { return }
             journal = (current["records"] as? [[String: Any]] ?? []).compactMap(Record.init)
+            journalBotId = targetBot
             if showsLegacy {
                 let previous = try await rpc.request("memory.legacy")
-                if showsLegacy { legacy = (previous["records"] as? [[String: Any]] ?? []).compactMap(Record.init) }
+                if !Task.isCancelled, reloadGeneration == generation, activeBotId == targetBot, showsLegacy {
+                    legacy = (previous["records"] as? [[String: Any]] ?? []).compactMap(Record.init)
+                }
             }
-        } catch { status = error.localizedDescription }
+        } catch {
+            if !Task.isCancelled, reloadGeneration == generation, activeBotId == targetBot {
+                status = error.localizedDescription
+            }
+        }
     }
 }
 

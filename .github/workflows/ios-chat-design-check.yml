@@ -3,6 +3,13 @@ name: iOS Chat Design Checks
 on:
   push:
     branches: [codex/bot-conversation-design]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'kernel/**'
+      - 'scripts/**'
+      - '.github/workflows/ios-chat-design-check.yml'
   workflow_dispatch:
 
 permissions:
@@ -109,6 +116,13 @@ jobs:
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ChatDesignTests.xcresult" \
             -only-testing:DSBotStandaloneTests/ChatPresentationContinuityTests \
             -only-testing:DSBotStandaloneTests/ChatLayoutSnapshotsTests \
+            -only-testing:DSBotStandaloneTests/ComposerElevationIdentityTests \
+            -only-testing:DSBotStandaloneTests/ProviderMutationFailureTests \
+            -only-testing:DSBotStandaloneTests/GlobalPulseActivityTests \
+            -only-testing:DSBotStandaloneTests/JobOutputBufferTests \
+            -only-testing:DSBotStandaloneTests/WorkspacePageAuditTests \
+            -only-testing:DSBotStandaloneTests/OrganizerPageTests \
+            -only-testing:DSBotStandaloneTests/PrivacyBridgeFailureTests \
             -only-testing:DSBotStandaloneTests/ChatPresentationProjectionTests \
             -only-testing:DSBotStandaloneTests/ChatSessionMenuTests \
             -only-testing:DSBotStandaloneTests/ChatStreamLedgerTests \

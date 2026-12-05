@@ -316,6 +316,7 @@ public struct GroupWorkspaceSheet: View {
     @State private var goalTitle = "未设定群目标"
     @State private var newGoalInput = ""
     @State private var status = ""
+    @State private var isMutating = false
 
     public init(host: LocalAgentHost, groupId: String) {
         self.host = host
@@ -340,14 +341,8 @@ public struct GroupWorkspaceSheet: View {
                         Button("保存") {
                             let g = newGoalInput.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !g.isEmpty else { return }
-                            newGoalInput = ""
-                            Task {
-                                do {
-                                    guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-                                    _ = try await rpc.request("group.goal.set", params: ["groupId": groupId, "title": g])
-                                    status = ""
-                                    await reload()
-                                } catch { status = error.localizedDescription }
+                            mutate("group.goal.set", params: ["groupId": groupId, "title": g]) {
+                                newGoalInput = ""
                             }
                         }
                         .buttonStyle(.borderedProminent)
@@ -362,14 +357,8 @@ public struct GroupWorkspaceSheet: View {
                         Button("添加") {
                             let t = newTodoText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !t.isEmpty else { return }
-                            newTodoText = ""
-                            Task {
-                                do {
-                                    guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
-                                    _ = try await rpc.request("group.todo.add", params: ["groupId": groupId, "text": t])
-                                    status = ""
-                                    await reload()
-                                } catch { status = error.localizedDescription }
+                            mutate("group.todo.add", params: ["groupId": groupId, "text": t]) {
+                                newTodoText = ""
                             }
                         }
                         .buttonStyle(.bordered)
@@ -391,20 +380,12 @@ public struct GroupWorkspaceSheet: View {
                         }
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            Task {
-                                _ = try? await host.rpc()?.request("group.todo.toggle", params: ["groupId": groupId, "id": todo.id, "done": !todo.done])
-                                DSHaptics.impact(.light)
-                                await reload()
-                            }
+                            mutate("group.todo.toggle", params: ["groupId": groupId, "id": todo.id, "done": !todo.done])
                         }
                     }
                     if todos.contains(where: { $0.done }) {
                         Button("清空已完成待办", role: .destructive) {
-                            Task {
-                                _ = try? await host.rpc()?.request("group.todo.clearCompleted", params: ["groupId": groupId])
-                                DSHaptics.impact(.light)
-                                await reload()
-                            }
+                            mutate("group.todo.clearCompleted", params: ["groupId": groupId])
                         }
                     }
                 }
@@ -413,6 +394,7 @@ public struct GroupWorkspaceSheet: View {
                 }
             }
             .navigationTitle("群协作面板 (/goal)")
+            .disabled(isMutating)
             .navigationBarTitleDisplayMode(.inline)
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await reload() }
@@ -425,16 +407,36 @@ public struct GroupWorkspaceSheet: View {
         }
     }
 
+    private func mutate(_ method: String, params: [String: Any], onSaved: @escaping () -> Void = {}) {
+        guard !isMutating else { return }
+        isMutating = true
+        Task { @MainActor in
+            defer { isMutating = false }
+            do {
+                guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
+                _ = try await rpc.request(method, params: params)
+                onSaved()
+                status = ""
+                await reload()
+            } catch { status = "操作失败，输入内容已保留：\(error.localizedDescription)" }
+        }
+    }
+
     private func reload() async {
-        guard let res = try? await host.rpc()?.request("group.state", params: ["groupId": groupId]) else { return }
-        if let goal = res["goal"] as? [String: Any], let title = goal["title"] as? String {
-            goalTitle = title
-        }
-        let rawTodos = res["todos"] as? [[String: Any]] ?? []
-        todos = rawTodos.compactMap { d in
-            guard let id = d["id"] as? String, let text = d["text"] as? String else { return nil }
-            return (id: id, text: text, done: d["done"] as? Bool ?? false)
-        }
+        do {
+            guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
+            let res = try await rpc.request("group.state", params: ["groupId": groupId])
+            try Task.checkCancellation()
+            if let goal = res["goal"] as? [String: Any], let title = goal["title"] as? String {
+                goalTitle = title
+            }
+            let rawTodos = res["todos"] as? [[String: Any]] ?? []
+            todos = rawTodos.compactMap { d in
+                guard let id = d["id"] as? String, let text = d["text"] as? String else { return nil }
+                return (id: id, text: text, done: d["done"] as? Bool ?? false)
+            }
+        } catch is CancellationError {
+        } catch { status = "读取群协作状态失败：\(error.localizedDescription)" }
     }
 }
 

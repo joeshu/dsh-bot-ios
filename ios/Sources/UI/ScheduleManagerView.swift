@@ -169,8 +169,8 @@ public struct ScheduleManagerView: View {
             try Task.checkCancellation()
             guard generation == host.runtimeGeneration else { return }
             guard response["found"] as? Bool == true else {
-                errorMessage = "任务已变化，或不属于当前 Bot。请刷新后重试。"
                 await reload()
+                errorMessage = "任务已变化，或不属于当前 Bot。请核对刷新后的列表再重试。"
                 return
             }
             errorMessage = ""
@@ -308,8 +308,9 @@ private struct ScheduleTaskEditorView: View {
         }
         .navigationTitle("编辑定时任务")
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(isSaving)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(isSaving) }
             ToolbarItem(placement: .confirmationAction) {
                 Button {
                     Task { await save() }
@@ -323,11 +324,12 @@ private struct ScheduleTaskEditorView: View {
     }
 
     private func save() async {
-        guard !taskID.isEmpty else { return }
+        guard !taskID.isEmpty, !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
         do {
             guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
+            let generation = host.runtimeGeneration
             var params: [String: Any] = [
                 "botId": botId, "id": taskID, "action": "update",
                 "title": title, "prompt": prompt,
@@ -335,6 +337,11 @@ private struct ScheduleTaskEditorView: View {
             if isRRule, rrule != (task["rrule"] as? String ?? "") { params["rrule"] = rrule }
             if let updatedAt = task["updatedAt"] as? String { params["expectedUpdatedAt"] = updatedAt }
             let response = try await rpc.request("schedule.edit", params: params, timeoutSeconds: 30)
+            try Task.checkCancellation()
+            guard generation == host.runtimeGeneration else {
+                errorMessage = "运行环境已重启，已保留编辑内容；请刷新后核对保存结果。"
+                return
+            }
             guard response["found"] as? Bool == true else {
                 errorMessage = "任务已在其他位置更新，已保留本次编辑内容；请取消后刷新再编辑。"
                 return
@@ -428,7 +435,7 @@ private struct ScheduleDeliveryHistoryView: View {
     }
 
     private func load(before: String?) async {
-        guard !taskID.isEmpty else { return }
+        guard !taskID.isEmpty, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         do {

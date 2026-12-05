@@ -1,6 +1,19 @@
 // DS-Bot output preview: designed from the chat result and numbered file preview contracts.
 import Foundation
 
+/// Keep the Jobs screen bounded even when it polls a long-running worker for
+/// hours. The runtime's retained window does not bound a client's accumulated log.
+struct JobOutputBuffer {
+    private(set) var text = ""
+    private(set) var lossy = false
+
+    mutating func append(_ delta: String, remoteLoss: Bool) {
+        let cut = OutputCut(text + delta)
+        text = cut.full
+        lossy = lossy || remoteLoss || cut.clipped
+    }
+}
+
 /// A bounded view of the end of an output. The underlying output is not changed.
 struct OutputCut: Equatable, Sendable {
     static let expandedByteLimit = 50_000

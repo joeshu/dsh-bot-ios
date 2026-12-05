@@ -50,6 +50,10 @@ public struct KnowledgeBaseAndTimelineSection: View {
     @State private var editingMemory: LongTermMemoryEntry?
     @State private var editContent = ""
     @State private var statusBanner: String?
+    @State private var isSavingDocument = false
+    @State private var isSavingMemory = false
+    @State private var queryGeneration = UUID()
+    @State private var reloadGeneration = UUID()
 
     public init(host: LocalAgentHost, botId: String) {
         self.host = host
@@ -82,8 +86,10 @@ public struct KnowledgeBaseAndTimelineSection: View {
                         .swipeActions(edge: .trailing) {
                             Button(role: .destructive) {
                                 Task {
-                                    await host.forgetLongTermMemory(id: mem.id)
-                                    await reload()
+                                    do {
+                                        try await host.forgetLongTermMemory(id: mem.id)
+                                        await reload()
+                                    } catch { statusBanner = "遗忘失败：\(error.localizedDescription)" }
                                 }
                             } label: { Label("遗忘", systemImage: "trash") }
 
@@ -101,9 +107,9 @@ public struct KnowledgeBaseAndTimelineSection: View {
             Section("知识库 RAG（Markdown / PDF / 纯文本 · \(docs.count) 篇）") {
                 HStack(spacing: DS.Space.s8) {
                     TextField("向知识库检索引用片段…", text: $ragQuery)
-                        .onSubmit { Task { citations = await host.queryKnowledgeRAG(query: ragQuery) } }
+                        .onSubmit { searchKnowledge() }
                     DSActionButton("检索", variant: .chip) {
-                        Task { citations = await host.queryKnowledgeRAG(query: ragQuery) }
+                        searchKnowledge()
                     }
                 }
 
@@ -132,8 +138,10 @@ public struct KnowledgeBaseAndTimelineSection: View {
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             Task {
-                                await host.deleteKnowledgeDoc(docId: doc.id)
-                                await reload()
+                                do {
+                                    try await host.deleteKnowledgeDoc(docId: doc.id)
+                                    await reload()
+                                } catch { statusBanner = "删除失败：\(error.localizedDescription)" }
                             }
                         } label: { Label("删除", systemImage: "trash") }
                     }
@@ -180,52 +188,99 @@ public struct KnowledgeBaseAndTimelineSection: View {
                     }
                     TextEditor(text: $newDocContent)
                         .frame(minHeight: 160)
+                    if let statusBanner { Text(statusBanner).font(.caption) }
                 }
+                .disabled(isSavingDocument)
                 .navigationTitle("入库知识文档")
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { showIngestSheet = false } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { showIngestSheet = false }.disabled(isSavingDocument) }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("分块索引") {
+                            guard !isSavingDocument else { return }
+                            let title = newDocTitle
+                            let kind = newDocKind
+                            let content = newDocContent
+                            isSavingDocument = true
                             Task {
-                                await host.ingestKnowledgeDoc(title: newDocTitle, kind: newDocKind, content: newDocContent)
-                                newDocTitle = ""; newDocContent = ""
-                                showIngestSheet = false
-                                await reload()
-                                statusBanner = "已完成分块并写入知识库索引"
-                                DSHaptics.notify(.success)
+                                defer { isSavingDocument = false }
+                                do {
+                                    try await host.ingestKnowledgeDoc(title: title, kind: kind, content: content)
+                                    newDocTitle = ""; newDocContent = ""
+                                    showIngestSheet = false
+                                    await reload()
+                                    statusBanner = "已完成分块并写入知识库索引"
+                                    DSHaptics.notify(.success)
+                                } catch { statusBanner = "入库失败：\(error.localizedDescription)" }
                             }
                         }
+                        .disabled(isSavingDocument || newDocTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || newDocContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
+            .interactiveDismissDisabled(isSavingDocument)
         }
         .sheet(item: $editingMemory) { mem in
             NavigationStack {
                 Form {
                     TextEditor(text: $editContent).frame(minHeight: 140)
+                        .disabled(isSavingMemory)
+                    if let statusBanner { Text(statusBanner).font(.caption) }
                 }
                 .navigationTitle("编辑记忆：\(mem.title)")
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editingMemory = nil } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editingMemory = nil }.disabled(isSavingMemory) }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存") {
+                            guard !isSavingMemory else { return }
+                            let content = editContent
+                            isSavingMemory = true
                             Task {
-                                await host.updateLongTermMemory(id: mem.id, content: editContent)
-                                editingMemory = nil
-                                await reload()
+                                defer { isSavingMemory = false }
+                                do {
+                                    try await host.updateLongTermMemory(id: mem.id, content: content)
+                                    editingMemory = nil
+                                    await reload()
+                                } catch { statusBanner = "保存失败：\(error.localizedDescription)" }
                             }
                         }
+                        .disabled(isSavingMemory)
                     }
                 }
             }
+            .interactiveDismissDisabled(isSavingMemory)
         }
-        .task { await reload() }
+        .task(id: botId) { await reload() }
+        .onChange(of: ragQuery) { _ in
+            queryGeneration = UUID()
+            citations = []
+        }
+    }
+
+    private func searchKnowledge() {
+        let query = ragQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generation = UUID()
+        queryGeneration = generation
+        citations = []
+        guard !query.isEmpty else { return }
+        Task {
+            let results = await host.queryKnowledgeRAG(query: query)
+            guard queryGeneration == generation else { return }
+            citations = results
+        }
     }
 
     private func reload() async {
-        memories = await host.listLongTermMemories(botId: botId)
-        timeline = await host.fetchMemoryTimeline(botId: botId)
-        docs = await host.listKnowledgeDocs()
+        let targetBot = botId
+        let generation = UUID()
+        reloadGeneration = generation
+        let nextMemories = await host.listLongTermMemories(botId: targetBot)
+        let nextTimeline = await host.fetchMemoryTimeline(botId: targetBot)
+        let nextDocs = await host.listKnowledgeDocs()
+        guard !Task.isCancelled, reloadGeneration == generation, botId == targetBot else { return }
+        memories = nextMemories
+        timeline = nextTimeline
+        docs = nextDocs
     }
 
     private func timelineIcon(_ type: String) -> String {

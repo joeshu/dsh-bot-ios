@@ -1079,6 +1079,7 @@ private struct EditProviderProfileSheet: View {
     @State private var apiBaseURL: String
     @State private var defaultModel: String
     @State private var supportsTools: Bool
+    @State private var validationError: String?
 
     init(profile: ProviderProfile, host: LocalAgentHost, onSave: @escaping (ProviderProfile) -> Void) {
         self.profile = profile
@@ -1109,6 +1110,9 @@ private struct EditProviderProfileSheet: View {
                 } header: {
                     settingsSectionHeader("端点档案信息")
                 }
+                if let validationError {
+                    Section { Text(validationError).foregroundStyle(.red) }
+                }
             }
             .scrollContentBackground(.hidden)
             .background(DS.Color.surfaceGrouped)
@@ -1123,6 +1127,14 @@ private struct EditProviderProfileSheet: View {
                         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         let cleanURL = apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !cleanName.isEmpty, !cleanURL.isEmpty else { return }
+                        guard (try? ModelProvider(cleanURL)) != nil else {
+                            validationError = "请输入有效的 HTTP 或 HTTPS 服务地址，不含用户名或密码。"
+                            return
+                        }
+                        guard !defaultModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            validationError = "请填写或选择默认模型。"
+                            return
+                        }
                         onSave(ProviderProfile(
                             id: profile.id,
                             name: cleanName,
@@ -1421,9 +1433,14 @@ public struct RuntimeDiagnosticsAndBackupView: View {
             status = "正在备份并修复 iSH Linux 根文件系统…"
             Task {
                 defer { isMigratingRootfs = false }
-                _ = try? await ISHRootfsStore.shared.migrateOrResetRootfs(strategy: .backupAndReplace)
-                status = "已完成 iSH Linux 根文件系统备份与修复流程。"
-                DSHaptics.notify(.success)
+                do {
+                    _ = try await ISHRootfsStore.shared.migrateOrResetRootfs(strategy: .backupAndReplace)
+                    status = "已完成 iSH Linux 根文件系统备份与修复流程。"
+                    DSHaptics.notify(.success)
+                } catch {
+                    status = "iSH Linux 根文件系统修复未完成：\(SecretRedactor.redactCommonTokens(error.localizedDescription))"
+                    DSHaptics.notify(.error)
+                }
             }
         case .resetCrashCounter:
             safeModeGuard.resetCrashCounter()

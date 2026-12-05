@@ -77,7 +77,7 @@ public struct IntentRecommendationBar: View {
 
 /// Shows actual registrations and the signed package catalog scoped to this topic.
 public struct SessionToolsDrawerView: View {
-    let host: LocalAgentHost
+    @ObservedObject var host: LocalAgentHost
     let sessionId: String
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""

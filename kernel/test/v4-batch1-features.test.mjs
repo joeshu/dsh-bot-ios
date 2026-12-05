@@ -188,7 +188,11 @@ test('Batch1-Audit: All 4 new SwiftUI views are wired (0 orphans), Keychain-only
 
   // ProviderSettingsView must store secrets via KeychainBridge and never UserDefaults
   const provUI = read('ios/Sources/UI/ProviderSettingsView.swift')
-  assert.ok(provUI.includes('keychain.setSecret('))
+  assert.ok(provUI.includes('try host.saveProviderAPIKey('), 'Provider UI must propagate Keychain persistence failures')
+  const providerHost = read('ios/Sources/Runtime/LocalAgentHost.swift')
+  const saveKey = providerHost.slice(providerHost.indexOf('public func saveProviderAPIKey('), providerHost.indexOf('public func hasProviderAPIKey('))
+  assert.ok(saveKey.includes('try keychain.setSecret('), 'Provider key writes must go through KeychainBridge')
+  assert.ok(saveKey.includes('try keychain.saveModelKey('), 'Endpoint credential writes must also go through KeychainBridge')
   assert.ok(provUI.includes('SecretRedactor.redactCommonTokens'))
   assert.ok(!provUI.includes('UserDefaults'))
 
