@@ -113,6 +113,7 @@ struct ChatSessionQuickPalette: View {
                     .foregroundStyle(DS.Color.accent)
                 Text("指令 · 继续输入筛选")
                     .dsFont(.intentTitle)
+                    .lineLimit(1)
                     .foregroundStyle(DS.Color.inkPrimary)
                     .accessibilityAddTraits(.isHeader)
             }
@@ -156,79 +157,6 @@ struct ChatSessionQuickPalette: View {
         .padding(.leading, DS.Space.md)
         .padding(.trailing, DS.Space.xs)
         .frame(height: 44)
-    }
-
-    private var quickStatusStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DS.Space.xs) {
-                Button {
-                    DSHaptics.impact(.soft)
-                    onSelect(.plan)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "list.bullet.clipboard")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(planEnabled ? "计划: 开" : "计划: 关")
-                            .dsFont(.captionSemibold)
-                    }
-                    .foregroundStyle(planEnabled ? DS.Color.onAccent : DS.Color.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(minHeight: 28)
-                    .background(planEnabled ? DS.Color.accent : DS.Color.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    if onQuickSelectPermission != nil {
-                        activeDrilldown = .permission
-                    } else {
-                        onSelect(.settings)
-                    }
-                    DSHaptics.impact(.soft)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "shield.lefthalf.filled")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text(permissionModeLabel)
-                            .dsFont(.navMeta)
-                    }
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .frame(minHeight: 28)
-                    .background(DS.Color.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, DS.Space.sm)
-        }
-        .padding(.bottom, DS.Space.xs)
-    }
-
-    private var categoryChipsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DS.Space.xs) {
-                ForEach(ChatSessionMenu.SpotlightCategory.allCases) { cat in
-                    let selected = (cat == activeCategory)
-                    Button {
-                        setCategory(cat)
-                    } label: {
-                        Text(cat.rawValue)
-                            .dsFont(selected ? .captionSemibold : .navMeta)
-                            .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkTertiary)
-                            .padding(.horizontal, 9)
-                            .frame(height: 24)
-                            .background(selected ? DS.Color.accentSoft : Color.clear, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, DS.Space.sm)
-        }
-        .padding(.bottom, DS.Space.xs)
     }
 
     private var rows: some View {

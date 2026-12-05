@@ -46,7 +46,7 @@ extension ChatView {
         .disabled(historyChangeInFlight.contains(activeSessionId))
         .accessibilityLabel("选择会话模型")
         .accessibilityValue(modelName)
-        .accessibilityHint("运行中也可切换；后续模型请求使用新选择")
+        .accessibilityHint("运行中也可选择，下次发送和待发送队列生效；本轮重试保持原模型")
     }
 
     func attachClipboardText() {

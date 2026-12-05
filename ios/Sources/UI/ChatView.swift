@@ -679,6 +679,7 @@ public struct ChatView: View {
             ModelPickerSheet(host: host, sessionId: target, initialModel: selectedModel) { _, newModel in
                 guard activeSessionId == target, composerGeneration == generation, !isLocked else { return }
                 selectedModel = newModel
+                actionStatus = "已选择 \(newModel)，下次发送和待发送队列生效。本轮与重试保持原模型。"
             }
         case .terminal:
             NavigationStack {

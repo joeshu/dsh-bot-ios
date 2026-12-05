@@ -187,6 +187,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
                     groups: groups,
                     onDismiss: {},
                     onSelect: { _ in },
+                    availableHeight: 150,
                     permissionMode: "autoReview",
                     permissionModeLabel: "沙盒免打扰",
                     planEnabled: false,
@@ -197,6 +198,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
                 Color.clear.frame(height: 290) // Simulated iOS keyboard height
             }.background(DS.Color.canvas))
             try await capture(content, name: "spotlight-keyboard-390-\(appearance == .dark ? "dark" : "light")", width: 390, appearance: appearance, typeSize: .large)
+            try await capture(content, name: "spotlight-keyboard-320-AX-\(appearance == .dark ? "dark" : "light")", width: 320, appearance: appearance, typeSize: .accessibility2)
         }
     }
 
