@@ -93,5 +93,5 @@ test('OPT-1, OPT-2, OPT-5: bounded output, layout diagnostics, and version lock 
 
   const projectYml = readFileSync(join(repoRoot, 'ios', 'project.yml'), 'utf8')
   assert.match(projectYml, /MARKETING_VERSION:\s*"2\.6\.37"/)
-  assert.match(projectYml, /CURRENT_PROJECT_VERSION:\s*"91"/)
+  assert.match(projectYml, /CURRENT_PROJECT_VERSION:\s*"92"/)
 })
