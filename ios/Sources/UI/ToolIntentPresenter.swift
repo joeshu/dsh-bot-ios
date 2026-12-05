@@ -41,8 +41,34 @@ public enum ToolIntentPresenter {
 
     // MARK: - 1. Primary Intent Synthesis (Bounded <= 512 UTF-8 bytes)
 
+    private final class IntentBox {
+        let value: IntentPresentation
+        init(_ value: IntentPresentation) { self.value = value }
+    }
+    private static let intentCache: NSCache<NSString, IntentBox> = {
+        let cache = NSCache<NSString, IntentBox>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    public static func clearCache() { intentCache.removeAllObjects() }
+
     public static func present(_ activity: DSHToolActivity) -> IntentPresentation {
-        let boundedArgs = utf8Prefix(activity.arguments, maxBytes: maxIntentArgBytes)
+        // Key construction and synthesis stay bounded even for multi-megabyte tool records.
+        let arguments = utf8Prefix(activity.arguments, maxBytes: maxIntentArgBytes)
+        let result = utf8Prefix(activity.result, maxBytes: maxMicroDiffBytes)
+        let fields = [activity.id, activity.toolName, activity.phase, arguments, result,
+                      utf8Prefix(activity.fileSummary ?? "", maxBytes: 512), activity.formattedDuration ?? ""]
+        let keyData = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
+        let key = keyData.base64EncodedString() as NSString
+        if let cached = intentCache.object(forKey: key) { return cached.value }
+        let value = synthesize(activity, boundedArgs: arguments)
+        intentCache.setObject(IntentBox(value), forKey: key, cost: keyData.count * 3 + 512)
+        return value
+    }
+
+    private static func synthesize(_ activity: DSHToolActivity, boundedArgs: String) -> IntentPresentation {
         let path = resolvePath(activity: activity, boundedArgs: boundedArgs)
         let fileName = path.map { URL(fileURLWithPath: $0).lastPathComponent }
         let lowerTool = activity.toolName.lowercased()
@@ -92,11 +118,15 @@ public enum ToolIntentPresenter {
 
         case "js_eval", "node_exec", "node_job_start":
             icon = "chevron.left.forwardslash.chevron.right"
-            title = isRunning ? "正在运行脚本计算" : "执行脚本计算"
+            let purpose = extractStringField(["purpose", "description", "title", "summary"], from: boundedArgs)
+                ?? "运行 JavaScript 脚本并收集输出"
+            title = isRunning ? "正在：\(purpose)" : purpose
 
         case "terminal_exec", "terminal_session", "terminal_job_start":
             icon = "terminal"
-            if let cmd = extractStringField(["command", "cmd"], from: boundedArgs) {
+            if let purpose = extractStringField(["purpose", "description", "title"], from: boundedArgs) {
+                title = isRunning ? "正在：\(purpose)" : purpose
+            } else if let cmd = extractStringField(["command", "cmd"], from: boundedArgs) {
                 let shortCmd = truncateSingleLine(cmd, limit: 36)
                 title = isRunning ? "正在运行 `\(shortCmd)`" : "执行终端命令 `\(shortCmd)`"
             } else {
@@ -141,7 +171,7 @@ public enum ToolIntentPresenter {
 
         default:
             icon = activity.categoryIcon
-            if let summary = activity.actionSummary, !summary.isEmpty {
+            if let summary = extractStringField(["description", "purpose", "summary", "command"], from: boundedArgs), !summary.isEmpty {
                 title = "\(activity.displayLabel) · \(truncateSingleLine(summary, limit: 32))"
             } else {
                 title = activity.displayLabel
@@ -387,7 +417,7 @@ public enum ToolIntentPresenter {
     // MARK: - Internal Bounded Helpers
 
     public static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
-        guard text.utf8.count > maxBytes else { return text }
+        guard text.utf8.prefix(maxBytes + 1).count > maxBytes else { return text }
         var end = text.startIndex
         var used = 0
         for scalar in text.unicodeScalars {
@@ -406,19 +436,14 @@ public enum ToolIntentPresenter {
 
     private static func extractStringField(_ keys: [String], from boundedArgs: String) -> String? {
         for key in keys {
-            let pattern = "\"\(key)\"\\s*:\\s*\"([^\"]{1,160})\""
-            if let range = boundedArgs.range(of: pattern, options: .regularExpression) {
-                let match = String(boundedArgs[range])
-                if let colon = match.firstIndex(of: ":"),
-                   let firstQuote = match[colon...].firstIndex(of: "\"") {
-                    let afterStart = match.index(after: firstQuote)
-                    if let endQuote = match[afterStart...].firstIndex(of: "\"") {
-                        return String(match[afterStart..<endQuote])
-                            .replacingOccurrences(of: "\\\"", with: "\"")
-                            .replacingOccurrences(of: "\\n", with: " ")
-                    }
-                }
-            }
+            let escapedKey = NSRegularExpression.escapedPattern(for: key)
+            let pattern = "\"\(escapedKey)\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")"
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: boundedArgs, range: NSRange(boundedArgs.startIndex..., in: boundedArgs)),
+                  let range = Range(match.range(at: 1), in: boundedArgs),
+                  let data = String(boundedArgs[range]).data(using: .utf8),
+                  let decoded = try? JSONDecoder().decode(String.self, from: data) else { continue }
+            return truncateSingleLine(decoded, limit: 160)
         }
         return nil
     }
@@ -463,6 +488,18 @@ public enum ToolIntentPresenter {
     }
 
     private static func inferPythonIntent(from boundedArgs: String, isJob: Bool) -> String {
+        if let purpose = extractStringField(["purpose", "description", "title", "summary"], from: boundedArgs),
+           !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return truncateSingleLine(purpose, limit: 64)
+        }
+        // PTC run_code has a fixed external schema: accept its explicit first-line label.
+        let lines = boundedArgs.replacingOccurrences(of: "\\n", with: "\n")
+        if let range = lines.range(of: #"#\s*(?:purpose|目的|用途)\s*[:：]\s*[^\n]+"#, options: [.regularExpression, .caseInsensitive]) {
+            let comment = String(lines[range])
+            if let colon = comment.firstIndex(where: { $0 == ":" || $0 == "：" }) {
+                return truncateSingleLine(String(comment[comment.index(after: colon)...]), limit: 64)
+            }
+        }
         let lower = boundedArgs.lowercased()
         if lower.contains("pytest") || lower.contains("unittest") || lower.contains("assert") {
             return isJob ? "后台 Python 测试任务" : "执行 Python 语法与自检验证"
@@ -473,7 +510,12 @@ public enum ToolIntentPresenter {
         if lower.contains("numpy") || lower.contains("pandas") || lower.contains("statistics") {
             return isJob ? "后台 Python 数据分析" : "执行 Python 数值计算"
         }
-        return isJob ? "运行后台 Python 作业" : "在 Python 沙盒执行脚本"
+        if lower.contains("requests.") || lower.contains("urlopen") { return "用 Python 检查接口响应与网络数据" }
+        if lower.contains("write_text") || lower.contains("write_bytes") { return "用 Python 生成或更新工作区文件" }
+        if lower.contains("read_text") || lower.contains("open(") { return "用 Python 读取并分析文件内容" }
+        if lower.contains("re.search") || lower.contains("re.findall") { return "用 Python 核对文本与正则匹配" }
+        if let symbol = extractFirstCodeSymbol(from: boundedArgs) { return "用 Python 检查 \(symbol) 的实现" }
+        return isJob ? "后台运行 Python 脚本并收集结果" : "运行 Python 脚本并核对输出结果"
     }
 
     private static func outcomeMetric(for activity: DSHToolActivity, state: ChatToolExecutionState) -> String? {
@@ -482,8 +524,12 @@ public enum ToolIntentPresenter {
         case .succeeded:
             let lower = activity.toolName.lowercased()
             if (lower == "read" || lower == "workspace_read"), !activity.result.isEmpty {
-                let lineCount = activity.result.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
-                if lineCount > 1 { parts.append("\(lineCount) 行") }
+                let preview = utf8Prefix(activity.result, maxBytes: maxMicroDiffBytes)
+                let lineCount = preview.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+                if lineCount > 1 {
+                    let truncated = activity.result.utf8.prefix(maxMicroDiffBytes + 1).count > maxMicroDiffBytes
+                    parts.append("\(truncated ? "预览 " : "")\(lineCount) 行")
+                }
             } else if lower == "edit" || lower == "workspace_edit" || lower == "apply_patch" || lower == "patch" {
                 parts.append("已更新")
             } else if lower == "python_exec" || lower == "run_code" {

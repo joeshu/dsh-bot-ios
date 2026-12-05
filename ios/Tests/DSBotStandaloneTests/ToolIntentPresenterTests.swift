@@ -39,6 +39,57 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(pyPres.outcomeSummary, "通过 · 400ms")
     }
 
+    func testPurposeIsDecodedAndCacheTracksResultChanges() {
+        var activity = DSHToolActivity(
+            id: "purpose", callId: "purpose-call", sessionId: "s1", turnId: "t1",
+            toolName: "python_exec", phase: "started",
+            arguments: #"{"purpose":"检查 \"migu.py\" 的路径拼接","code":"assert True"}"#,
+            result: "", timestamp: .distantPast
+        )
+        XCTAssertTrue(ToolIntentPresenter.present(activity).title.contains("migu.py"))
+        XCTAssertTrue(ToolIntentPresenter.present(activity).title.contains("路径拼接"))
+        activity.phase = "failed"
+        activity.result = "Error: path mismatch"
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: path mismatch")
+        activity.result = "Error: another failure"
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: another failure")
+        ToolIntentPresenter.clearCache()
+        XCTAssertEqual(ToolIntentPresenter.present(activity).errorSnippet, "Error: another failure")
+    }
+
+    func testLongReadOutcomeUsesBoundedPreview() {
+        let activity = DSHToolActivity(
+            id: "long-read", callId: "long-read-call", sessionId: "s1", turnId: "t1",
+            toolName: "read", phase: "completed", arguments: "{}",
+            result: String(repeating: "line\n", count: 100_000), timestamp: .distantPast
+        )
+        XCTAssertTrue(ToolIntentPresenter.present(activity).outcomeSummary?.hasPrefix("预览 ") == true)
+    }
+
+    @MainActor
+    func testRequestUsageMapsRuntimeSessionToVisibleTopicAndRejectsUnknownTopics() {
+        let host = LocalAgentHost()
+        host.bots = [BotProfile(id: "main", name: "Test", roleLabel: "Test")]
+        host.recordRequestUsageMetrics(["sessionId": "ios:main", "inputTokens": 1234, "model": "model-a"])
+        XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
+        XCTAssertNil(host.telemetryBySession["ios:main"])
+        host.recordRequestUsageMetrics(["sessionId": "unknown-bot", "inputTokens": 999])
+        XCTAssertNil(host.telemetryBySession["unknown-bot"])
+        host.recordRequestUsageMetrics(["sessionId": "main", "inputTokens": -1])
+        XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
+    }
+
+    func testPTCIntentUsesExplicitCodeCommentWithoutInventingSuccess() {
+        let activity = DSHToolActivity(
+            id: "ptc-purpose", callId: "ptc-call", sessionId: "s1", turnId: "t1",
+            toolName: "run_code", phase: "started",
+            arguments: ##"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"##,
+            result: "", timestamp: .distantPast
+        )
+        XCTAssertEqual(ToolIntentPresenter.present(activity).title, "正在检查 migu.py 的 URL 拼接")
+        XCTAssertNil(ToolIntentPresenter.present(activity).outcomeSummary)
+    }
+
     func testOversizedPayloadRemainsStrictlyBounded() {
         let huge = "{\"path\":\"files/big.py\",\"data\":\"" + String(repeating: "x", count: 100_000) + "\"}"
         let activity = DSHToolActivity(

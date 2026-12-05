@@ -73,7 +73,7 @@ final class ChatSessionReadModel: ObservableObject {
     private var cancellable: AnyCancellable?
     private var boundSessionId: String = ""
     // FR-05: Per-session memoized outline cache (non-@Published, zero extra redraws)
-    private var cachedOutlineKey: (sessionId: String, messageId: String, byteCount: Int)?
+    private var cachedOutlineKey: (sessionId: String, messageId: String, content: String)?
     private var cachedOutlineHeadings: [MarkdownHeading] = []
 
     func bind(host: LocalAgentHost, sessionId: String) {
@@ -100,7 +100,7 @@ final class ChatSessionReadModel: ObservableObject {
     }
 
     func memoizedOutline(sessionId: String, message: ChatMessageItem, compute: () -> [MarkdownHeading]) -> [MarkdownHeading] {
-        let key = (sessionId, message.id, message.content.utf8.count)
+        let key = (sessionId, message.id, message.content)
         if let cached = cachedOutlineKey, cached == key {
             return cachedOutlineHeadings
         }

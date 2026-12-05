@@ -247,6 +247,7 @@ export function mountIOSNodeTools(ctx) {
     name: 'node_exec',
     description: 'Run JavaScript or TypeScript (Node.js 24 native strip-types) inside an isolated Worker Thread (64 MiB V8 JS heap limit; ESM/top-level await, no `require()`). Provides scoped `workspace` (`files/`) API: `read`/`readText`/`readBytes`/`readJSON`/`write`/`writeText`/`writeBytes`/`writeJSON`/`list`/`exists`/`mkdir`/`remove`/`root`, plus `openSQLite()` (`node:sqlite` DatabaseSync: use `db.exec(sql)` and `db.prepare(sql).run()/get()/all()`, NOT `db.run()`), WebCrypto, and automatic artifact detection. Offline by default (`allowNetwork: false`; for HTTPS behind iOS proxies prefer `web_fetch` or `python_exec`). For tiny pure calculations without IO, prefer `js_eval`.',
     parameters: {
+      purpose: { type: 'string', description: 'Briefly describe the concrete task and target in the user language. Put purpose before code. This label is displayed in the conversation; it is not evidence of success.' },
       code: { type: 'string', required: true, description: 'JavaScript or TypeScript code (async body; top-level await & return supported; no require(); up to 32,000 chars).' },
       language: { type: 'string', description: 'Optional language: "js" (default) or "ts" (Node 24 native TypeScript type stripping).' },
       timeoutSeconds: { type: 'number', description: 'Optional timeout in seconds (5–90, default 30).' },
@@ -307,6 +308,7 @@ export function mountIOSNodeTools(ctx) {
     description: 'Start a long-running JavaScript/TypeScript task in an isolated Node.js 24 Worker Thread (10–300s, 64 MiB heap limit, real-time streaming output via job_output).',
     parameters: {
       description: { type: 'string', required: true, description: 'Short purpose shown in job_list (1–160 chars).' },
+      purpose: { type: 'string', description: 'Briefly describe the concrete task and target in the user language. Put purpose before code. This label is displayed in the conversation; it is not evidence of success.' },
       code: { type: 'string', required: true, description: 'JavaScript or TypeScript code (up to 32,000 chars).' },
       language: { type: 'string', description: 'Optional language: "js" (default) or "ts".' },
       timeoutSeconds: { type: 'number', description: 'Optional timeout in seconds (10–300, default 120).' },

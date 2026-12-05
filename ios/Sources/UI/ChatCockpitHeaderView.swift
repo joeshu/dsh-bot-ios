@@ -34,7 +34,7 @@ extension ChatView {
                         Circle()
                             .fill(DS.Color.statusRunning)
                             .frame(width: 6, height: 6)
-                            .padding(4)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("查看实时流式遥测")
@@ -52,6 +52,7 @@ extension ChatView {
                     }
                 }
                 .buttonStyle(.plain)
+                .frame(minHeight: 44)
                 .accessibilityLabel("切换或新建话题")
                 .accessibilityValue(activeThread.title)
             }

@@ -172,3 +172,32 @@ test('Unified-3: dsh-ios-entry.mjs wires wireV4LLMHooks in wireV4Services and st
   assert.ok(prep.includes('"v4-llm-hooks.mjs"'), 'prepare-dsh-runtime.py must stage v4-llm-hooks.mjs')
   assert.ok(verify.includes("'v4-llm-hooks.mjs'"), 'verify-unsigned-ipa.py must verify v4-llm-hooks.mjs')
 })
+
+test('request context metrics use real input footprint without double-counting OpenAI cache hits', () => {
+  const ctx = createMockCtx()
+  const notices = []
+  const calls = []
+  const handle = wireV4LLMHooks({
+    ctx, runtime: {}, rpc: { notify: (method, params) => notices.push({ method, params }) },
+    costTracker: { recordCall: (call) => { calls.push(call); return {} } },
+  })
+  ctx.emit('llm/response', { sessionId: 'context-a', usage: { prompt_tokens: 100, cacheReadTokens: 20, completion_tokens: 5 } })
+  ctx.emit('llm/response', { sessionId: 'context-b', usage: { input_tokens: 80, cache_read_input_tokens: 20, cache_creation_input_tokens: 10, output_tokens: 5 } })
+  const metrics = notices.filter((item) => item.method === 'usage.request.metrics')
+  assert.deepEqual(metrics.map((item) => [item.params.sessionId, item.params.inputTokens]), [['context-a', 100], ['context-b', 110]])
+  assert.equal(calls.length, 2)
+  ctx.emit('llm/response', { sessionId: 'output-only', usage: { output_tokens: 5 } })
+  assert.equal(notices.filter((item) => item.method === 'usage.request.metrics').length, 2,
+    'An output-only receipt must not invent a zero-sized context')
+  handle.dispose()
+})
+
+test('model binding changes future route snapshots without mutating an in-flight route', () => {
+  const router = new ProviderRouter(null)
+  router.upsertProvider({ id: 'switch-test', name: 'Switch test', protocol: 'openai', baseUrl: 'https://models.example/v1', models: ['model-a', 'model-b'] })
+  router.bindSessionModel({ sessionId: 'switch-session', providerId: 'switch-test', model: 'model-a' })
+  const inFlightRoute = router.resolveRoute('switch-session')
+  router.bindSessionModel({ sessionId: 'switch-session', providerId: 'switch-test', model: 'model-b' })
+  assert.equal(inFlightRoute.model, 'model-a')
+  assert.equal(router.resolveRoute('switch-session').model, 'model-b')
+})

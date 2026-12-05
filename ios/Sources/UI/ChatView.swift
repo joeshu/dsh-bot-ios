@@ -46,6 +46,7 @@ enum ChatActiveSheet: Identifiable {
     case statistics
     case pendingDecision
     case modelPicker
+    case commands
     case rulesEditor
     case skillsManager
     case terminal
@@ -76,6 +77,7 @@ enum ChatActiveSheet: Identifiable {
         case .statistics: return "statistics"
         case .pendingDecision: return "pendingDecision"
         case .modelPicker: return "modelPicker"
+        case .commands: return "commands"
         case .rulesEditor: return "rulesEditor"
         case .skillsManager: return "skillsManager"
         case .terminal: return "terminal"
@@ -134,6 +136,7 @@ public struct ChatView: View {
     @State var pendingHistoryChange: ChatHistoryChange?
     @State var historyChangeInFlight: Set<String> = []
     @State var activeSheet: ChatActiveSheet?
+    @State var commandSearch = ""
     @State var spotlightCategory: ChatSessionMenu.SpotlightCategory = .all
     @State var showsLiveTelemetry = false
     @State var isLocatingStep = false
@@ -653,12 +656,30 @@ public struct ChatView: View {
             sessionStatisticsView
         case .pendingDecision:
             pendingDecisionSheet
+        case .commands:
+            NavigationStack {
+                List {
+                    sessionActionGroups(ChatSessionMenu.spotlightGroups(
+                        input: "/" + commandSearch, category: .all,
+                        in: sessionMenuContext(ignoringCommand: true)
+                    ))
+                }
+                .searchable(text: $commandSearch, prompt: "搜索会话指令")
+                .navigationTitle("全部会话指令")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { activeSheet = nil }
+                    }
+                }
+            }
         case .modelPicker:
             let target = activeSessionId
             let generation = composerGeneration
             ModelPickerSheet(host: host, sessionId: target, initialModel: selectedModel) { _, newModel in
                 guard activeSessionId == target, composerGeneration == generation, !isLocked else { return }
                 selectedModel = newModel
+                actionStatus = "已选择 \(newModel)，下次发送和待发送队列生效。本轮与重试保持原模型。"
             }
         case .terminal:
             NavigationStack {
@@ -916,37 +937,6 @@ public struct ChatView: View {
                     conversationScrollRegion(proxy: proxy, timeline: timeline)
 
                     conversationFooterNotices
-                    if !dismissedRecommendations && !host.isSessionStreaming(activeSessionId)
-                       && ChatSessionMenu.spotlightQueryToken(input) == nil && input.count <= 12 {
-                        let recChips = host.recommendedCapabilities(
-                            prompt: input.isEmpty ? activeSectionTitle : input,
-                            sessionMode: liveBot.agentPreset,
-                            workspaceExtensions: attachedFiles.map { URL(fileURLWithPath: $0.relativePath).pathExtension }
-                        )
-                        IntentRecommendationBar(
-                            chips: recChips,
-                            installingIDs: installingChipIDs,
-                            onTapChip: { chip in
-                                guard !isLocked, installingChipIDs.insert(chip.id).inserted else { return }
-                                let sessionId = activeSessionId
-                                let generation = composerGeneration
-                                actionStatus = "正在为当前会话安装 \(chip.toolName)…"
-                                Task {
-                                    let receipt = await host.provisionSessionToolReceipt(sessionId: sessionId, name: chip.toolName)
-                                    await host.refreshProvisionerReadiness(sessionId: sessionId)
-                                    guard activeSessionId == sessionId, composerGeneration == generation,
-                                          !isLocked else { return }
-                                    installingChipIDs.remove(chip.id)
-                                    actionStatus = receipt.message
-                                    DSHaptics.notify(receipt.succeeded ? .success : .error)
-                                }
-                            },
-                            onDismiss: {
-                                dismissedRecommendations = true
-                            }
-                        )
-                    }
-                    // Bottom-Docked Approval & Question Dock (thumb zone, zero scroll jump)
                     let sessionApprovals = host.pendingApprovals.filter { $0.sessionId == activeSessionId }
                     let sessionQuestions = host.pendingDSHQuestions.filter { $0.sessionId == activeSessionId }
                     BottomApprovalDockView(
@@ -1050,6 +1040,7 @@ public struct ChatView: View {
                                 if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
                             },
                             onSelect: { dispatchSessionAction($0, fromCommand: true) },
+                            availableHeight: max(88, scrollViewportHeight * 0.5),
                             selectedCategory: $spotlightCategory,
                             permissionMode: liveBot.permissionMode,
                             permissionModeLabel: liveBot.permissionModeLabel,
@@ -1075,6 +1066,12 @@ public struct ChatView: View {
                                 } else {
                                     dispatchSessionAction(.attachFile)
                                 }
+                            },
+                            onExpandFullSheet: {
+                                input = ""
+                                composerFocused = false
+                                commandSearch = ""
+                                activeSheet = .commands
                             }
                         )
                         .onAppear { refreshRecentWorkspaceFiles() }
@@ -1241,11 +1238,16 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: DS.Space.md) {
+            LazyVStack(alignment: .leading, spacing: DS.Space.xs) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
-                conversationPendingSection
+                ChatSessionMetricsStrip(
+                    stream: host.liveStream(for: activeSessionId),
+                    metrics: host.telemetryBySession[activeSessionId],
+                    running: host.isSessionStreaming(activeSessionId),
+                    onOpen: { activeSheet = .statistics }
+                )
                 Color.clear.frame(height: 1).id("chat_bottom")
                     .background {
                         GeometryReader { tail in
@@ -1773,16 +1775,6 @@ public struct ChatView: View {
     }
 
     @ViewBuilder
-    private var conversationPendingSection: some View {
-        if host.smartActionCardsEnabled,
-           !host.isSessionStreaming(activeSessionId),
-           let lastAssistant = sessionMessages.last(where: { $0.role == "assistant" }),
-           !lastAssistant.content.isEmpty {
-            smartActionCardsBar(for: lastAssistant)
-        }
-    }
-
-    @ViewBuilder
     private var chatFlowStatus: some View {
         let sessionId = activeSessionId
         let approvalCount = host.pendingApprovals.lazy.filter { $0.sessionId == sessionId }.count
@@ -1825,9 +1817,6 @@ public struct ChatView: View {
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
         } else if host.lastCancelledSessionId == sessionId {
             compactFlowStatusChip("已停止生成", icon: "stop.circle", tint: DS.Color.inkTertiary)
-        } else if let last = sessionMessages.last, last.role == "assistant",
-                  last.sequence != nil, last.incomplete != true, last.historyPreview != true {
-            compactFlowStatusChip("本轮已完成", icon: "checkmark.circle.fill", tint: DS.Color.statusSuccess)
         }
     }
 
@@ -2220,12 +2209,17 @@ public struct ChatView: View {
                     onRegenerate: { requestHistoryChange(.regenerate) },
                     onSelectCopy: {
                         selectableCopyMessage = msg
-                    }
+                    },
+                    onSaveMemory: host.smartActionCardsEnabled && !liveBot.isPrivate && msg.historyPreview != true
+                        ? { saveAssistantSummaryToMemory(msg.content) } : nil,
+                    onSaveFile: host.smartActionCardsEnabled && !liveBot.isPrivate && msg.historyPreview != true
+                        ? { saveAssistantContentToWorkspace(msg.content) } : nil
                 )
             }
         }
         .frame(maxWidth: .infinity, alignment: isUser && host.useBubbleLayout ? .trailing : .leading)
-        .padding(8)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .background {
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .fill(searchResultMessageID == msg.id ? DS.Color.accent.opacity(0.10) : .clear)
@@ -2241,7 +2235,7 @@ public struct ChatView: View {
     @ViewBuilder
     private func messageBody(_ message: ChatMessageItem, isUser: Bool, stepNumbers: [String: Int]) -> some View {
         if !isUser, let slices = message.assistantSlices() {
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
@@ -2267,34 +2261,6 @@ public struct ChatView: View {
                                headingMessageID: isUser ? nil : message.id)
                     .equatable()
             }
-        }
-    }
-
-    @ViewBuilder
-    private func smartActionCardsBar(for lastAssistant: ChatMessageItem) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if !liveBot.isPrivate && lastAssistant.historyPreview != true && lastAssistant.content.count >= 600 {
-                    Button {
-                        saveAssistantSummaryToMemory(lastAssistant.content)
-                    } label: {
-                        Label("存为记忆", systemImage: "brain")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                if !liveBot.isPrivate && lastAssistant.historyPreview != true && lastAssistant.content.contains("```") {
-                    Button {
-                        saveAssistantContentToWorkspace(lastAssistant.content)
-                    } label: {
-                        Label("存为工作区文件", systemImage: "doc.badge.plus")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .padding(.vertical, 2)
         }
     }
 
@@ -2358,7 +2324,16 @@ public struct ChatView: View {
                         LiveChatMetricsRow(stream: host.liveStream(for: activeSessionId))
                     }
                 }
-                Section("运行时上报用量") {
+                if let metrics = host.telemetryBySession[activeSessionId],
+                   let input = metrics.latestRequestInputTokens {
+                    Section("最近一次模型请求") {
+                        LabeledContent("上下文输入", value: "\(input) tokens")
+                        if let model = metrics.latestRequestModel { LabeledContent("请求模型", value: model) }
+                        Text("这是服务商回执中的最近一次输入量。模型未提供上下文上限时，不估算占用百分比。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Section("话题累计用量") {
                     if let metrics = host.telemetryBySession[activeSessionId], metrics.totalTokens > 0 {
                         LabeledContent("未缓存输入", value: "\(metrics.uncachedInputTokens) tokens")
                         LabeledContent("缓存读取", value: "\(metrics.cacheReadTokens) tokens")

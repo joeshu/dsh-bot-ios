@@ -80,7 +80,7 @@ public struct LongReplyReadingPill: View {
             .accessibilityLabel("长回复目录，\(headings.count)节")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 0)
         .background(.regularMaterial)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -88,7 +88,7 @@ public struct LongReplyReadingPill: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, 0)
         .sheet(isPresented: $showOutline) {
             NavigationStack {
                 List(headings) { h in

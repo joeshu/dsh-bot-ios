@@ -134,6 +134,7 @@ export function mountIOSPythonJobTool(ctx) {
     description: 'Start an approved native CPython 3.15 (Route C) calculation as a bounded background job (up to 120 seconds) with workspace `files/` as cwd and access to installed pure-Python `site-packages`. iOS background execution is best-effort; the job stops if its Bot or host stops. Use job_output to collect output.',
     parameters: {
       description: { type: 'string', required: true, description: 'Short purpose shown in the job list, up to 160 characters.' },
+      purpose: { type: 'string', description: 'Briefly describe the concrete task and target in the user language. Put purpose before code. This label is displayed in the conversation; it is not evidence of success.' },
       code: { type: 'string', required: true, description: 'Python source code, up to 16,000 characters.' },
     },
     output: { schema: outputSchema, render: (_args, value) => renderJob(value) },

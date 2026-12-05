@@ -28,8 +28,8 @@ enum ToolCardPreviewSummary {
 struct ToolElapsedLabel: View {
     let startedAt: Date
     var body: some View {
-        TimelineView(.periodic(from: startedAt, by: 1)) { context in
-            let runningElapsedSeconds = max(0, Int(context.date.timeIntervalSince(startedAt)))
+        ChatActivityClockView { now in
+            let runningElapsedSeconds = max(0, Int(now.timeIntervalSince(startedAt)))
             if runningElapsedSeconds > 0 {
                 Text("\(runningElapsedSeconds)s")
                     .font(.caption.monospacedDigit())

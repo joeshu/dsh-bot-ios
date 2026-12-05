@@ -37,16 +37,16 @@ extension ChatView {
             }
             .foregroundStyle(DS.Color.inkSecondary)
             .padding(.horizontal, 6)
-            .frame(minWidth: 44, minHeight: 34)
+            .frame(minWidth: 44, minHeight: 44)
             .background(DS.Color.surface, in: Capsule())
             .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
             .contentShape(Capsule())
         }
         .buttonStyle(DSPressableButtonStyle())
-        .disabled(menuContext.sessionBusy || historyChangeInFlight.contains(activeSessionId))
+        .disabled(historyChangeInFlight.contains(activeSessionId))
         .accessibilityLabel("选择会话模型")
         .accessibilityValue(modelName)
-        .accessibilityHint(menuContext.sessionBusy ? "当前回复结束后可切换模型" : "只更改当前话题使用的模型")
+        .accessibilityHint("运行中也可选择，下次发送和待发送队列生效；本轮重试保持原模型")
     }
 
     func attachClipboardText() {
@@ -335,6 +335,7 @@ extension ChatView {
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
 
+                if ChatSessionMenu.spotlightQueryToken(input) == nil {
                 HStack(spacing: 2) {
                     Menu {
                         sessionActionGroups(ChatSessionMenu.composer(in: menuContext))
@@ -589,6 +590,7 @@ extension ChatView {
                         .disabled(host.isSessionStreaming(activeSessionId) || historyChangeInFlight.contains(activeSessionId) || !canSend)
                         .accessibilityLabel(command == nil ? "发送消息" : "执行会话指令")
                     }
+                }
                 }
             }
             .padding(.horizontal, DS.Space.s12)

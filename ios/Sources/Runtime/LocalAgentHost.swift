@@ -979,6 +979,17 @@ public final class LocalAgentHost: ObservableObject {
         return Self.decodeUsageBudget(b)
     }
 
+    func recordRequestUsageMetrics(_ params: [String: Any]) {
+        guard let raw = params["sessionId"] as? String,
+              let address = resolveAddress(raw),
+              let input = Self.nonnegativeUsageCount(params["inputTokens"]) else { return }
+        let id = address.canonicalSessionId
+        var metrics = telemetryBySession[id] ?? SessionLiveTelemetry()
+        metrics.latestRequestInputTokens = input
+        metrics.latestRequestModel = params["model"] as? String
+        if metrics != telemetryBySession[id] { telemetryBySession[id] = metrics }
+    }
+
     private static func nonnegativeUsageCount(_ value: Any?) -> Int? {
         guard let count = value as? Int, count >= 0 else { return nil }
         return count
@@ -6466,6 +6477,10 @@ public final class LocalAgentHost: ObservableObject {
                     self.resolveRuntimeReadiness(.remoteError(code: -32000, message: message))
                     self.effectiveWebSearchSendOriginalQuestion = false
                     self.state = .failed(message)
+                    continue
+                }
+                if method == "usage.request.metrics" {
+                    self.recordRequestUsageMetrics(params)
                     continue
                 }
                 if method == "plugins.progress" {

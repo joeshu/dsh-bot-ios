@@ -26,8 +26,8 @@ class PublicUnsignedReleaseTests(unittest.TestCase):
     repo = "joeshu/dsh-bot-ios"
     sha = "a" * 40
     run_id = "42"
-    version = "2.6.37"
-    build = "90"
+    version = "2.6.38"
+    build = "92"
     ipa_name = f"DS-Bot-iOS-Standalone-v{version}-unsigned.ipa"
 
     def fixture(self, directory):

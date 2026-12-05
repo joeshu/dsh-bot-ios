@@ -172,6 +172,16 @@ export function wireV4LLMHooks({
         outputTokens,
         timestamp: Number.isSafeInteger(payload.timestamp) ? payload.timestamp : Date.now(),
       })
+      // Report one real request's input footprint separately from the session ledger.
+      // OpenAI prompt tokens include cache hits; Anthropic input tokens exclude cache reads/writes.
+      const prompt = usage.promptTokens ?? usage.prompt_tokens
+      const cacheCreationTokens = Number(usage.cache_creation_input_tokens ?? 0)
+      const hasInput = prompt != null || usage.inputTokens != null || usage.input_tokens != null
+      const footprint = prompt != null ? Number(prompt) : inputTokens + cacheReadTokens + cacheCreationTokens
+      if (hasInput && Number.isSafeInteger(footprint) && footprint >= 0
+          && inputTokens >= 0 && cacheReadTokens >= 0 && cacheCreationTokens >= 0) {
+        rpc?.notify?.('usage.request.metrics', { sessionId, inputTokens: footprint, model })
+      }
       if (result?.budgetStatus && result.budgetStatus.status !== 'ok') {
         rpc?.notify?.('usage.budget.alert', {
           sessionId,

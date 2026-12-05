@@ -27,7 +27,7 @@ test('INPUT-FOCUS-REG-1: ChatComposerBarView TextField does not attach .onTapGes
   assert.doesNotMatch(tfBlock, /\.disabled\(/, 'TextField itself must NOT be disabled');
 });
 
-test('INPUT-FOCUS-REG-2: composerFocused = false is restricted strictly to presentAttachmentPicker() across all UI files (zero focus-bounce loop)', () => {
+test('INPUT-FOCUS-REG-2: composerFocused = false is restricted to explicit attachment and full command sheet actions (zero focus-bounce loop)', () => {
   const falseSites = [];
   for (const name of readdirSync(uiDir).sort()) {
     if (!name.endsWith('.swift')) continue;
@@ -38,8 +38,11 @@ test('INPUT-FOCUS-REG-2: composerFocused = false is restricted strictly to prese
       }
     });
   }
-  assert.equal(falseSites.length, 1, `Expected exactly 1 composerFocused = false site (presentAttachmentPicker), found: ${falseSites.join(', ')}`);
+  assert.equal(falseSites.length, 2, `Expected exactly 2 explicit composer focus dismissal sites, found: ${falseSites.join(', ')}`);
   assert.ok(falseSites[0].startsWith('ChatComposerBarView.swift:'), `Unexpected composerFocused = false location: ${falseSites[0]}`);
+  const chat = readUI('ChatView.swift');
+  const explicit = chat.slice(chat.indexOf('onExpandFullSheet: {'), chat.indexOf('onExpandFullSheet: {') + 250);
+  assert.match(explicit, /composerFocused = false[\s\S]*?activeSheet = \.commands/);
 });
 
 test('INPUT-FOCUS-REG-3: ChatView.onChange(of: composerFocused) does not synchronously block or reset focus', () => {

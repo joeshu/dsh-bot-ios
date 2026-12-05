@@ -156,7 +156,7 @@ enum ChatSessionMenu {
                               context.isPrivate ? context.hasHistory : true)
         case .capabilities: spec = ("能力中心", "square.grid.2x2", "按类别查看工具登记、配置与授权方式", nil, true)
         case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
-        case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", nil, !context.sessionBusy)
+        case .model: spec = ("切换模型", "cpu", "更改当前话题后续请求使用的模型与厂商", nil, true)
         case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)
         case .branches: spec = ("对话分支记录", "arrow.triangle.branch", "只读查看已登记的分支", nil, true)
         case .sideChat: spec = ("旁路对话", "bubble.left.and.exclamationmark.bubble.right", "另开临时对话，不打断主线", "/side", true)

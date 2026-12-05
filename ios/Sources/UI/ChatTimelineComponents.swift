@@ -73,7 +73,7 @@ struct ChatThinkingDisclosure: View, Equatable {
         }
         // Long thinking (> 180 chars) stays collapsed to 2-line cleaned preview unless user or detailed mode opens it.
         if readingMode == "detailed" { return true }
-        return !isComplete && resolvedByteCount <= 540 && resolvedCharacterCount <= 180
+        return false
     }
 
     private static let countFormatter: NumberFormatter = {
@@ -155,7 +155,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                 .accessibilityValue([expanded ? "已展开" : "已折叠", formattedCount].filter { !$0.isEmpty }.joined(separator: "，"))
                 .accessibilityHint(expanded ? "双击收起思考过程" : "双击展开思考过程")
 
-                if !expanded && !content.isEmpty && (!isComplete || readingMode == "standard") {
+                if !expanded && !content.isEmpty && isComplete && readingMode == "standard" {
                     let subtitle = ToolIntentPresenter.cleanedThinkingTail(
                         content, maxChars: 140, knownByteCount: resolvedByteCount
                     )
@@ -163,7 +163,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                         Text(subtitle)
                             .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkTertiary)
-                            .lineLimit(2)
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.bottom, 2)
                     }
@@ -275,7 +275,7 @@ struct ChatTimelineProcessTool: View {
         if let explicit = presentation.expanded(session: sessionID, item: activity.id) {
             return explicit
         }
-        return execState == .running || execState == .failed
+        return execState == .failed || execState == .awaitingApproval
     }
 
     private var intent: ToolIntentPresenter.IntentPresentation {
@@ -448,7 +448,7 @@ struct ChatTimelineProcessTool: View {
             Text(intent.title)
                 .font(DS.Font.intentTitle)
                 .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : DS.Color.inkPrimary)
-                .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
 
             if let pill = intent.targetPill, let onOpenFile, execState == .succeeded {
                 Button(action: onOpenFile) {
@@ -757,6 +757,7 @@ struct ChatParallelToolClusterView: View, Equatable {
 
     @State private var isExpanded = true
     @State private var showAllCompleted = false
+    @State private var userChoseExpansion = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var runningCount: Int {
@@ -789,10 +790,11 @@ struct ChatParallelToolClusterView: View, Equatable {
     var body: some View {
         let clusters = ToolIntentPresenter.cluster(activities)
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            if (activities.count >= 2 && runningCount >= 2) || !isExpanded {
+            if activities.count >= 2 || !isExpanded {
                 Button {
                     withAnimation(reduceMotion ? nil : DS.Motion.expand) {
                         isExpanded.toggle()
+                        userChoseExpansion = true
                     }
                 } label: {
                     HStack(spacing: DS.Space.xs) {
@@ -817,7 +819,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             }
 
             if isExpanded {
-                let visibleClusters = (showAllCompleted || clusters.count <= 6) ? clusters : Array(clusters.suffix(6))
+                let visibleClusters = (showAllCompleted || clusters.count <= 6 || failedCount > 0) ? clusters : Array(clusters.suffix(6))
                 if !showAllCompleted && clusters.count > 6 {
                     Button {
                         withAnimation(reduceMotion ? nil : DS.Motion.expand) { showAllCompleted = true }
@@ -866,15 +868,18 @@ struct ChatParallelToolClusterView: View, Equatable {
             }
         }
         .onAppear {
-            if activities.count >= 2 && runningCount == 0 { isExpanded = false }
+            guard !userChoseExpansion else { return }
+            if activities.count >= 2 && runningCount == 0 { isExpanded = failedCount > 0 }
         }
         .onChange(of: activities.count) { _ in
-            if runningCount > 0 { isExpanded = true }
-            else if activities.count >= 2 { isExpanded = false }
+            guard !userChoseExpansion else { return }
+            if runningCount > 0 || failedCount > 0 { isExpanded = true }
+            else if activities.count >= 2 { isExpanded = failedCount > 0 }
         }
         .onChange(of: runningCount) { count in
-            if count > 0 { isExpanded = true }
-            else if activities.count >= 2 { isExpanded = false }
+            guard !userChoseExpansion else { return }
+            if count > 0 || failedCount > 0 { isExpanded = true }
+            else if activities.count >= 2 { isExpanded = failedCount > 0 }
         }
     }
 }

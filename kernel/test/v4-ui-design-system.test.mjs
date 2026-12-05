@@ -37,7 +37,7 @@ test('UI-2: All 3 new SwiftUI view modules are wired into host tabs/views (0 orp
 
   assert.ok(chatView.includes('case .tools: activeSheet = .tools'))
   assert.ok(chatView.includes('SessionToolsDrawerView('))
-  assert.ok(chatView.includes('IntentRecommendationBar('))
+  assert.ok(read('ios/Sources/UI/SessionToolsDrawerView.swift').includes('recommendedPackages'))
   assert.ok(settingsView.includes('TriEngineDashboardSection(host: host)'))
   assert.ok(skillsView.includes('OfflinePacksAndSkillsSection(host: host)'))
   assert.ok(standaloneView.includes('GlobalMemoryCrisisBanner(host: host)'))
