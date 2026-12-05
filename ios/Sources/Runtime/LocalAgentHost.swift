@@ -5062,6 +5062,65 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
+    /// Build the ready callback outside the MainActor-isolated host method. The callback is
+    /// invoked by IPCChannel's actor and must be able to acknowledge Node even while SwiftUI
+    /// is doing expensive first-frame or split-view layout on the main thread.
+    private nonisolated static func makeRuntimeReadyHandler(
+        host: LocalAgentHost,
+        rpc: IPCChannel
+    ) -> @Sendable ([String: Any]) async throws -> [String: Any] {
+        { params in
+            let plugins = Set(params["plugins"] as? [String] ?? [])
+            guard try EmbeddedRuntimeManifest.load().matches(params),
+                  plugins.contains("dsh-agent"),
+                  plugins.contains("dsh-agent-loop"),
+                  plugins.contains("dsh-session"),
+                  (plugins.contains("@dsbot/dsh-ios-host/session-persistence")
+                   || plugins.contains("ios-session-persistence")
+                   || plugins.contains("dsbot-ios-sqlite-session-persistence")) else { throw IPCFrameError.invalidJSON }
+            let safeMode = params["safeMode"] as? Bool == true
+            let bootError = params["bootError"] as? String ?? ""
+            let webUIPort = (params["webUI"] as? [String: Any])?["port"] as? Int
+            // Only host state updates hop to MainActor. The IPC response is returned first.
+            Task { @MainActor [weak host] in
+                guard let self = host else { return }
+                let shouldResyncSettings = self.state == .ready && !self.runtimeRestartInProgress
+                if safeMode || shouldResyncSettings {
+                    self.effectiveWebSearchSendOriginalQuestion = false
+                }
+                if let webUIPort, webUIPort > 0 {
+                    AgentBrowserController.shared.allowedSelfInspectionPort = webUIPort
+                }
+                self.updatePluginRecovery(safeMode, bootError: bootError)
+                self.invalidateLoopbackWebSession()
+                self.runtimeGeneration = UUID()
+                self.startupWaitingPlugins = []
+                self.resolveRuntimeReadiness()
+                if safeMode { self.runtimeRecovering = false }
+                if shouldResyncSettings && !safeMode {
+                    let generation = self.runtimeGeneration
+                    let privateAccessSynced = await self.syncPrivateSessionAccess(on: rpc)
+                    guard self.runtimeGeneration == generation else { return }
+                    guard privateAccessSynced else {
+                        self.runtimeRecovering = false
+                        self.state = .failed("DSH 已恢复，但私密会话隔离未同步。请重新启动应用。")
+                        return
+                    }
+                    do {
+                        try await self.syncLiveRuntimeConfig(on: rpc)
+                        if self.runtimeGeneration == generation { self.runtimeRecovering = false }
+                    } catch {
+                        guard self.runtimeGeneration == generation else { return }
+                        self.effectiveWebSearchSendOriginalQuestion = false
+                        self.runtimeRecovering = false
+                        self.workspaceError = "DSH 运行时已恢复，但设置同步失败：\(error.localizedDescription)"
+                    }
+                }
+            }
+            return ["accepted": true]
+        }
+    }
+
     private func registerRuntimeBridge(on rpc: IPCChannel) async {
         await rpc.registerHandler(method: "native.image.process") { params in
             guard let b64 = params["base64"] as? String,
@@ -5163,58 +5222,7 @@ public final class LocalAgentHost: ObservableObject {
             }.value
         }
 
-        await rpc.registerHandler(method: "runtime.ready") { [weak self] params in
-            let plugins = Set(params["plugins"] as? [String] ?? [])
-            guard try EmbeddedRuntimeManifest.load().matches(params),
-                  plugins.contains("dsh-agent"),
-                  plugins.contains("dsh-agent-loop"),
-                  plugins.contains("dsh-session"),
-                  (plugins.contains("@dsbot/dsh-ios-host/session-persistence")
-                   || plugins.contains("ios-session-persistence")
-                   || plugins.contains("dsbot-ios-sqlite-session-persistence")) else { throw IPCFrameError.invalidJSON }
-            let safeMode = params["safeMode"] as? Bool == true
-            let bootError = params["bootError"] as? String ?? ""
-            let webUIPort = (params["webUI"] as? [String: Any])?["port"] as? Int
-            // Reply immediately on the IPC actor so MainActor UI saturation (e.g. cold
-            // split-view layout or snapshot rendering) cannot stall Node's runtime.ready
-            // handshake into a fatal timeout; apply all host state on MainActor asynchronously.
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let shouldResyncSettings = self.state == .ready && !self.runtimeRestartInProgress
-                if safeMode || shouldResyncSettings {
-                    self.effectiveWebSearchSendOriginalQuestion = false
-                }
-                if let webUIPort, webUIPort > 0 {
-                    AgentBrowserController.shared.allowedSelfInspectionPort = webUIPort
-                }
-                self.updatePluginRecovery(safeMode, bootError: bootError)
-                self.invalidateLoopbackWebSession()
-                self.runtimeGeneration = UUID()
-                self.startupWaitingPlugins = []
-                self.resolveRuntimeReadiness()
-                if safeMode { self.runtimeRecovering = false }
-                if shouldResyncSettings && !safeMode {
-                    let generation = self.runtimeGeneration
-                    let privateAccessSynced = await self.syncPrivateSessionAccess(on: rpc)
-                    guard self.runtimeGeneration == generation else { return }
-                    guard privateAccessSynced else {
-                        self.runtimeRecovering = false
-                        self.state = .failed("DSH 已恢复，但私密会话隔离未同步。请重新启动应用。")
-                        return
-                    }
-                    do {
-                        try await self.syncLiveRuntimeConfig(on: rpc)
-                        if self.runtimeGeneration == generation { self.runtimeRecovering = false }
-                    } catch {
-                        guard self.runtimeGeneration == generation else { return }
-                        self.effectiveWebSearchSendOriginalQuestion = false
-                        self.runtimeRecovering = false
-                        self.workspaceError = "DSH 运行时已恢复，但设置同步失败：\(error.localizedDescription)"
-                    }
-                }
-            }
-            return ["accepted": true]
-        }
+        await rpc.registerHandler(method: "runtime.ready", handler: Self.makeRuntimeReadyHandler(host: self, rpc: rpc))
         let imageGenCredentialRefs: Set<String> = [
             "GEMINI_API_KEY",
             "OPENAI_API_KEY",
