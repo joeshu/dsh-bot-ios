@@ -187,13 +187,11 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
                     groups: groups,
                     onDismiss: {},
                     onSelect: { _ in },
-                    currentModel: "deepseek-chat",
                     permissionMode: "autoReview",
                     permissionModeLabel: "沙盒免打扰",
                     planEnabled: false,
                     toolCount: 3,
                     stepCount: 14,
-                    recentModels: ["deepseek-chat", "deepseek-reasoner"],
                     recentWorkspaceFiles: ["files/migu_live.py"]
                 )
                 Color.clear.frame(height: 290) // Simulated iOS keyboard height
