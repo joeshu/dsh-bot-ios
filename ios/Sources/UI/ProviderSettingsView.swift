@@ -790,6 +790,7 @@ private struct ProviderEditorSheet: View {
         validationError = nil
         Task { @MainActor in
             defer { isSaving = false }
+            var configurationSaved = false
             do {
                 let record = LLMProviderRecord(
                     id: finalId, name: trimmedName, protocolKind: savedProtocol,
@@ -797,19 +798,24 @@ private struct ProviderEditorSheet: View {
                     keychainAccount: existing?.keychainAccount ?? "provider.api_key.\(finalId)",
                     models: savedModels, isDefault: savedDefault
                 )
-                if !finalKey.isEmpty {
-                    try host.saveProviderAPIKey(provider: record, apiKey: finalKey)
-                }
                 try await host.upsertLLMProvider(
                     id: finalId, name: trimmedName, protocolKind: savedProtocol,
                     baseUrl: trimmedURL, models: savedModels, isDefault: savedDefault
                 )
+                configurationSaved = true
+                // Do not replace a working credential before the runtime has
+                // acknowledged the provider edit. Keep the draft on key failure.
+                if !finalKey.isEmpty {
+                    try host.saveProviderAPIKey(provider: record, apiKey: finalKey)
+                }
                 apiKeyInput = ""
                 DSHaptics.notify(.success)
                 onSaved("已保存厂商 \(trimmedName)（\(savedModels.count) 个模型\(finalKey.isEmpty ? "" : " · 密钥已同步")）")
                 dismiss()
             } catch {
-                validationError = "未完成保存。请检查 DSH 引擎和钥匙串状态后重试，编辑内容已保留。"
+                validationError = configurationSaved
+                    ? "厂商配置已保存，但密钥未完整同步。请检查钥匙串后重试，编辑内容已保留。"
+                    : "未完成保存。请检查 DSH 引擎后重试，编辑内容已保留。"
                 DSHaptics.notify(.error)
             }
         }

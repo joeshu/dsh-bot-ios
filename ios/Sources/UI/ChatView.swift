@@ -769,6 +769,7 @@ public struct ChatView: View {
         // Unsent inputs are view-local; a delayed picker or send callback must
         // not restore them into a later composer after switching or leaving.
         composerGeneration = UUID()
+        installingChipIDs.removeAll()
         pendingHistoryChange = nil
         #if canImport(PhotosUI)
         photoPickerOwner = nil

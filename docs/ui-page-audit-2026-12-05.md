@@ -40,11 +40,11 @@
 
 ## 验证与仍需验收
 
-- Node 全套和 Python 脚本回归在 Linux 执行；最终数量与状态见 PR 验证记录。
+- Linux 回归：Node 350/350、Python 30/30 通过；独立复核后的小修另有 10 项相关检查通过。
 - 新增原生行为检查：`ComposerElevationIdentityTests`、`GlobalPulseActivityTests`、`JobOutputBufferTests`、`WorkspacePageAuditTests`、`ProviderMutationFailureTests`、`OrganizerPageTests`、`PrivacyBridgeFailureTests`。
 - PR 工作流编译应用，执行选定的 iOS Simulator 检查，并构建设备版本；没有自动合并或发布安装包。
 - 部分旧的 Node 检查只验证 Swift 源码接线，不证明键盘、导航或系统文件弹窗实际可用。
 - 原始卡死验收：受影响 iPhone 上直接点输入框及右侧空白、点快捷提问、输入/发送、附件关闭后重新输入；记录具体 iOS 和构建编号。
 - 其他交互验收：iPhone/iPad 与大字体，切换话题期间完成异步操作，断开运行时后的保存/恢复，已有同名文件，关闭终端标签，长时间任务输出，实际导出并打开 PDF/Markdown，进入隐私中心不产生权限变更。
 
-列表读取桥中仍有历史实现以空列表表示不可用的路径；本次优先修复会导致数据丢失、错误写入、焦点失效或成功误报的确认缺陷。进一步审计应在原生运行证据上继续，不以本报告代替设备验收。
+部分其他列表读取桥中仍有历史实现以空列表表示不可用的路径；Organizer 已修复这一问题。本次优先修复会导致数据丢失、错误写入、焦点失效或成功误报的确认缺陷。进一步审计应在原生运行证据上继续，不以本报告代替设备验收。
