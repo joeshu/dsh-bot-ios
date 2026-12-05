@@ -23,11 +23,15 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         window.rootViewController = controller
         window.frame = CGRect(x: 0, y: 0, width: width, height: 900)
         window.makeKeyAndVisible()
-        defer {
+        var tornDown = false
+        func teardownWindow() {
+            guard !tornDown else { return }
+            tornDown = true
             window.isHidden = true
             window.rootViewController = nil
             previous?.makeKeyAndVisible()
         }
+        defer { teardownWindow() }
         controller.view.frame = window.bounds
         try await Task.sleep(nanoseconds: 150_000_000)
         controller.view.setNeedsLayout()
@@ -43,6 +47,8 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        teardownWindow()
+        await Task.yield()
     }
 
     @MainActor

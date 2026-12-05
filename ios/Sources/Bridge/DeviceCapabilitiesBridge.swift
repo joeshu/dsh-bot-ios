@@ -56,11 +56,11 @@ public final class SpeechInputController: ObservableObject {
     @Published public private(set) var isRecording = false
     @Published public private(set) var errorMessage: String?
 
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var isStarting = false
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
+    private lazy var recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")) ?? SFSpeechRecognizer()
 
     public init() {}
 
@@ -74,9 +74,14 @@ public final class SpeechInputController: ObservableObject {
     }
 
     public func stop() {
+        let wasActive = isRecording || isStarting || audioEngine != nil || recognitionRequest != nil || recognitionTask != nil
         isStarting = false
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        guard wasActive else { return }
+        if let engine = audioEngine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            audioEngine = nil
+        }
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
         recognitionRequest = nil
@@ -116,7 +121,9 @@ public final class SpeechInputController: ObservableObject {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             recognitionRequest = request
-            let inputNode = audioEngine.inputNode
+            let engine = AVAudioEngine()
+            audioEngine = engine
+            let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
                 errorMessage = "当前音频输入通道不可用，请检查麦克风或蓝牙设备。"
@@ -126,8 +133,8 @@ public final class SpeechInputController: ObservableObject {
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak request] buffer, _ in
                 request?.append(buffer)
             }
-            audioEngine.prepare()
-            try audioEngine.start()
+            engine.prepare()
+            try engine.start()
             isRecording = true
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
