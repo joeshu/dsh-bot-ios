@@ -97,6 +97,7 @@ public struct SettingsAndExploreTabView: View {
             Section {
                 NavigationLink {
                     ProviderSettingsView(host: host)
+                        .onAppear { recordNavigation("provider", haptic: .light) }
                 } label: {
                     settingsRow(
                         icon: "cpu.fill",
@@ -108,11 +109,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "provider"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("provider", haptic: .light) })
 
                 NavigationLink {
                     ImageGenSettingsView()
+                        .onAppear { recordNavigation("imageGen", haptic: .light) }
                 } label: {
                     settingsRow(
                         icon: "wand.and.stars",
@@ -126,11 +126,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "imageGen"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("imageGen", haptic: .light) })
 
                 NavigationLink {
                     PluginManagerView(host: host)
+                        .onAppear { recordNavigation("plugins", haptic: .light) }
                 } label: {
                     settingsRow(
                         icon: "puzzlepiece.extension.fill",
@@ -144,8 +143,6 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "plugins"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("plugins", haptic: .light) })
             } header: {
                 settingsSectionHeader("模型与扩展", subtitle: "服务接入与插件")
             }
@@ -154,6 +151,7 @@ public struct SettingsAndExploreTabView: View {
             Section {
                 NavigationLink {
                     SubagentSettingsView(host: host)
+                        .onAppear { recordNavigation("subagent", haptic: .soft) }
                 } label: {
                     capabilityRow(
                         icon: "person.2.fill",
@@ -164,11 +162,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "subagent"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("subagent", haptic: .soft) })
 
                 NavigationLink {
                     WebSearchSettingsView(host: host)
+                        .onAppear { recordNavigation("webSearch", haptic: .soft) }
                 } label: {
                     capabilityRow(
                         icon: "magnifyingglass.circle.fill",
@@ -179,11 +176,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "webSearch"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("webSearch", haptic: .soft) })
 
                 NavigationLink {
                     SmartRecommendationsSettingsView(host: host)
+                        .onAppear { recordNavigation("smartRecommendations", haptic: .soft) }
                 } label: {
                     capabilityRow(
                         icon: "sparkles.rectangle.stack.fill",
@@ -194,11 +190,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "smartRecommendations"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("smartRecommendations", haptic: .soft) })
 
                 NavigationLink {
                     AutoReviewDetailView(host: host)
+                        .onAppear { recordNavigation("autoReview", haptic: .soft) }
                 } label: {
                     capabilityRow(
                         icon: "checkmark.shield.fill",
@@ -209,8 +204,6 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "autoReview"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("autoReview", haptic: .soft) })
             } header: {
                 settingsSectionHeader("智能体能力", subtitle: "编排与审批策略")
             }
@@ -219,6 +212,7 @@ public struct SettingsAndExploreTabView: View {
             Section {
                 NavigationLink {
                     TypographySettingsView()
+                        .onAppear { recordNavigation("typography", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "textformat.size",
@@ -230,8 +224,6 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "typography"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("typography", haptic: .soft) })
 
                 Picker(selection: $timelineReadingMode) {
                     Text("标准 · 思考预览").tag("standard")
@@ -265,6 +257,7 @@ public struct SettingsAndExploreTabView: View {
             Section {
                 NavigationLink {
                     PrivacyCenterView(host: host)
+                        .onAppear { recordNavigation("privacy", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "hand.raised.shield.fill",
@@ -276,11 +269,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "privacy"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("privacy", haptic: .soft) })
 
                 NavigationLink {
                     UsageDashboardView(host: host)
+                        .onAppear { recordNavigation("usage", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "chart.bar.xaxis",
@@ -292,11 +284,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "usage"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("usage", haptic: .soft) })
 
                 NavigationLink {
                     BackupRestoreView(host: host)
+                        .onAppear { recordNavigation("backup", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "externaldrive.fill.badge.icloud",
@@ -308,11 +299,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "backup"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("backup", haptic: .soft) })
 
                 NavigationLink {
                     SessionOrganizerView(host: host)
+                        .onAppear { recordNavigation("organizer", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "folder.badge.gearshape",
@@ -324,8 +314,6 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "organizer"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("organizer", haptic: .soft) })
             } header: {
                 settingsSectionHeader("安全、用量与数据", subtitle: "隐私、预算与归档")
             }
@@ -345,6 +333,7 @@ public struct SettingsAndExploreTabView: View {
                 ) {
                     NavigationLink {
                         AppSelfCheckView(host: host, initialMode: .routine)
+                            .onAppear { recordNavigation("selfCheckRoutine", haptic: .soft) }
                     } label: {
                         settingsRow(
                             icon: "checkmark.shield.fill",
@@ -356,11 +345,10 @@ public struct SettingsAndExploreTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "selfCheckRoutine"
                         )
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("selfCheckRoutine", haptic: .soft) })
 
                     NavigationLink {
                         AppSelfCheckView(host: host, initialMode: .aiModels)
+                            .onAppear { recordNavigation("selfCheckAI", haptic: .soft) }
                     } label: {
                         settingsRow(
                             icon: "cpu.fill",
@@ -372,11 +360,10 @@ public struct SettingsAndExploreTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "selfCheckAI"
                         )
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("selfCheckAI", haptic: .soft) })
 
                     NavigationLink {
                         AppSelfCheckView(host: host, initialMode: .all)
+                            .onAppear { recordNavigation("selfCheckAll", haptic: .soft) }
                     } label: {
                         settingsRow(
                             icon: "stethoscope",
@@ -388,8 +375,6 @@ public struct SettingsAndExploreTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "selfCheckAll"
                         )
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("selfCheckAll", haptic: .soft) })
                 } label: {
                     settingsRow(
                         icon: "stethoscope",
@@ -403,6 +388,7 @@ public struct SettingsAndExploreTabView: View {
 
                 NavigationLink {
                     DiagnosticsDashboardView(host: host)
+                        .onAppear { recordNavigation("diagnosticsDashboard", haptic: .soft) }
                 } label: {
                     settingsRow(
                         icon: "waveform.path.ecg.rectangle",
@@ -414,11 +400,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "diagnosticsDashboard"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("diagnosticsDashboard", haptic: .soft) })
 
                 NavigationLink {
                     DiagnosticsFeatureDetailView(host: host)
+                        .onAppear { recordNavigation("sessionDiagnostics", haptic: .soft) }
                 } label: {
                     capabilityRow(
                         icon: "doc.text.magnifyingglass",
@@ -429,11 +414,10 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "sessionDiagnostics"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("sessionDiagnostics", haptic: .soft) })
 
                 NavigationLink {
                     RuntimeDiagnosticsAndBackupView(host: host)
+                        .onAppear { recordNavigation("runtimeRecovery", haptic: .light) }
                 } label: {
                     let snap = memoryGovernor.snapshot
                     let memText = snap.physFootprintMB > 0
@@ -455,8 +439,6 @@ public struct SettingsAndExploreTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "runtimeRecovery"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("runtimeRecovery", haptic: .light) })
             } header: {
                 settingsSectionHeader("诊断与工程恢复", subtitle: "低频维护与危险操作区")
             }
@@ -1245,7 +1227,6 @@ public struct RuntimeDiagnosticsAndBackupView: View {
                         .foregroundStyle(DS.Color.inkPrimary)
                         .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
             } header: {
                 settingsSectionHeader("运行态与 Jetsam 内存遥测")
             }

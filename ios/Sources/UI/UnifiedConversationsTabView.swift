@@ -62,6 +62,7 @@ public struct UnifiedConversationsTabView: View {
     @State private var splitSelectedAddress: SessionAddress? = nil
     @State private var showSearch = false
     @State private var activeSheet: ConversationsActiveSheet?
+    @State private var pendingThreadChat: (BotProfile, SessionAddress)?
     @State private var presentedWebSession: WebSessionSummary?
     @State private var pendingDeleteBot: BotProfile?
     @State private var showDeleteConfirm = false
@@ -278,7 +279,12 @@ public struct UnifiedConversationsTabView: View {
                 compactBody
             }
         }
-        .sheet(item: $activeSheet) { sheet in
+        .sheet(item: $activeSheet, onDismiss: {
+            if let pending = pendingThreadChat {
+                pendingThreadChat = nil
+                activeSheet = .threadChat(pending.0, pending.1)
+            }
+        }) { sheet in
             switch sheet {
             case .create(let kind):
                 CreateBotSheet(host: host, initialKind: kind)
@@ -300,9 +306,8 @@ public struct UnifiedConversationsTabView: View {
                             }
                             activeSheet = nil
                         } else {
-                            DispatchQueue.main.async {
-                                activeSheet = .threadChat(target, chosenThread.address)
-                            }
+                            pendingThreadChat = (target, chosenThread.address)
+                            activeSheet = nil
                         }
                     },
                     onDeleteSession: { sessionId in
@@ -455,7 +460,6 @@ public struct UnifiedConversationsTabView: View {
                         )
                         .dsElevation(.floating)
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel("有 \(pendingCount) 项待审批或智能体提问，点击集中处理")
                     .listRowInsets(EdgeInsets(top: DS.Space.s4, leading: DS.Space.md, bottom: DS.Space.s4, trailing: DS.Space.md))
@@ -931,14 +935,12 @@ public struct UnifiedConversationsTabView: View {
             } else {
                 NavigationLink {
                     ChatView(bot: bot, host: host, initialAddress: thread.address)
+                        .onAppear {
+                            recordSelection(botId: bot.id, address: thread.address)
+                        }
                 } label: {
                     recentTopicRowLabel(topic: topic, bot: bot, thread: thread, pending: pending, selected: false)
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded {
-                    DSHaptics.impact(.soft)
-                    recordSelection(botId: bot.id, address: thread.address)
-                })
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: !bot.isPrivate) {
@@ -1052,6 +1054,9 @@ public struct UnifiedConversationsTabView: View {
             } else {
                 NavigationLink {
                     ChatView(bot: bot, host: host)
+                        .onAppear {
+                            recordSelection(botId: bot.id, address: nil)
+                        }
                 } label: {
                     botConversationRowLabel(
                         bot: bot,
@@ -1062,11 +1067,6 @@ public struct UnifiedConversationsTabView: View {
                         selected: false
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded {
-                    DSHaptics.impact(.soft)
-                    recordSelection(botId: bot.id, address: nil)
-                })
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: !bot.isPrivate) {
@@ -1219,26 +1219,19 @@ public struct UnifiedConversationsTabView: View {
                     }
 
                     if !bot.isPrivate && (threads.count > 1 || activeTitle != nil) {
-                        Button {
-                            DSHaptics.impact(.soft)
-                            activeSheet = .threads(bot)
-                        } label: {
-                            HStack(spacing: DS.Space.xxs) {
-                                Image(systemName: "text.bubble")
-                                    .font(.system(size: 9))
-                                Text(threads.count > 1 ? "\(threads.count) 话题" : (activeTitle ?? "话题"))
-                                    .dsFont(.navMeta)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .bold))
-                            }
-                            .foregroundStyle(DS.Color.accent)
-                            .padding(.horizontal, DS.Space.xs)
-                            .padding(.vertical, 2)
-                            .background(DS.Color.accentSoft, in: Capsule())
+                        HStack(spacing: DS.Space.xxs) {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 9))
+                            Text(threads.count > 1 ? "\(threads.count) 话题" : (activeTitle ?? "话题"))
+                                .dsFont(.navMeta)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
                         }
-                        .buttonStyle(DSPressableButtonStyle(scale: 0.94))
-                        .accessibilityLabel("切换或管理 \(bot.name) 的子话题")
+                        .foregroundStyle(DS.Color.accent)
+                        .padding(.horizontal, DS.Space.xs)
+                        .padding(.vertical, 2)
+                        .background(DS.Color.accentSoft, in: Capsule())
                     }
                 }
             }

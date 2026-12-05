@@ -242,7 +242,26 @@ public struct ToolsHubTabView: View {
     @State private var showWebWorkbench = false
     @State private var showMoreTools = false
     @State private var showModeGuide = false
+    private enum WorkbenchCardRoute: Hashable {
+        case diagnostics
+        case usage
+        case team
+        case terminal
+        case destination(WorkbenchDestination)
+
+        var routeId: String {
+            switch self {
+            case .diagnostics: return "diagnostics"
+            case .usage: return "usage"
+            case .team: return "team"
+            case .terminal: return "terminal"
+            case .destination(let dest): return dest.rawValue
+            }
+        }
+    }
+
     @State private var activeSplitSelection: String = "capabilities"
+    @State private var activeCardRoute: WorkbenchCardRoute?
     @Environment(\.horizontalSizeClass) private var horizontalSize
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -267,6 +286,27 @@ public struct ToolsHubTabView: View {
         }
     }
 
+    private func openCardRoute(_ route: WorkbenchCardRoute, haptic: DSHaptics.ImpactStyle) {
+        recordNavigation(route.routeId, haptic: haptic)
+        activeCardRoute = route
+    }
+
+    @ViewBuilder
+    private func workbenchCardDestination(_ route: WorkbenchCardRoute) -> some View {
+        switch route {
+        case .diagnostics:
+            DiagnosticsDashboardView(host: host)
+        case .usage:
+            UsageDashboardView(host: host)
+        case .team:
+            DSBotTeamHubView()
+        case .terminal:
+            WorkbenchDestinationView(host: host, destination: .terminal)
+        case .destination(let dest):
+            WorkbenchDestinationView(host: host, destination: dest)
+        }
+    }
+
     public var body: some View {
         if isSplitRegular {
             NavigationSplitView {
@@ -274,8 +314,14 @@ public struct ToolsHubTabView: View {
                     .navigationSplitViewColumnWidth(min: 280, ideal: 320, max: 360)
             } detail: {
                 NavigationStack {
-                    CapabilityCenterView(host: host)
-                        .transition(.opacity)
+                    if let route = activeCardRoute {
+                        workbenchCardDestination(route)
+                            .id(route.routeId)
+                            .transition(.opacity)
+                    } else {
+                        CapabilityCenterView(host: host)
+                            .transition(.opacity)
+                    }
                 }
                 .animation(reduceMotion ? nil : DS.Motion.micro, value: activeSplitSelection)
             }
@@ -283,6 +329,16 @@ public struct ToolsHubTabView: View {
         } else {
             NavigationStack {
                 workbenchList
+                    .navigationDestination(
+                        isPresented: Binding(
+                            get: { activeCardRoute != nil },
+                            set: { if !$0 { activeCardRoute = nil } }
+                        )
+                    ) {
+                        if let route = activeCardRoute {
+                            workbenchCardDestination(route)
+                        }
+                    }
             }
         }
     }
@@ -293,8 +349,8 @@ public struct ToolsHubTabView: View {
             Section {
                 VStack(spacing: DS.Space.s8) {
                     HStack(spacing: DS.Space.sm) {
-                        NavigationLink {
-                            DiagnosticsDashboardView(host: host)
+                        Button {
+                            openCardRoute(.diagnostics, haptic: .light)
                         } label: {
                             VStack(alignment: .leading, spacing: DS.Space.s4) {
                                 HStack(spacing: DS.Space.s4) {
@@ -333,10 +389,9 @@ public struct ToolsHubTabView: View {
                             .dsElevation(.card)
                         }
                         .buttonStyle(DSPressableButtonStyle(scale: 0.98))
-                        .simultaneousGesture(TapGesture().onEnded { recordNavigation("diagnostics", haptic: .light) })
 
-                        NavigationLink {
-                            UsageDashboardView(host: host)
+                        Button {
+                            openCardRoute(.usage, haptic: .light)
                         } label: {
                             VStack(alignment: .leading, spacing: DS.Space.s4) {
                                 HStack(spacing: DS.Space.s4) {
@@ -370,7 +425,6 @@ public struct ToolsHubTabView: View {
                             .dsElevation(.card)
                         }
                         .buttonStyle(DSPressableButtonStyle(scale: 0.98))
-                        .simultaneousGesture(TapGesture().onEnded { recordNavigation("usage", haptic: .light) })
                     }
 
                     // Compact live status strip using DS 4.0 Liquid Glass + floating depth
@@ -438,8 +492,8 @@ public struct ToolsHubTabView: View {
                         HStack(spacing: DS.Space.xs) {
                             ForEach(recents.items) { item in
                                 let isSelected = isSplitRegular && activeSplitSelection == item.rawValue
-                                NavigationLink {
-                                    WorkbenchDestinationView(host: host, destination: item)
+                                Button {
+                                    openCardRoute(.destination(item), haptic: .soft)
                                 } label: {
                                     Text(item.title)
                                         .dsFont(.captionSemibold)
@@ -456,7 +510,6 @@ public struct ToolsHubTabView: View {
                                         .dsElevation(.card)
                                 }
                                 .buttonStyle(DSPressableButtonStyle())
-                                .simultaneousGesture(TapGesture().onEnded { recordNavigation(item.rawValue, haptic: .soft) })
                                 .transition(reduceMotion ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
                             }
                             Button {
@@ -494,8 +547,8 @@ public struct ToolsHubTabView: View {
                     ],
                     spacing: DS.Space.sm
                 ) {
-                    NavigationLink {
-                        DSBotTeamHubView()
+                    Button {
+                        openCardRoute(.team, haptic: .light)
                     } label: {
                         bentoCoreTile(
                             icon: "person.3.sequence.fill",
@@ -507,7 +560,6 @@ public struct ToolsHubTabView: View {
                         )
                     }
                     .buttonStyle(DSPressableButtonStyle(scale: 0.97))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("team", haptic: .light) })
 
                     Button {
                         DSHaptics.impact(.medium)
@@ -524,8 +576,8 @@ public struct ToolsHubTabView: View {
                     .buttonStyle(DSPressableButtonStyle(scale: 0.97))
                     .disabled(showWebWorkbench)
 
-                    NavigationLink {
-                        WorkbenchDestinationView(host: host, destination: .terminal)
+                    Button {
+                        openCardRoute(.terminal, haptic: .light)
                     } label: {
                         bentoCoreTile(
                             icon: "terminal.fill",
@@ -536,7 +588,6 @@ public struct ToolsHubTabView: View {
                         )
                     }
                     .buttonStyle(DSPressableButtonStyle(scale: 0.97))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("terminal", haptic: .light) })
 
                     Button {
                         DSHaptics.impact(.light)
@@ -563,6 +614,7 @@ public struct ToolsHubTabView: View {
             Section {
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .files)
+                        .onAppear { activeCardRoute = nil; recordNavigation("files", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "folder.fill",
@@ -572,11 +624,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "files"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("files", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .memory)
+                        .onAppear { activeCardRoute = nil; recordNavigation("memory", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "brain.head.profile",
@@ -586,11 +637,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "memory"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("memory", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .skills)
+                        .onAppear { activeCardRoute = nil; recordNavigation("skills", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "wand.and.stars",
@@ -600,11 +650,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "skills"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("skills", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .capabilities)
+                        .onAppear { activeCardRoute = nil; recordNavigation("capabilities", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "square.grid.2x2.fill",
@@ -614,11 +663,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "capabilities"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("capabilities", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .connections)
+                        .onAppear { activeCardRoute = nil; recordNavigation("connections", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "puzzlepiece.extension.fill",
@@ -628,8 +676,6 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "connections"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("connections", haptic: .soft) })
             } header: {
                 workbenchSectionHeader("知识与能力")
             }
@@ -638,6 +684,7 @@ public struct ToolsHubTabView: View {
             Section {
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .jobs)
+                        .onAppear { activeCardRoute = nil; recordNavigation("jobs", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "hourglass",
@@ -647,11 +694,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "jobs"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("jobs", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .schedules)
+                        .onAppear { activeCardRoute = nil; recordNavigation("schedules", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "calendar.badge.clock",
@@ -661,11 +707,10 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "schedules"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("schedules", haptic: .soft) })
 
                 NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .git)
+                        .onAppear { activeCardRoute = nil; recordNavigation("git", haptic: .soft) }
                 } label: {
                     toolRow(
                         icon: "arrow.triangle.branch",
@@ -675,8 +720,6 @@ public struct ToolsHubTabView: View {
                         selected: isSplitRegular && activeSplitSelection == "git"
                     )
                 }
-                .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .simultaneousGesture(TapGesture().onEnded { recordNavigation("git", haptic: .soft) })
             } header: {
                 workbenchSectionHeader("自动化与开发")
             }
@@ -696,6 +739,7 @@ public struct ToolsHubTabView: View {
                 ) {
                     NavigationLink {
                         VirtualTerminalFeatureView(host: host)
+                            .onAppear { activeCardRoute = nil; recordNavigation("virtualTerminal", haptic: .soft) }
                     } label: {
                         toolRow(
                             icon: "terminal.fill",
@@ -705,11 +749,10 @@ public struct ToolsHubTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "virtualTerminal"
                         )
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("virtualTerminal", haptic: .soft) })
 
                     NavigationLink {
                         JSSandboxPlaygroundView(host: host)
+                            .onAppear { activeCardRoute = nil; recordNavigation("quickjs", haptic: .soft) }
                     } label: {
                         toolRow(
                             icon: "chevron.left.forwardslash.chevron.right",
@@ -719,8 +762,6 @@ public struct ToolsHubTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "quickjs"
                         )
                     }
-                    .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                    .simultaneousGesture(TapGesture().onEnded { recordNavigation("quickjs", haptic: .soft) })
 
                     let memMB = memoryGovernor.snapshot.physFootprintMB
                     let memText = memMB > 0
