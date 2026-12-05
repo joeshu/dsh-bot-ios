@@ -41,9 +41,10 @@
 
 ## 验证与仍需验收
 
-- Linux 回归：Node 350/350、Python 30/30 通过；独立复核后的小修另有 10 项相关检查通过。
+- Linux 回归：Node 350/350、Python 脚本 30/30 通过；后续针对小修的 14 项相关 Node 检查也通过。
 - 新增原生行为检查：`ComposerElevationIdentityTests`、`GlobalPulseActivityTests`、`JobOutputBufferTests`、`WorkspacePageAuditTests`、`ProviderMutationFailureTests`、`OrganizerPageTests`、`PrivacyBridgeFailureTests`。
-- PR 工作流编译应用，执行选定的 iOS Simulator 检查，并构建设备版本；没有自动合并或发布安装包。
+- [PR 原生 CI](https://github.com/joeshu/dsh-bot-ios/actions/runs/47495898275) 已通过：选定的 iOS Simulator 测试 104/104、完整运行时设备目标编译、合成 UI 快照和 Kernel/打包回归均成功。
+- 仍没有真实 iPhone 上的触摸验收；CI 只证明编译和模拟器行为。
 - 部分旧的 Node 检查只验证 Swift 源码接线，不证明键盘、导航或系统文件弹窗实际可用。
 - 原始卡死验收：受影响 iPhone 上直接点输入框及右侧空白、点快捷提问、输入/发送、附件关闭后重新输入；记录具体 iOS 和构建编号。
 - 其他交互验收：iPhone/iPad 与大字体，切换话题期间完成异步操作，断开运行时后的保存/恢复，已有同名文件，关闭终端标签，长时间任务输出，实际导出并打开 PDF/Markdown，进入隐私中心不产生权限变更。
