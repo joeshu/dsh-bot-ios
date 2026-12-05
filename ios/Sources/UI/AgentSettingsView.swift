@@ -172,7 +172,7 @@ public struct SettingsAndExploreTabView: View {
                         color: DS.Color.accent,
                         title: "网页搜索与抓取",
                         subtitle: "单次 \(host.webSearchCount) 条 · 每次查询前逐次审批",
-                        enabled: host.webSearchEnabled && host.usesOfficialModels,
+                        enabled: host.webSearchEnabled && (host.usesOfficialModels || host.customTools),
                         selected: isSplitRegular && activeSplitSelection == "webSearch"
                     )
                 }

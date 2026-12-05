@@ -40,7 +40,7 @@ public final class LocalAgentHost: ObservableObject {
     @Published public var subagentEnabled = UserDefaults.standard.bool(forKey: "dsbot.subagentEnabled") {
         didSet { UserDefaults.standard.set(subagentEnabled, forKey: "dsbot.subagentEnabled") }
     }
-    @Published public var customTools = UserDefaults.standard.bool(forKey: "dsbot.customTools") {
+    @Published public var customTools = AppSettings.bool(.customTools, default: true) {
         didSet { UserDefaults.standard.set(customTools, forKey: "dsbot.customTools") }
     }
     @Published public var autoReviewEnabled = UserDefaults.standard.bool(forKey: "dsbot.exp.autoReviewEnabled") {
@@ -3511,6 +3511,9 @@ public final class LocalAgentHost: ObservableObject {
 
             let sourceExt = readableURL.pathExtension.lowercased()
             let isImage = !isDir && Self.imageExtensions.contains(sourceExt)
+            let modelVisionExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif"]
+            let needsJPEGNormalization = isImage
+                && (!modelVisionExtensions.contains(sourceExt) || rawSize > maxImageDirectBytes)
             var preferredName = Self.sanitizeAttachmentFilename(
                 readableURL.lastPathComponent.isEmpty ? sourceURL.lastPathComponent : readableURL.lastPathComponent,
                 fallbackExt: isDir ? "" : (sourceExt.isEmpty ? "txt" : sourceExt)
@@ -3531,15 +3534,18 @@ public final class LocalAgentHost: ObservableObject {
                 )
             }
 
-            if isImage && rawSize > maxImageDirectBytes {
-                if let downsampled = MemoryGovernor.downsampleImage(at: readableURL, maxPixelSize: 1568, compressionQuality: 0.82) {
-                    let stem = (preferredName as NSString).deletingPathExtension
-                    preferredName = "\(stem).jpg"
-                    let (targetName, dest) = Self.uniqueDestination(in: filesDir, preferredName: preferredName)
-                    try downsampled.write(to: dest, options: .atomic)
-                    let inlineText = Self.extractInlinePreview(at: dest, byteCount: downsampled.count)
-                    return AttachedWorkspaceFile(relativePath: targetName, fileName: targetName, byteCount: downsampled.count, inlineText: inlineText)
+            if needsJPEGNormalization {
+                guard let downsampled = MemoryGovernor.downsampleImage(
+                    at: readableURL, maxPixelSize: 1568, compressionQuality: 0.82
+                ), !downsampled.isEmpty else {
+                    throw IPCFrameError.remoteError(code: -32603, message: "无法将所选图片转换为可识别的 JPEG 附件，请换一张图片后重试。")
                 }
+                let stem = (preferredName as NSString).deletingPathExtension
+                preferredName = "\(stem).jpg"
+                let (targetName, dest) = Self.uniqueDestination(in: filesDir, preferredName: preferredName)
+                try downsampled.write(to: dest, options: .atomic)
+                let inlineText = Self.extractInlinePreview(at: dest, byteCount: downsampled.count)
+                return AttachedWorkspaceFile(relativePath: targetName, fileName: targetName, byteCount: downsampled.count, inlineText: inlineText)
             }
 
             let (targetName, dest) = Self.uniqueDestination(in: filesDir, preferredName: preferredName)
@@ -5772,9 +5778,7 @@ public final class LocalAgentHost: ObservableObject {
             var arguments = params["args"] as? [String: Any] ?? [:]
             if name == "web_search" {
                 let originalQuestion: String? = try await MainActor.run {
-                    let targetBot = self.resolveAddress(botId).flatMap { self.bot(for: $0) }
-                    let botUsesOfficial = (try? ModelProvider(self.effectiveApiBaseURL(for: targetBot)).isDeepSeek) == true
-                    guard self.webSearchEnabled, botUsesOfficial,
+                    guard self.webSearchEnabled,
                           let ctx = self.activeTurnsBySession[botId],
                           ctx.turnId == turnId, !ctx.sentCancellation else {
                         throw IPCFrameError.remoteError(code: -32000, message: "当前会话不能发起网页搜索。")
@@ -6055,14 +6059,18 @@ public final class LocalAgentHost: ObservableObject {
         // Files are retained until a later acknowledged completion or explicit session clear.
         // Reopening the app without taking action must not consume the checkpoint.
         for (url, record) in drafts {
-            guard let address = resolveAddress(record.sessionId),
-                  address.canonicalSessionId == record.sessionId else { continue }
+            guard resolveAddress(record.sessionId) != nil else { continue }
+            guard !record.content.isEmpty || !record.reasoning.isEmpty else {
+                persistQueue.async { try? FileManager.default.removeItem(at: url) }
+                continue
+            }
             rememberInterruptedRecovery(record, at: url)
         }
     }
 
     private func rememberInterruptedRecovery(_ record: StreamingDraftRecord, at url: URL) {
-        let sessionId = record.sessionId
+        guard let address = resolveAddress(record.sessionId) else { return }
+        let sessionId = address.canonicalSessionId
         recoveryFiles[sessionId, default: []].insert(url)
         runtimeInterruptedSessions.insert(sessionId)
         guard !record.content.isEmpty || !record.reasoning.isEmpty,
@@ -6102,6 +6110,10 @@ public final class LocalAgentHost: ObservableObject {
             updatedAt: Date()
         )
         let url = streamingDraftURL(turnId: ctx.turnId)
+        guard !draft.content.isEmpty || !draft.reasoning.isEmpty else {
+            clearStreamingDraft(turnId: ctx.turnId)
+            return
+        }
         if interrupted { rememberInterruptedRecovery(draft, at: url) }
         // Keep new private-session checkpoints in memory only.
         guard !profile.isPrivate else { return }
@@ -6192,8 +6204,14 @@ public final class LocalAgentHost: ObservableObject {
         }
         ctx.flushScheduled = true
         let epoch = ctx.streamFlushEpoch
+        let streamedBytes = ctx.streamState.contentByteCount + ctx.streamState.reasoningByteCount
+        let flushInterval: UInt64 = streamedBytes >= 65_536
+            ? 50_000_000
+            : (streamedBytes >= 16_384 ? 42_000_000 : 33_000_000)
         Task { @MainActor [weak self, weak ctx] in
-            try? await Task.sleep(nanoseconds: 16_000_000) // ~60 FPS coalescing
+            // Keep normal turns near 30 FPS; coalesce long transcripts to 20–24 FPS
+            // so growing text and code previews leave room for keyboard interaction.
+            try? await Task.sleep(nanoseconds: flushInterval)
             guard !Task.isCancelled, let self, let ctx,
                   self.activeTurnsBySession[sessionId] === ctx,
                   ctx.streamFlushEpoch == epoch else { return }
@@ -6660,11 +6678,11 @@ public final class LocalAgentHost: ObservableObject {
 
         let isHighRiskDestructive = Self.isHighRiskDestructiveApproval(tool: lowerTool, summary: summary)
         let localRead = !approval.isDSH && lowerTool == "device_status"
-        // Task #3 (免审核快速模式): when the user explicitly enables `autoReview`, bypass all
+        // Task #3 (自动审查模式): when the user explicitly enables autoReview, bypass all
         // non-destructive approval prompts immediately without queuing a card, while preserving
         // catastrophic destructive guardrails (`isHighRiskDestructiveApproval`) and default `ask` mode.
         if botMode == "autoReview" && !isHighRiskDestructive {
-            autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 免审核快速放行：\(tool)", at: 0)
+            autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 自动审查放行：\(tool)", at: 0)
             if autoReviewLog.count > 40 { autoReviewLog = Array(autoReviewLog.prefix(40)) }
             Task { _ = await settleApproval(approval, approved: true) }
             return

@@ -493,7 +493,7 @@ struct ChatSessionConfigSheet: View {
             List {
                 Section("当前话题") {
                     LabeledContent("模型", value: selectedModel)
-                    Text("点会话页顶部的模型按钮，即可切换本话题使用的厂商和模型。")
+                    Text("点输入框旁的模型按钮，即可切换本话题使用的厂商和模型。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -528,7 +528,7 @@ struct ChatSessionConfigSheet: View {
                     )) {
                         Text("只读保护").tag("readOnly")
                         Text("标准审批").tag("ask")
-                        Text("沙盒免打扰").tag("autoReview")
+                        Text("自动审查").tag("autoReview")
                     }
                     .disabled(host.isBotStreaming(liveBot.id))
                     if let profileId = liveBot.providerProfileId,
@@ -1068,90 +1068,154 @@ struct MessageFooterActionBar: View {
     let onRegenerate: () -> Void
     var onSelectCopy: (() -> Void)? = nil
     @State private var copied = false
+    @State private var copyFeedbackGeneration = UUID()
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button {
-                #if canImport(UIKit)
-                UIPasteboard.general.string = text
-                #endif
-                DSHaptics.impact(.light)
-                withAnimation(.easeInOut(duration: 0.16)) { copied = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    withAnimation(.easeInOut(duration: 0.16)) { copied = false }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11, weight: .medium))
-                    if copied {
-                        Text("已复制")
-                            .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
-                    }
-                }
-                .foregroundStyle(copied ? DS.Color.statusSuccess : Color.secondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(copied ? DS.Color.statusSuccess.opacity(0.12) : DS.Color.surface.opacity(0.55))
-                .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("复制回复")
-
-            if let onSelectCopy {
-                Button(action: onSelectCopy) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "text.cursor")
-                            .font(.system(size: 10.5, weight: .medium))
-                        Text("选字")
-                            .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(DS.Color.surface.opacity(0.55))
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("自由选字复制")
-            }
-
-            Button {
-                shareText(text)
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(DS.Color.surface.opacity(0.55))
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("分享回复")
-
-            if canRegenerate {
-                Button(action: onRegenerate) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(DS.Color.surface.opacity(0.55))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("重新生成")
-            }
-
-            Spacer(minLength: 4)
-
-            Text(timestamp, style: .time)
-                .font(DSTypographySettings.shared.metaCaptionFont.monospacedDigit())
-                .foregroundStyle(.tertiary)
+        ViewThatFits(in: .horizontal) {
+            fullActionRow
+            compactActionRow
         }
         .padding(.top, 2)
         .padding(.horizontal, 2)
+        .task(id: copyFeedbackGeneration) {
+            guard copied else { return }
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) }
+            catch { return }
+            withAnimation(.easeInOut(duration: 0.16)) { copied = false }
+        }
+    }
+
+    private var fullActionRow: some View {
+        HStack(spacing: 6) {
+            copyButton
+            if let onSelectCopy { selectButton(action: onSelectCopy) }
+            shareButton
+            if canRegenerate { regenerateButton }
+            Spacer(minLength: 4)
+            timestampLabel
+        }
+    }
+
+    private var compactActionRow: some View {
+        HStack(spacing: 6) {
+            copyButton
+            Menu {
+                if let onSelectCopy {
+                    Button(action: onSelectCopy) { Label("自由选字复制", systemImage: "text.cursor") }
+                }
+                Button { shareText(text) } label: { Label("分享回复", systemImage: "square.and.arrow.up") }
+                if canRegenerate {
+                    Button(action: onRegenerate) { Label("重新生成", systemImage: "arrow.clockwise") }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: DS.Space.minTap, height: DS.Space.minTap)
+                    .background(DS.Color.surface.opacity(0.55), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .accessibilityLabel("更多回复操作")
+            .accessibilityHint(moreActionHint)
+            Spacer(minLength: 4)
+            timestampLabel
+        }
+    }
+
+    private var copyButton: some View {
+        Button {
+            #if canImport(UIKit)
+            UIPasteboard.general.string = text
+            #endif
+            DSHaptics.impact(.light)
+            withAnimation(.easeInOut(duration: 0.16)) { copied = true }
+            copyFeedbackGeneration = UUID()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11, weight: .medium))
+                if copied {
+                    Text("已复制")
+                        .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
+                }
+            }
+            .foregroundStyle(copied ? DS.Color.statusSuccess : Color.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(copied ? DS.Color.statusSuccess.opacity(0.12) : DS.Color.surface.opacity(0.55))
+            .clipShape(Capsule())
+            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(copied ? "已复制回复" : "复制回复")
+    }
+
+    private func selectButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: "text.cursor")
+                    .font(.system(size: 10.5, weight: .medium))
+                Text("选字")
+                    .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(DS.Color.surface.opacity(0.55))
+            .clipShape(Capsule())
+            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("自由选字复制")
+    }
+
+    private var shareButton: some View {
+        Button { shareText(text) } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(DS.Color.surface.opacity(0.55))
+                .clipShape(Capsule())
+                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("分享回复")
+    }
+
+    private var regenerateButton: some View {
+        Button(action: onRegenerate) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(DS.Color.surface.opacity(0.55))
+                .clipShape(Capsule())
+                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("重新生成")
+    }
+
+    private var timestampLabel: some View {
+        Text(timestamp, style: .time)
+            .font(DSTypographySettings.shared.metaCaptionFont.monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .accessibilityLabel("回复时间：\(timestamp.formatted(date: .omitted, time: .shortened))")
+    }
+
+    private var moreActionHint: String {
+        var actions: [String] = []
+        if onSelectCopy != nil { actions.append("选字复制") }
+        actions.append("分享")
+        if canRegenerate { actions.append("重新生成") }
+        return "显示\(actions.joined(separator: "、"))操作"
     }
 
     private func shareText(_ content: String) {

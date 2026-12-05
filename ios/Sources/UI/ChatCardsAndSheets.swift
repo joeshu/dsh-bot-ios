@@ -353,7 +353,12 @@ public struct DSHToolActivityCard: View {
             }
         }
         .padding(12)
-        .background(Color.secondary.opacity(0.07))
+        .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
+                .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                .allowsHitTesting(false)
+        }
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
 
     }
@@ -363,6 +368,7 @@ public struct DSHToolActivityCard: View {
 
 public struct DSHToolBurstCard: View {
     let activities: [DSHToolActivity]
+    let approvalSummaries: [String: String]
     let onViewFull: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
     let compactLive: Bool
@@ -372,11 +378,13 @@ public struct DSHToolBurstCard: View {
 
     public init(
         activities: [DSHToolActivity],
+        approvalSummaries: [String: String] = [:],
         onViewFull: @escaping (DSHToolActivity) -> Void,
         onOpenFile: ((String) -> Void)? = nil,
         compactLive: Bool = false
     ) {
         self.activities = activities
+        self.approvalSummaries = approvalSummaries
         self.onViewFull = onViewFull
         self.onOpenFile = onOpenFile
         self.compactLive = compactLive
@@ -403,6 +411,13 @@ public struct DSHToolBurstCard: View {
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)" }
             .joined(separator: " · ")
+    }
+
+    private var accessibilityOutcome: String {
+        var parts: [String] = []
+        if !outcomeSummary.isEmpty { parts.append(outcomeSummary) }
+        if let runningActivity { parts.append("正在执行\(runningActivity.displayLabel)") }
+        return parts.joined(separator: "，")
     }
 
     private func stepTint(_ step: DSHToolActivity) -> Color {
@@ -435,6 +450,9 @@ public struct DSHToolBurstCard: View {
     }
 
     private var recentActionSteps: [DSHToolActivity] {
+        // Repeated calls to one tool are summarized by the count pill; leave
+        // individual arguments and receipts available after the user expands.
+        if activities.count > 1 && toolSummaryPills.count == 1 { return [] }
         if compactLive {
             // While the turn runs, keep one preview lane instead of growing a new card
             // for every call. Prefer the active call, then the latest received result.
@@ -583,16 +601,20 @@ public struct DSHToolBurstCard: View {
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
+            .accessibilityLabel(runningActivity == nil ? "工具调用，共 \(activities.count) 项" : "正在执行工具，共 \(activities.count) 项")
+            .accessibilityValue("\(accessibilityOutcome)，\(isExpanded ? "已展开" : "已收起")")
+            .accessibilityHint(isExpanded ? "双击收起工具记录" : "双击展开工具记录")
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(activities.prefix(visibleActivityCount))) { activity in
                         DSHToolActivityCard(
                             activity: activity,
+                            approvalSummary: approvalSummaries[activity.id],
                             onViewFull: { onViewFull(activity) },
                             onOpenFile: onOpenFile
                         )

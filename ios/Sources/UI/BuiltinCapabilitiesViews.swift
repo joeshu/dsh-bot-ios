@@ -123,26 +123,15 @@ public struct WebSearchSettingsView: View {
         Form {
             Section {
                 DSSettingsToggleRow(
-                    title: "启用 DeepSeek 网页搜索",
-                    subtitle: "按查询逐次审批后执行联网检索。",
+                    title: "启用网页搜索",
+                    subtitle: "搜索 API 与模型端点独立；自定义端点需支持工具调用并开启“工作区与插件工具”。每次查询仍需审批。",
                     isOn: $host.webSearchEnabled
                 )
-                .disabled(!host.usesOfficialModels)
                 LabeledContent("网页抓取", value: "每次访问需批准")
                     .dsFont(.intentTitle)
                     .frame(minHeight: DS.Space.minTap)
-                if !host.usesOfficialModels {
-                    DSSettingsEmptyCard(
-                        icon: "lock.shield",
-                        title: "需要 DeepSeek 官方 API 地址",
-                        subtitle: "当前使用自定义端点，DeepSeek 网页搜索需切换回官方地址（api.deepseek.com）后开启。",
-                        tint: DS.Color.statusWarning
-                    )
-                    .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
-                    .listRowBackground(Color.clear)
-                }
             } header: {
-                settingsSectionHeader("网页搜索提供方")
+                settingsSectionHeader("网页搜索")
             }
 
             Section {

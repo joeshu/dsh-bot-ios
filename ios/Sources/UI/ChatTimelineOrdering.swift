@@ -298,8 +298,14 @@ final class ChatTranscriptProjection {
                 && (prior.callSequence ?? prior.sequence) == (updated.callSequence ?? updated.sequence)
         }) else { return nil }
         return rows.map { row in
-            if case .tool(let activity) = row, let updated = replacements[activity.id] { return .tool(updated) }
-            return row
+            switch row {
+            case .tool(let activity):
+                return .tool(replacements[activity.id] ?? activity)
+            case .toolBurst(let activities):
+                return .toolBurst(activities.map { replacements[$0.id] ?? $0 })
+            default:
+                return row
+            }
         }
     }
 
@@ -319,8 +325,31 @@ final class ChatTranscriptProjection {
         let sorted = ChatTimelineOrdering.ordered(all) {
             .init(id: $0.id, sequence: $0.sequence, timestamp: $0.timestamp)
         }
-        // One invocation, one row identity. Adjacent or parallel calls must
-        // never exchange identities when a page or a result is inserted.
-        return sorted
+        // Keep each invocation separately addressable, while presenting adjacent
+        // tool receipts as one collapsible group in the transcript.
+        return coalesceToolBursts(sorted)
+    }
+
+    private static func coalesceToolBursts(_ rows: [ChatTranscriptRow]) -> [ChatTranscriptRow] {
+        var result: [ChatTranscriptRow] = []
+        var pending: [DSHToolActivity] = []
+        result.reserveCapacity(rows.count)
+
+        func flushPending() {
+            guard !pending.isEmpty else { return }
+            result.append(pending.count == 1 ? .tool(pending[0]) : .toolBurst(pending))
+            pending.removeAll(keepingCapacity: true)
+        }
+
+        for row in rows {
+            if case .tool(let activity) = row {
+                pending.append(activity)
+            } else {
+                flushPending()
+                result.append(row)
+            }
+        }
+        flushPending()
+        return result
     }
 }

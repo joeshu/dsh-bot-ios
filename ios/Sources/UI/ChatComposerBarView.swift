@@ -12,6 +12,43 @@ import UIKit
 
 /// A-3: Extracted ChatView floating precision composer bar, attachment pickers, and live status helpers.
 extension ChatView {
+    private var visionAttachmentPaths: [String] {
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
+        return attachedFiles.compactMap { file in
+            imageExts.contains(URL(fileURLWithPath: file.relativePath).pathExtension.lowercased())
+                ? file.relativePath : nil
+        }
+    }
+
+    private var composerModelButton: some View {
+        let modelName = selectedModel.isEmpty ? liveBot.model : selectedModel
+        return Button {
+            DSHaptics.impact(.soft)
+            dispatchSessionAction(.model)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 11, weight: .semibold))
+                if !dynamicType.isAccessibilitySize {
+                    Text("模型")
+                        .dsFont(.microBadge)
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(DS.Color.inkSecondary)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 34)
+            .background(DS.Color.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(DSPressableButtonStyle())
+        .disabled(menuContext.sessionBusy || historyChangeInFlight.contains(activeSessionId))
+        .accessibilityLabel("选择会话模型")
+        .accessibilityValue(modelName)
+        .accessibilityHint(menuContext.sessionBusy ? "当前回复结束后可切换模型" : "只更改当前话题使用的模型")
+    }
+
     func attachClipboardText() {
         #if canImport(UIKit)
         guard !liveBot.isPrivate, !host.isSessionStreaming(activeSessionId) else { return }
@@ -140,6 +177,8 @@ extension ChatView {
                             }
                             .disabled(queueBusy || needsReview || !host.isSessionStreaming(activeSessionId) || !row.canSteer)
                             .font(.caption2.weight(.semibold))
+                            .frame(minHeight: DS.Space.minTap)
+                            .contentShape(Rectangle())
                             .buttonStyle(.bordered)
                             .tint(DS.Color.statusWarning)
                             Button {
@@ -162,9 +201,11 @@ extension ChatView {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.caption)
                                     .foregroundStyle(DS.Color.inkSecondary)
+                                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(DSPressableButtonStyle())
-                            .accessibilityLabel("取消排队并退回输入框")
+                            .accessibilityLabel("取消排队并退回输入框：\(row.preview)")
                         }
                         .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                         .padding(.horizontal, 10)
@@ -199,9 +240,12 @@ extension ChatView {
                                                 .foregroundStyle(DS.Color.inkSecondary)
                                         }
                                     }
+                                    .frame(minHeight: DS.Space.minTap)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle(scale: 0.97))
                                 .help("点击预览文件")
+                                .accessibilityLabel("预览附件：\(file.fileName)")
 
                                 #if canImport(PencilKit) && canImport(UIKit)
                                 if DSBotFileRenderer.isPicture(file.fileName) {
@@ -212,8 +256,11 @@ extension ChatView {
                                         Image(systemName: "pencil.tip.crop.circle")
                                             .font(.caption)
                                             .foregroundStyle(DS.Color.accent)
+                                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(DSPressableButtonStyle())
+                                    .accessibilityLabel("标注图片：\(file.fileName)")
                                     .help("圈图标注")
                                 }
                                 #endif
@@ -227,8 +274,11 @@ extension ChatView {
                                     Image(systemName: "xmark.circle.fill")
                                         .font(.caption)
                                         .foregroundStyle(DS.Color.inkSecondary)
+                                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle())
+                                .accessibilityLabel("移除附件：\(file.fileName)")
                             }
                             .padding(.horizontal, DS.Space.sm)
                             .padding(.vertical, DS.Space.xs)
@@ -296,7 +346,7 @@ extension ChatView {
                             .contentShape(Rectangle())
                     }
                     .menuOrder(.fixed)
-                    .accessibilityLabel("添加到消息或打开写作辅助")
+                    .accessibilityLabel("添加附件或引用")
                     Button {
                         guard !isLocked else { return }
                         if ChatSessionMenu.spotlightQueryToken(input) != nil {
@@ -309,7 +359,7 @@ extension ChatView {
                     } label: {
                         Text("/").font(.body.weight(.semibold).monospaced())
                             .foregroundStyle(DS.Color.accent)
-                            .frame(minWidth: 40, minHeight: DS.Space.minTap)
+                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(DSPressableButtonStyle())
@@ -325,45 +375,21 @@ extension ChatView {
                         withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) { isPlanMode.toggle() }
                         DSHaptics.impact(.soft)
                     } label: {
-                        Image(systemName: isPlanMode ? "list.bullet.clipboard.fill" : "list.bullet.clipboard")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
-                            .frame(width: 30, height: 28)
-                            .background(isPlanMode ? DS.Color.accent : DS.Color.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                            .frame(minWidth: 36, minHeight: 44)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 4) {
+                            Image(systemName: isPlanMode ? "list.bullet.clipboard.fill" : "list.bullet.clipboard")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("计划").dsFont(.microBadge)
+                        }
+                        .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
+                        .padding(.horizontal, 7)
+                        .frame(minHeight: 28)
+                        .background(isPlanMode ? DS.Color.accent : DS.Color.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(DSPressableButtonStyle())
                     .accessibilityLabel(isPlanMode ? "关闭计划模式" : "开启计划模式")
-
-                    if liveBot.permissionMode != "readOnly" {
-                        let isFastMode = liveBot.permissionMode == "autoReview"
-                        Button {
-                            guard !isLocked else { return }
-                            DSHaptics.impact(.soft)
-                            let nextMode = isFastMode ? "ask" : "autoReview"
-                            host.setPermissionMode(sessionId: activeSessionId, mode: nextMode)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: isFastMode ? "bolt.fill" : "shield")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                if isFastMode {
-                                    Text("免审核")
-                                        .dsFont(.microBadge)
-                                }
-                            }
-                            .foregroundStyle(isFastMode ? DS.Color.statusSuccess : DS.Color.inkTertiary)
-                            .padding(.horizontal, isFastMode ? 7 : 6)
-                            .frame(minHeight: 28)
-                            .background(isFastMode ? DS.Color.statusSuccess.opacity(0.12) : DS.Color.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(isFastMode ? DS.Color.statusSuccess.opacity(0.35) : DS.Color.hairline, lineWidth: DS.Border.hairline))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(DSPressableButtonStyle())
-                        .accessibilityLabel(isFastMode ? "免审核快速模式已开启，点按切回标准审批" : "开启免审核快速模式")
-                    }
 
                     if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         if let retryReqId = host.retryRequests[activeSessionId],
@@ -416,6 +442,8 @@ extension ChatView {
 
                     Spacer(minLength: 4)
 
+                    composerModelButton
+
                     if host.isSessionStreaming(activeSessionId) {
                         let busyText = input.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !submittingSessionIDs.contains(activeSessionId),
@@ -424,10 +452,11 @@ extension ChatView {
                             Button {
                                 let rawText = busyText
                                 let queuedReference = referencesBySession[activeSessionId]?.sourceSessionID
-                                let imageExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
-                                let imagePaths = attachedFiles
-                                    .filter { imageExts.contains(URL(fileURLWithPath: $0.relativePath).pathExtension.lowercased()) }
-                                    .map { $0.relativePath }
+                                let imagePaths = visionAttachmentPaths
+                                guard imagePaths.count <= 6 else {
+                                    actionStatus = "一条消息最多发送 6 张图片；请先移除多余图片。"
+                                    return
+                                }
                                 let names = attachedFiles.map { $0.fileName }
                                 let paths = attachedFiles.map(\.relativePath)
                                 let payload = outgoingMessageText(rawText)
@@ -446,37 +475,50 @@ extension ChatView {
                                     DSHaptics.impact(.light)
                                 }
                             } label: {
-                                Label("排队发送", systemImage: "clock.arrow.circlepath")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(DS.Color.accent)
-                                    .padding(.horizontal, 6)
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
+                                HStack(spacing: 4) {
+                                    Image(systemName: "clock.arrow.circlepath")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("排队").dsFont(.microBadge)
+                                }
+                                .foregroundStyle(DS.Color.accent)
+                                .padding(.horizontal, 7)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(DSPressableButtonStyle())
+                            .accessibilityLabel("排队发送")
                             .accessibilityHint("当前回合成功后发送；可以取消排队")
 
                             if !busyText.isEmpty, attachedFiles.isEmpty, referencedBot == nil, !isPlanMode {
-                                Menu {
-                                    Button("插话 · 引导当前回合") {
-                                        DSHaptics.impact(.light)
-                                        let sessionId = activeSessionId
-                                        let owner = composerGeneration
-                                        let raw = input
-                                        Task {
-                                            let steered = await host.steerActiveTurn(sessionId: sessionId, text: busyText)
-                                            guard activeSessionId == sessionId, owner == composerGeneration else { return }
-                                            if steered {
-                                                if input == raw { input = "" }
-                                            } else {
-                                                actionStatus = "未确认插话，原回合未停止。请核对进度后再操作。"
-                                            }
+                                Button {
+                                    DSHaptics.impact(.light)
+                                    let sessionId = activeSessionId
+                                    let owner = composerGeneration
+                                    let raw = input
+                                    let steerText = busyText
+                                    Task {
+                                        let steered = await host.steerActiveTurn(sessionId: sessionId, text: steerText)
+                                        guard activeSessionId == sessionId, owner == composerGeneration else { return }
+                                        if steered {
+                                            if input == raw { input = "" }
+                                        } else {
+                                            actionStatus = "未确认插话，原回合仍在继续。请查看进度后再操作。"
                                         }
                                     }
                                 } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .frame(minWidth: 44, minHeight: 44)
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.turn.up.right")
+                                            .font(.system(size: 11, weight: .semibold))
+                                        Text("插话").dsFont(.microBadge)
+                                    }
+                                    .foregroundStyle(DS.Color.statusWarning)
+                                    .padding(.horizontal, 7)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
-                                .accessibilityLabel("当前回合更多操作")
+                                .buttonStyle(DSPressableButtonStyle())
+                                .accessibilityLabel("插话引导当前回合")
+                                .accessibilityHint("把当前输入作为引导发送给正在运行的模型")
                             }
                         }
                         let session = activeSessionId
@@ -499,9 +541,10 @@ extension ChatView {
                                 dispatchSessionAction(action, fromCommand: true)
                                 return
                             }
-                            let imageExts: Set<String> = ["jpg", "jpeg", "png", "webp", "gif"]
-                            let imagePaths = attachedFiles.map(\.relativePath).filter { path in
-                                imageExts.contains(URL(fileURLWithPath: path).pathExtension.lowercased())
+                            let imagePaths = visionAttachmentPaths
+                            guard imagePaths.count <= 6 else {
+                                actionStatus = "一条消息最多发送 6 张图片；请先移除多余图片。"
+                                return
                             }
                             let payload = outgoingMessageText(text)
                             let sessionId = activeSessionId
@@ -663,41 +706,6 @@ extension ChatView {
         #endif
     }
 }
-
-struct LiveChatFlowRow: View {
-    @ObservedObject var stream: StreamingTurnState
-    let feedback: LocalAgentHost.StepRetryFeedback?
-    let activities: [DSHToolActivity]
-
-    var body: some View {
-        Label(title, systemImage: stream.phase.icon)
-            .font(.footnote)
-            .foregroundStyle(feedback == .expired ? DS.Color.statusWarning : Color.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .frame(minHeight: 54)
-            .background(Color.secondary.opacity(0.07))
-    }
-
-    var title: String {
-        if case .cancelling = stream.phase { return "正在停止…" }
-        if feedback == .expired { return "原步骤已失效，等待本轮结束" }
-        let summary = ChatExecutionSummary(streaming: true, phase: stream.phase, tools: activities)
-        if summary.runningTools > 0 { return "正在执行工具 · \(summary.runningTools) 项运行中" }
-        if summary.unknownTools > 0 { return "工具结果待确认 · \(summary.unknownTools) 项" }
-        switch stream.phase {
-        case .connecting: return feedback == .accepted ? "重试已接续，等待模型…" : "正在连接…"
-        case .thinking: return feedback == .accepted ? "重试已接续，正在思考" : "正在思考"
-        case .preparingTool: return "正在准备工具"
-        case .toolRunning: return "正在执行工具"
-        case .awaitingApproval: return "正在确认审批状态"
-        case .generating: return feedback == .accepted ? "重试已接续，正在生成" : "正在生成"
-        case .cancelling: return "正在停止…"
-        }
-    }
-}
-
 
 struct LiveChatMetricsRow: View {
     @ObservedObject var stream: StreamingTurnState

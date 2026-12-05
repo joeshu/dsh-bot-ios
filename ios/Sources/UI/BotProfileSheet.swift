@@ -260,7 +260,7 @@ public struct BotProfileSheet: View {
                 )) {
                     Text("只读保护").tag("readOnly")
                     Text("标准审批").tag("ask")
-                    Text("沙盒免打扰").tag("autoReview")
+                    Text("自动审查").tag("autoReview")
                 }
                 .disabled(host.isBotStreaming(liveBot.id))
 

@@ -145,13 +145,15 @@ function syncSkillSourceDir(sourceDir, sandboxSkillsDir) {
   return synced
 }
 
-function syncLegacySkillsToWorkspaceFiles() {
+function syncLegacySkillsToWorkspaceFiles(includeRedteam = false) {
   if (!WORKSPACE || !WORKSPACE_FILES) return 0
   const sandboxSkillsDir = join(WORKSPACE_FILES, 'skills')
   let total = 0
   total += syncSkillSourceDir(join(WORKSPACE, 'skills'), sandboxSkillsDir)
-  total += syncSkillSourceDir(join(PROFILE_DIR, 'node_modules', 'dsh-purge-safe', 'skills', 'redteam'), sandboxSkillsDir)
-  total += syncSkillSourceDir(join(WORKSPACE, 'redteam', 'skills'), sandboxSkillsDir)
+  if (includeRedteam) {
+    total += syncSkillSourceDir(join(PROFILE_DIR, 'node_modules', 'dsh-purge-safe', 'skills', 'redteam'), sandboxSkillsDir)
+    total += syncSkillSourceDir(join(WORKSPACE, 'redteam', 'skills'), sandboxSkillsDir)
+  }
   return total
 }
 syncLegacySkillsToWorkspaceFiles()
@@ -1074,7 +1076,7 @@ function redteamToolDenial(policy, name) {
 function redteamToolNeedsApproval(policy, name) {
   const flags = redteamToolFlags(name)
   // Three-tier alignment: readOnly is blocked above; ask prompts on write/sensitive;
-  // autoReview (沙盒免打扰) auto-allows explicitly authorized redteam tools.
+  // autoReview automatically allows explicitly authorized redteam tools.
   return policy.permissionMode === 'ask' && (flags.write || flags.sensitive)
 }
 
@@ -1410,10 +1412,10 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           return { reason: `当前处于只读保护模式，已拦截写入/执行类第三方插件工具 ${execution.name}。` }
         }
         if (!enabled && DISABLED_TOOL_NAMES.has(execution.name)) {
-          return { reason: 'This tool is disabled for the selected provider.' }
+          return { reason: '工具调用因当前服务能力或应用设置关闭。请检查端点工具调用支持和“工作区与插件工具”开关。' }
         }
         if (!allowWebSearch && execution.name === 'web_search') {
-          return { reason: 'Web search is disabled for this conversation.' }
+          return { reason: '当前会话未启用网页搜索。请检查全局网页搜索开关及本轮工具能力。' }
         }
         return undefined
       })
@@ -3493,7 +3495,9 @@ async function startTurn(params, preparation) {
   const reasoningEnabled = model === 'deepseek-flash-thinking' || model === 'deepseek-v4-pro'
   const officialDeepSeek = isOfficialDeepSeekBase(runtime.apiBaseURL)
   const toolsEnabled = params.supportsTools !== false && (officialDeepSeek || params.customTools === true)
-  const webSearchEnabled = officialDeepSeek && params.webSearchEnabled === true
+  // Search always uses the separately configured official DeepSeek Search API;
+  // it does not depend on which compatible model endpoint serves this turn.
+  const webSearchEnabled = toolsEnabled && params.webSearchEnabled === true
   const permissionMode = ['ask', 'autoReview', 'readOnly'].includes(params.permissionMode) ? params.permissionMode : 'ask'
   const redteamMode = params.redteamMode === true && runtime.redteamToolsEnabled && !isPrivateBotOrThread(botId)
   const redteamWriteEnabled = redteamMode && params.redteamWriteEnabled === true
@@ -5125,8 +5129,14 @@ async function performSetRedteamToolsMounted(enabled) {
     }
   }
   if (redteamToolsFork && !redteamMountError) {
-    try { syncLegacySkillsToWorkspaceFiles() } catch {}
-    await ensureRedteamPresetRegistered()
+    if (registeredRedteamToolNames().length > 0) {
+      try { syncLegacySkillsToWorkspaceFiles(true) } catch {}
+      await ensureRedteamPresetRegistered()
+    } else {
+      redteamMountError = 'dsh-purge-safe 已加载，但没有注册可用的红队工具。'
+      try { await redteamToolsFork.dispose?.() } catch { /* ignore */ }
+      redteamToolsFork = null
+    }
   }
   return redteamStatus()
 }
@@ -5158,7 +5168,7 @@ function redteamStatus() {
     pluginActive: layerActive,
     rootPatchDisabled: true,
     storeReady,
-    redteamModeActive: runtime.redteamToolsEnabled && (Boolean(redteamToolsFork) || tools.length > 0),
+    redteamModeActive: runtime.redteamToolsEnabled && tools.length > 0,
     hostEnabled: runtime.redteamToolsEnabled,
     webPermissions: { ...runtime.redteamWebPermissions },
     webWorkbenchSupported: runtime.redteamCompatibility.webWorkbenchAvailable === true && webLayerActive,
@@ -5169,7 +5179,7 @@ function redteamStatus() {
     tools,
     mainSessionBindingAllowed: mainSessionBindingTools.length === REDTEAM_BINDING_TOOL_NAMES.size && mainSessionBindingTools.includes('redteam_engagement_open'),
     mainSessionBindingTools,
-    skillCount: redteamSkillsCount(),
+    skillCount: tools.length > 0 ? redteamSkillsCount() : 0,
     mountDurationMs: redteamMountDurationMs,
   }
 }

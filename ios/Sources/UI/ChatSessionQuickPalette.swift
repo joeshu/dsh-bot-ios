@@ -2,13 +2,12 @@ import SwiftUI
 
 /// DesignSystem 4.0 Spotlight 2.0 Command Center.
 /// Floating Liquid Glass overlay above the composer with:
-/// - Recent & live status quick-control bar (`计划`, `沙盒`, `模型`)
+/// - Recent & live status quick-control bar (`计划`, `审批`)
 /// - 4-category filter chips + Chinese/English/Pinyin 3-mode fuzzy search
-/// - Inline drill-down for `/model`, `/permission`, and `/file` without breaking typing flow
+/// - Inline drill-down for `/permission` and `/file` without breaking typing flow
 /// - Guaranteed >= 4 rows visible without keyboard clipping
 struct ChatSessionQuickPalette: View {
     enum Drilldown: Equatable {
-        case model
         case permission
         case file
     }
@@ -18,16 +17,13 @@ struct ChatSessionQuickPalette: View {
     let onSelect: (ChatSessionAction) -> Void
 
     var selectedCategory: Binding<ChatSessionMenu.SpotlightCategory>? = nil
-    var currentModel: String = ""
     var permissionMode: String = "ask"
     var permissionModeLabel: String = "标准审批"
     var planEnabled: Bool = false
     var toolCount: Int = 0
     var stepCount: Int = 0
-    var recentModels: [String] = []
     var recentWorkspaceFiles: [String] = []
     var attachedWorkspacePaths: Set<String> = []
-    var onQuickSelectModel: ((String) -> Void)? = nil
     var onQuickSelectPermission: ((String) -> Void)? = nil
     var onQuickAttachFile: ((String) -> Void)? = nil
     var onExpandFullSheet: (() -> Void)? = nil
@@ -167,33 +163,6 @@ struct ChatSessionQuickPalette: View {
                 }
                 .buttonStyle(.plain)
 
-                if !currentModel.isEmpty {
-                    Button {
-                        if onQuickSelectModel != nil && !recentModels.isEmpty {
-                            activeDrilldown = .model
-                        } else {
-                            onSelect(.model)
-                        }
-                        DSHaptics.impact(.soft)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "cpu")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text(ToolIntentPresenter.shortModelName(currentModel))
-                                .dsFont(.navMeta)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .foregroundStyle(DS.Color.inkPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                    .frame(minHeight: 28)
-                        .background(DS.Color.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                    }
-                    .buttonStyle(.plain)
-                }
-
                 Button {
                     if onQuickSelectPermission != nil {
                         activeDrilldown = .permission
@@ -267,10 +236,7 @@ struct ChatSessionQuickPalette: View {
     private func row(_ item: ChatSessionMenu.Entry) -> some View {
         Button {
             guard item.enabled else { return }
-            if item.action == .model, onQuickSelectModel != nil, !recentModels.isEmpty {
-                activeDrilldown = .model
-                DSHaptics.impact(.soft)
-            } else if item.action == .settings, onQuickSelectPermission != nil {
+            if item.action == .settings, onQuickSelectPermission != nil {
                 activeDrilldown = .permission
                 DSHaptics.impact(.soft)
             } else if item.action == .attachFile, onQuickAttachFile != nil, !recentWorkspaceFiles.isEmpty {
@@ -344,48 +310,13 @@ struct ChatSessionQuickPalette: View {
     private func drilldownContent(_ drilldown: Drilldown) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             switch drilldown {
-            case .model:
-                Text("快速切换当前话题模型")
-                    .dsFont(.captionSemibold)
-                    .foregroundStyle(DS.Color.inkTertiary)
-                ForEach(recentModels.prefix(4), id: \.self) { model in
-                    Button {
-                        onQuickSelectModel?(model)
-                        DSHaptics.impact(.light)
-                        onDismiss()
-                    } label: {
-                        HStack {
-                            Text(model)
-                                .dsFont(.intentTitle)
-                                .foregroundStyle(DS.Color.inkPrimary)
-                            Spacer()
-                            if model == currentModel {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(DS.Color.accent)
-                            }
-                        }
-                        .padding(.horizontal, DS.Space.sm)
-                        .frame(minHeight: 38)
-                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button("查看全部模型与服务商…") {
-                    activeDrilldown = nil
-                    onSelect(.model)
-                }
-                .dsFont(.captionSemibold)
-                .foregroundStyle(DS.Color.accent)
-                .frame(minHeight: 36)
-
             case .permission:
-                Text("切换当前 Bot 审批与沙盒档位")
+                Text("切换当前 Bot 审批与运行档位")
                     .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.inkTertiary)
                 let modes: [(String, String, String)] = [
                     ("ask", "标准审批", "写入与执行均需逐次确认"),
-                    ("autoReview", "沙盒免打扰", "安全读/沙盒自动放行，终端仍逐条审批"),
+                    ("autoReview", "自动审查", "多数工具审批会自动通过；受保护的操作仍会确认或拦截"),
                     ("readOnly", "只读保护", "禁止工作区写入与终端执行"),
                 ]
                 ForEach(modes, id: \.0) { mode in
@@ -411,13 +342,10 @@ struct ChatSessionQuickPalette: View {
                     }
                     .buttonStyle(.plain)
                 }
-                Button("打开完整模式与审批设置…") {
-                    activeDrilldown = nil
-                    onSelect(.settings)
-                }
-                .dsFont(.captionSemibold)
-                .foregroundStyle(DS.Color.accent)
-                .frame(minHeight: 36)
+                Text("完整会话设置在右上角「更多操作」中。")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .frame(minHeight: 36, alignment: .leading)
 
             case .file:
                 Text("最近工作区文件（点按直接附加）")
@@ -467,7 +395,6 @@ struct ChatSessionQuickPalette: View {
     private func liveBadge(for action: ChatSessionAction) -> String? {
         switch action {
         case .plan: return planEnabled ? "已开" : nil
-        case .model: return currentModel.isEmpty ? nil : ToolIntentPresenter.shortModelName(currentModel)
         case .settings: return permissionModeLabel
         case .tools: return toolCount > 0 ? "\(toolCount) 个" : nil
         case .trace: return stepCount > 0 ? "\(stepCount) 步" : nil
@@ -480,7 +407,6 @@ struct ChatSessionQuickPalette: View {
         switch item.action {
         case .plan, .summarize, .reviewTemplate, .fixTemplate, .explainTemplate, .compact:
             return item.subtitle
-        case .model: return "仅当前话题"
         default: return nil
         }
     }
