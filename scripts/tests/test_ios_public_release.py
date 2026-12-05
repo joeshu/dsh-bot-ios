@@ -29,7 +29,7 @@ class PublicUnsignedReleaseTests(unittest.TestCase):
     repo = "joeshu/dsh-bot-ios"
     sha = "a" * 40
     run_id = "42"
-    version = "2.6.35"
+    version = "2.6.36"
     ipa_name = f"DS-Bot-iOS-Standalone-v{version}-unsigned.ipa"
 
     def fixture(self, directory):
@@ -48,7 +48,7 @@ class PublicUnsignedReleaseTests(unittest.TestCase):
         (candidate / "ipa-report.json").write_text(json.dumps({
             "commit": self.sha, "file": self.ipa_name, "sha256": digest,
             "size": len(ipa_data), "bundleIdentifier": "io.github.dsbot.ios.standalone",
-            "version": self.version, "build": "89",
+            "version": self.version, "build": "90",
             "guestRuntime": {"rootfsSha256": "b" * 64, "distributionVersion": "3.23.8"},
         }))
         (candidate / "source.json").write_text(json.dumps({"apps": [{"versions": [{
@@ -57,7 +57,7 @@ class PublicUnsignedReleaseTests(unittest.TestCase):
         (candidate / "candidate-verification.json").write_text(json.dumps({
             "repository": self.repo, "commit": self.sha, "run": self.run_id,
             "automatedGate": "passed", "ipa": {
-                "file": self.ipa_name, "version": self.version, "build": "89",
+                "file": self.ipa_name, "version": self.version, "build": "90",
                 "bundleIdentifier": "io.github.dsbot.ios.standalone",
                 "unsignedSha256": digest, "bytes": len(ipa_data),
             },
