@@ -492,6 +492,14 @@ public enum ToolIntentPresenter {
            !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return truncateSingleLine(purpose, limit: 64)
         }
+        // PTC run_code has a fixed external schema: accept its explicit first-line label.
+        let lines = boundedArgs.replacingOccurrences(of: "\\n", with: "\n")
+        if let range = lines.range(of: #"#\s*(?:purpose|目的|用途)\s*[:：]\s*[^\n]+"#, options: [.regularExpression, .caseInsensitive]) {
+            let comment = String(lines[range])
+            if let colon = comment.firstIndex(where: { $0 == ":" || $0 == "：" }) {
+                return truncateSingleLine(String(comment[comment.index(after: colon)...]), limit: 64)
+            }
+        }
         let lower = boundedArgs.lowercased()
         if lower.contains("pytest") || lower.contains("unittest") || lower.contains("assert") {
             return isJob ? "后台 Python 测试任务" : "执行 Python 语法与自检验证"

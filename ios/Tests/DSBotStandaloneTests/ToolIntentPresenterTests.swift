@@ -79,6 +79,17 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
     }
 
+    func testPTCIntentUsesExplicitCodeCommentWithoutInventingSuccess() {
+        let activity = DSHToolActivity(
+            id: "ptc-purpose", callId: "ptc-call", sessionId: "s1", turnId: "t1",
+            toolName: "run_code", phase: "running",
+            arguments: #"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"#,
+            result: "", timestamp: .distantPast
+        )
+        XCTAssertEqual(ToolIntentPresenter.present(activity).title, "正在检查 migu.py 的 URL 拼接")
+        XCTAssertNil(ToolIntentPresenter.present(activity).outcomeSummary)
+    }
+
     func testOversizedPayloadRemainsStrictlyBounded() {
         let huge = "{\"path\":\"files/big.py\",\"data\":\"" + String(repeating: "x", count: 100_000) + "\"}"
         let activity = DSHToolActivity(

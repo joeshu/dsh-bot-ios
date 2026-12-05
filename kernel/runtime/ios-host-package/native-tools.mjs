@@ -507,6 +507,7 @@ function apply(context) {
       ...common, name: 'terminal_exec',
       description: 'Run one non-interactive command (`</dev/null`) in an isolated ARM64 Alpine Linux shell (iSH BusyBox, detect via `/proc/ish`; default 120s timeout, configurable 5–180s; up to 64 KiB output). Workspace `files/` is mounted at `/workspace` (the only live host↔guest bridge); guest clock is UTC. Note: iSH guest has NO working outbound network and blocks `ip`/`ifconfig`/`route`/`arp`/`netstat`/`ss`/`nslookup`/`dig` (which permanently spin-hang in iSH netlink)—use `python_exec`, `web_fetch`, or `web_search` for networking. For interactive stdin or persistent `cd`/env, use `terminal_session`. For >180s tasks, use `terminal_job_start`.',
       parameters: {
+        purpose: { type: 'string', description: 'Brief concrete task and target, in the user language. Put before command; this is a task label, not evidence of success.' },
         command: { type: 'string', required: true, description: 'A POSIX shell command, up to 8,000 characters / 32 KiB, with each line at most 3.5 KiB.' },
         timeoutSeconds: { type: 'number', description: 'Optional command timeout in seconds (5–180, default 120).' },
         cwd: { type: 'string', description: 'Optional working directory relative to /workspace (e.g. "project/src").' },
