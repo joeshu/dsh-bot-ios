@@ -2,8 +2,7 @@ import SwiftUI
 
 /// DesignSystem 4.0 Spotlight 2.0 Command Center.
 /// Floating Liquid Glass overlay above the composer with:
-/// - Recent & live status quick-control bar (`计划`, `审批`)
-/// - 4-category filter chips + Chinese/English/Pinyin 3-mode fuzzy search
+/// - Category menu and Chinese/English/Pinyin fuzzy search
 /// - Inline drill-down for `/permission` and `/file` without breaking typing flow
 /// - Keyboard-sized results; secondary controls live in the full command sheet
 struct ChatSessionQuickPalette: View {

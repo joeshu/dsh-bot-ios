@@ -69,6 +69,7 @@ final class ToolIntentPresenterTests: XCTestCase {
     @MainActor
     func testRequestUsageMapsRuntimeSessionToVisibleTopicAndRejectsUnknownTopics() {
         let host = LocalAgentHost()
+        host.bots = [BotProfile(id: "main", name: "Test", roleLabel: "Test")]
         host.recordRequestUsageMetrics(["sessionId": "ios:main", "inputTokens": 1234, "model": "model-a"])
         XCTAssertEqual(host.telemetryBySession["main"]?.latestRequestInputTokens, 1234)
         XCTAssertNil(host.telemetryBySession["ios:main"])
