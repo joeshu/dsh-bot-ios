@@ -241,7 +241,7 @@ public struct DSHPendingApprovalCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if approval.tool.lowercased() == "terminal_exec" {
-                Text("Bot 生成的每条命令都需单独批准；「沙盒免打扰」不会跳过终端审批。请完整检查下方命令。")
+                Text("当前这项命令仍需批准。自动审查会自动放行多数非高危操作；请完整检查下方命令。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ScrollView(.vertical) {
@@ -302,7 +302,7 @@ public struct DSHPendingApprovalCard: View {
                             onApproveSessionLease()
                         }
                     } else if let onApproveAndTrustSandbox {
-                        DSActionButton("批准并将本 Bot 切至「沙盒免打扰」", icon: "bolt.shield.fill", variant: .glass) {
+                        DSActionButton("批准并将本 Bot 切至「自动审查」", icon: "bolt.shield.fill", variant: .glass) {
                             onApproveAndTrustSandbox()
                         }
                     }
@@ -644,9 +644,9 @@ struct BottomApprovalDockView: View {
                                     onApproveSessionLease(approval)
                                 }
                             }
-                            Button("批准并切至「沙盒免打扰」") {
+                            Button("批准并切至「自动审查」") {
                                 DSHaptics.impact(.medium)
-                                showApprovalFeedback("已批准并切至沙盒免打扰")
+                                showApprovalFeedback("已批准并切至自动审查")
                                 onApproveAndTrustSandbox(approval)
                             }
                             Button("查看完整审批详情", action: onOpenFullSheet)
@@ -682,9 +682,9 @@ struct BottomApprovalDockView: View {
                                     onApproveSessionLease(approval)
                                 }
                             }
-                            Button("批准并切至「沙盒免打扰」") {
+                            Button("批准并切至「自动审查」") {
                                 DSHaptics.impact(.medium)
-                                showApprovalFeedback("已批准并切至沙盒免打扰")
+                                showApprovalFeedback("已批准并切至自动审查")
                                 onApproveAndTrustSandbox(approval)
                             }
                             Button("查看完整审批详情", action: onOpenFullSheet)

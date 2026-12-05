@@ -91,7 +91,10 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(models.includes('private static func isHeadingOrRule('), 'StreamingTurnState must seal headings/rules progressively')
 
   const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
-  assert.ok(host.includes('16_000_000'), 'LocalAgentHost must coalesce streaming at ~60 FPS (16ms)')
+  assert.match(host, /let flushInterval: UInt64 = streamedBytes >= 65_536\s*\?\s*50_000_000\s*:\s*\(streamedBytes >= 16_384 \? 42_000_000 : 33_000_000\)/,
+    'LocalAgentHost must coalesce normal streams at 33ms and lengthen cadence for large transcripts')
+  assert.match(host, /isFirstVisibleText \|\| isFirstReasoning[\s\S]*?flushPendingStreamBuffers\(for: sessionId\)/,
+    'the first visible token must still flush immediately')
   assert.ok(host.includes('case "chat.tool_draft":'), 'LocalAgentHost must handle chat.tool_draft notifications')
   assert.ok(host.includes('DSHToolActivity.extractActionSummary('), 'LocalAgentHost must populate liveToolSummary on tool start')
 
@@ -99,7 +102,8 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(cards.includes('private var recentActionSteps: [DSHToolActivity]'), 'DSHToolBurstCard must display recentActionSteps')
   assert.ok(cards.includes('runningElapsedSec'), 'DSHToolBurstCard must tick live elapsed seconds for running tools')
   assert.ok(cards.includes('step.resultSummary'), 'DSHToolBurstCard must display concise resultSummary per step')
-  assert.ok(read('ios/Sources/UI/ChatTimelineComponents.swift').includes('ToolIntentPresenter.cleanedThinkingTail(content, maxChars: 140)'), 'shared disclosure keeps a bounded preview when collapsed')
+  assert.match(read('ios/Sources/UI/ChatTimelineComponents.swift'), /ToolIntentPresenter\.cleanedThinkingTail\(\s*content,\s*maxChars: 140,\s*knownByteCount: resolvedByteCount\s*\)/,
+    'shared disclosure keeps a bounded preview and reuses its cached byte count')
   assert.ok(cards.includes('private func inlineMarkdownText(_ raw: String) -> Text'), 'StreamingTurnRow must render inline Markdown for liveTail')
   assert.ok(cards.includes('liveStream.liveToolSummary'), 'StreamingTurnRow must display liveToolSummary')
 

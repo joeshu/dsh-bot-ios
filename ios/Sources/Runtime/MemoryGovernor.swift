@@ -253,6 +253,28 @@ public final class MemoryGovernor: ObservableObject {
         return UIImage(cgImage: cgImage).jpegData(compressionQuality: compressionQuality)
     }
 
+    /// Converts picker-provided image bytes to a bounded JPEG without assuming their source format.
+    nonisolated public static func downsampleImage(
+        data: Data,
+        maxPixelSize: CGFloat = 1568,
+        compressionQuality: CGFloat = 0.82
+    ) -> Data? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbnailOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage).jpegData(compressionQuality: compressionQuality)
+    }
+
     nonisolated private static func classifyTier(
         availableMB: Double,
         osEvent: DispatchSource.MemoryPressureEvent

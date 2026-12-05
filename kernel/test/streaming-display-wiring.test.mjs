@@ -13,7 +13,7 @@ test('render parser normalizes a copy while original response remains available'
   assert.match(models, /text: existing \+ delta/)
   assert.match(cards, /StreamingMarkdownPresentation\.classify\(liveTail\)/)
   assert.match(cards, /Text\(verbatim: code\.body\)/)
-  assert.match(cards, /UIPasteboard\.general\.string = rawText/)
+  assert.match(cards, /UIPasteboard\.general\.string = segmentTextProvider\(\)/)
 })
 
 test('current live and durable tools share process cards while old history stays compact', () => {
@@ -22,7 +22,8 @@ test('current live and durable tools share process cards while old history stays
 
   const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('public struct StreamStallNoticeRow:'))
   assert.doesNotMatch(live, /items\.count == 1/)
-  assert.match(live, /activeTurnActivities\.map \{ \$0\.id \+ ":" \+ \$0\.phase \}/)
+  assert.match(live, /self\.activeTurnActivityFingerprint = activeTurnActivities\.map \{ \$0\.id \+ ":" \+ \$0\.phase \}/)
+  assert.match(live, /\.onChange\(of: activeTurnActivityFingerprint\)/)
 })
 
 test('a stale timer cannot flush a newer turn; pending reader intents cancel automatic jumps', () => {

@@ -40,9 +40,9 @@ final class ChatSessionMenuTests: XCTestCase {
     }
 
     func testLiteralPathsAndOrdinaryProseAreNotConsumedAsLocalCommands() {
-        XCTAssertEqual(ChatSessionMenu.exactCommand("  /MODEL "), .model)
+        XCTAssertNil(ChatSessionMenu.exactCommand("  /MODEL "), "Model selection is a composer control, not a slash command")
         XCTAssertEqual(ChatSessionMenu.commandToken("/"), "/")
-        XCTAssertEqual(ChatSessionMenu.matches("/mo", in: context()).map(\.action), [.model])
+        XCTAssertTrue(ChatSessionMenu.matches("/mo", in: context()).isEmpty)
         for input in ["/tmp/image.png", "/plan ask", "text /plan", "/model\n", "/\(String(repeating: "a", count: 49))"] {
             XCTAssertNil(ChatSessionMenu.commandToken(input))
             XCTAssertNil(ChatSessionMenu.exactCommand(input))
@@ -62,8 +62,8 @@ final class ChatSessionMenuTests: XCTestCase {
 
     func testQuickPaletteGroupsUseExistingActionsAndKeepDestructiveEntriesOut() {
         let groups = ChatSessionMenu.palette("/", in: context())
-        XCTAssertEqual(groups.map(\.title), ["模式与模型", "文件与上下文", "AI 功能"])
-        XCTAssertEqual(groups[0].entries.map(\.action), [.plan, .model, .settings])
+        XCTAssertEqual(groups.map(\.title), ["模式与审批", "文件与上下文", "AI 功能"])
+        XCTAssertEqual(groups[0].entries.map(\.action), [.plan, .settings])
         XCTAssertEqual(groups[1].entries.map(\.action), [.attachFile, .quote, .skills])
         XCTAssertEqual(groups[2].entries.map(\.action), [.summarize])
         XCTAssertTrue(ChatSessionMenu.palette("/cle", in: context()).isEmpty)
@@ -84,7 +84,7 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertEqual(ChatSessionMenu.matches("/sum", in: context(draft: true)).first?.enabled, false)
         XCTAssertNil(ChatSessionMenu.exactCommand(ChatSessionMenu.summaryPrompt))
         XCTAssertEqual(ChatSessionMenu.palette("/", in: context(privateChat: true)).map(\.title),
-                       ["模式与模型", "AI 功能"])
+                       ["模式与审批", "AI 功能"])
     }
     func testNewDestinationsKeepScopeAndDoNotExpandPrivateWorkspaceAccess() {
         XCTAssertNotNil(ChatSessionMenu.entry(.capabilities, in: context(privateChat: true)))
@@ -103,10 +103,10 @@ final class ChatSessionMenuTests: XCTestCase {
 
     func testSpotlightChineseAndPinyinFuzzySearch() {
         let ctx = context()
-        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/模型", in: ctx).flatMap(\.entries).map(\.action).contains(.model))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/审批", in: ctx).flatMap(\.entries).map(\.action).contains(.settings))
         XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/压缩", in: ctx).flatMap(\.entries).map(\.action).contains(.compact))
         XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/总结", in: ctx).flatMap(\.entries).map(\.action).contains(.summarize))
-        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/mx", in: ctx).flatMap(\.entries).map(\.action).contains(.model))
+        XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/sp", in: ctx).flatMap(\.entries).map(\.action).contains(.settings))
         XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/ys", in: ctx).flatMap(\.entries).map(\.action).contains(.compact))
         XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/终端", in: ctx).flatMap(\.entries).map(\.action).contains(.terminal))
         XCTAssertTrue(ChatSessionMenu.spotlightGroups(input: "/轨迹", in: ctx).flatMap(\.entries).map(\.action).contains(.trace))
@@ -133,7 +133,7 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertEqual(ChatSessionMenu.exactCommand("/trace"), .trace)
         XCTAssertEqual(ChatSessionMenu.exactCommand("/review"), .reviewTemplate)
         XCTAssertEqual(ChatSessionMenu.entry(.reviewTemplate, in: context(draft: true))?.enabled, false)
-        XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .model))
+        XCTAssertFalse(ChatSessionMenu.inlineDrilldownSupported(for: .model))
         XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .settings))
         XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .attachFile))
     }

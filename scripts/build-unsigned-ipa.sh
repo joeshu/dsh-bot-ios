@@ -118,7 +118,7 @@ if [[ -n "${DSBOT_RESIGN_PROFILE:-}" && -n "${DSBOT_RESIGN_IDENTITY:-}" ]]; then
   bash "$ROOT/scripts/resign-ios-ipa.sh"     "$BUILD/candidate/$IPA" "$DSBOT_RESIGN_PROFILE" "$DSBOT_RESIGN_IDENTITY" "$BUILD/candidate/$SIGNED_IPA"
   mv "$BUILD/candidate/$SIGNED_IPA" "$OUT_DIR/$SIGNED_IPA"
 fi
-for name in "$IPA" ipa-report.json source.json SHA256SUMS.txt; do
+for name in "$IPA" ipa-report.json; do
   mv "$BUILD/candidate/$name" "$OUT_DIR/$name"
 done
 echo "Verified unsigned IPA at $OUT_DIR/$IPA"

@@ -307,10 +307,15 @@ public enum ToolIntentPresenter {
     // MARK: - 4. Cleaned Live Thinking Subtitle Preview
 
     /// Strips raw Markdown syntax (`**`, `` ` ``, `#`, list markers) and trims cleanly at word/clause boundaries.
-    public static func cleanedThinkingTail(_ raw: String, maxChars: Int = 140) -> String {
-        // Task #4: Bound work to the trailing window before trimming so 20k+ char thinking streams
-        // remain O(1) per token instead of scanning/copying the entire buffer on every delta.
-        let boundedRaw = raw.utf8.count > maxChars * 6 ? String(raw.suffix(maxChars * 2)) : raw
+    public static func cleanedThinkingTail(
+        _ raw: String,
+        maxChars: Int = 140,
+        knownByteCount: Int? = nil
+    ) -> String {
+        // Streaming callers pass the accumulated count so deciding whether to
+        // bound the preview never scans the full reasoning buffer per flush.
+        let byteCount = knownByteCount ?? raw.utf8.count
+        let boundedRaw = byteCount > maxChars * 6 ? String(raw.suffix(maxChars * 2)) : raw
         let trimmed = boundedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         let suffixWindow = trimmed.count > maxChars * 2 ? String(trimmed.suffix(maxChars * 2)) : trimmed

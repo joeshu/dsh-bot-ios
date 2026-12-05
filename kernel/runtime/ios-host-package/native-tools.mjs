@@ -180,12 +180,43 @@ const WEB_APPROVAL_REQUIRED_TOOLS = new Set([
 async function collectRedactedRuntimeInspect(context, runtime, exec) {
   const bridgeCtx = resolveSessionBridgeContext(context, runtime, exec?.agent?.session)
   const skillsSvc = getOptionalService(context, 'skills')
+  const redteamSkillDirs = [
+    join(iosHost().workspace || process.env.DSH_HOME || '', 'redteam', 'skills'),
+    join(iosHost().profileDir || join(iosHost().workspace || process.env.DSH_HOME || '', 'profiles', 'dsh'),
+      'node_modules', 'dsh-purge-safe', 'skills', 'redteam'),
+  ]
+  const redteamSkillNames = new Set()
+  for (const dir of redteamSkillDirs) {
+    if (!dir || !existsSync(dir)) continue
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && existsSync(join(dir, entry.name, 'SKILL.md'))) redteamSkillNames.add(entry.name)
+        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md') && !entry.name.toLowerCase().startsWith('readme')) {
+          redteamSkillNames.add(entry.name.replace(/\.md$/i, ''))
+        }
+      }
+    } catch {}
+  }
+  const toolsSvc = getOptionalService(context, 'tools')
+  let registeredToolNames = []
+  try {
+    const registered = typeof toolsSvc?.list === 'function' ? toolsSvc.list() : []
+    registeredToolNames = registered.map((item) => typeof item === 'string' ? item : item?.name).filter(Boolean)
+  } catch {}
+  const currentSessionId = String(exec?.agent?.session?.id ?? '')
+  const redteamPolicy = runtime?.redteamTurnPolicies?.get?.(bridgeCtx?.rootSessionId ?? currentSessionId)
+  const activeTurn = bridgeCtx?.active
+  const redteamAvailable = runtime?.redteamToolsEnabled === true
+    && redteamPolicy?.enabled === true
+    && registeredToolNames.some((name) => String(name).startsWith('redteam_'))
   let skillNames = []
   if (skillsSvc && typeof skillsSvc.list === 'function') {
     try {
       const listed = await skillsSvc.list()
       if (Array.isArray(listed)) {
-        skillNames = listed.map((s) => String(s?.name ?? s?.id ?? '')).filter(Boolean).sort()
+        skillNames = listed.map((s) => String(s?.name ?? s?.id ?? '')).filter((name) => {
+          return Boolean(name) && (redteamAvailable || !redteamSkillNames.has(name))
+        }).sort()
       }
     } catch {}
   }
@@ -210,9 +241,8 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
   const skillScanDirs = [
     join(workspace, 'skills'),
     join(workspace, 'files', 'skills'),
-    join(workspace, 'redteam', 'skills'),
-    join(profileDir, 'node_modules', 'dsh-purge-safe', 'skills', 'redteam'),
   ]
+  if (redteamAvailable) skillScanDirs.push(...redteamSkillDirs)
   for (const dir of skillScanDirs) {
     if (!dir || !existsSync(dir)) continue
     try {
@@ -224,7 +254,7 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
       }
     } catch {}
   }
-  const diskSkillNames = [...diskSkillSet].sort()
+  const diskSkillNames = [...diskSkillSet].filter((name) => redteamAvailable || !redteamSkillNames.has(name)).sort()
   const mergedSkillNames = [...new Set([...skillNames, ...diskSkillNames])].sort()
 
   const alpineBins = []
@@ -248,7 +278,6 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
     } catch {}
   }
 
-  const toolsSvc = getOptionalService(context, 'tools')
   const toolCount = typeof toolsSvc?.list === 'function' ? toolsSvc.list().length : undefined
 
   return {
@@ -257,6 +286,11 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
     sessionId: exec?.agent?.session?.id ?? '',
     rootSessionId: bridgeCtx?.rootSessionId ?? '',
     permissionMode: bridgeCtx?.permissionMode ?? 'ask',
+    turnCapabilities: activeTurn ? {
+      toolsEnabled: activeTurn.toolsEnabled === true,
+      webSearchEnabled: activeTurn.webSearchEnabled === true,
+      redteamToolsEnabled: redteamPolicy?.enabled === true && registeredToolNames.some((name) => String(name).startsWith('redteam_')),
+    } : null,
     subagentConfig: {
       maxDepth: runtime?.liveConfig?.subagentMaxDepth ?? 2,
       maxActive: runtime?.liveConfig?.subagentMaxActive ?? 3,
@@ -267,6 +301,7 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
       registeredCount: skillNames.length,
       diskCount: diskSkillNames.length,
       names: mergedSkillNames,
+      redteamAvailable,
     },
     credentials: credentialStatus,
     redteam: {

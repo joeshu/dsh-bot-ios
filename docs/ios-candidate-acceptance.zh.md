@@ -5,7 +5,7 @@
 - 团队和生图使用本机 HTTP 流式有界读取。团队成功响应上限 8 MiB，生图 512 KiB；在解码前限制实际收到的字节，缺失或不准确的 Content-Length 不影响上限。错误响应只用状态码、不读取正文，不跟随重定向。超限停止读取并提示；团队保留已有消息和阅读位置。
 - 团队历史还有第二层预算：最多 1,500 个显示项/12 MiB 累计 UTF-8 与元数据估算。它不是 iOS 进程总内存实测；达上限会保留现有记录并提示手动回到最新或去工作台。
 - 离线 WebKit 预览若未能加载或 WebContent 退出，会回退到源码，不再只显示空白。关闭预览会停止加载并卸下委托；离线规则、脚本禁用和输入上限保持不变。
-- main 分支上的 iOS Native IPA 流水线只有在编译、打包检查、运行时冒烟及模拟器 XCTest 全部通过后，才可发布 unsigned prerelease。仅包含 `[publish unsigned IPA]` 的 main 提交会触发公开 Release。Release 附 `candidate-verification.json`、IPA 报告、提交来源、iSH/Alpine 源材料、许可说明和 SHA-256 清单。凭证绑定仓库、提交、Actions run、精确 IPA 哈希、Bundle ID、版本与 build；它明确记录真机验收尚未执行。
+- v2.6.36 的旧版发布流程在编译、打包检查、运行时冒烟及模拟器 XCTest 全部通过后发布 unsigned prerelease，并附带候选证明、报告和源材料。后续发布流程会核对合并 PR 的原样代码树及成功 CI，复用 PR 模拟器结果，并且只附 IPA。候选证明仍在 Actions 内部核对提交、run、IPA 哈希、Bundle ID、版本与 build；CI 不执行真机验收。
 
 ## 何时下候选，何时替换正式自用包
 

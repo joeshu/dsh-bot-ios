@@ -10,7 +10,7 @@ import PhotosUI
 import UIKit
 #endif
 
-/// A-3: Extracted ChatView cockpit header, Model+Sandbox popover, and session action dispatcher.
+/// A-3: Extracted ChatView cockpit header and session action dispatcher.
 extension ChatView {
     var sessionNavigationHeader: some View {
         let isRunning = host.isSessionStreaming(activeSessionId)
@@ -56,98 +56,19 @@ extension ChatView {
                 .accessibilityValue(activeThread.title)
             }
             if !dynamicType.isAccessibilitySize {
-                Button {
-                    showsQuickCockpitPopover = true
-                    DSHaptics.impact(.soft)
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(ToolIntentPresenter.shortModelName(selectedModel))
-                        Text("·")
-                        Text(liveBot.permissionModeLabel)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                    }
-                    .font(DS.Font.navMeta)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(1)
+                HStack(spacing: 3) {
+                    Text(ToolIntentPresenter.shortModelName(selectedModel))
+                    Text("·")
+                    Text(liveBot.permissionModeLabel)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("快捷切换本话题模型与沙盒档位")
-                .popover(isPresented: $showsQuickCockpitPopover, arrowEdge: .top) {
-                    quickCockpitPopoverContent
-                }
+                .font(DS.Font.navMeta)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineLimit(1)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("当前模型与审批档位")
             }
         }
         .frame(minHeight: DS.Space.minTap)
-    }
-
-    var quickCockpitPopoverContent: some View {
-        VStack(alignment: .leading, spacing: DS.Space.sm) {
-            HStack {
-                Text("本话题快捷开关")
-                    .dsFont(.navTitle)
-                    .foregroundStyle(DS.Color.inkPrimary)
-                Spacer()
-                DSPresetBadge(presetId: liveBot.agentPreset, label: host.agentPresetName(liveBot.agentPreset))
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: DS.Space.xs) {
-                Text("当前模型").dsFont(.captionSemibold).foregroundStyle(DS.Color.inkTertiary)
-                Button {
-                    showsQuickCockpitPopover = false
-                    dispatchSessionAction(.model)
-                } label: {
-                    HStack {
-                        Image(systemName: "cpu").font(.system(size: 12)).foregroundStyle(DS.Color.accent)
-                        Text(selectedModel.isEmpty ? "选择模型" : selectedModel)
-                            .dsFont(.intentTitle)
-                            .foregroundStyle(DS.Color.inkPrimary)
-                            .lineLimit(1)
-                        Spacer()
-                        Text("切换").dsFont(.captionSemibold).foregroundStyle(DS.Color.accent)
-                    }
-                    .padding(.horizontal, DS.Space.sm)
-                    .frame(minHeight: 38)
-                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(menuContext.sessionBusy)
-            }
-            VStack(alignment: .leading, spacing: DS.Space.xs) {
-                Text("审批与沙盒档位").dsFont(.captionSemibold).foregroundStyle(DS.Color.inkTertiary)
-                let modes: [(String, String)] = [("ask", "标准审批"), ("autoReview", "沙盒免打扰"), ("readOnly", "只读保护")]
-                HStack(spacing: DS.Space.xs) {
-                    ForEach(modes, id: \.0) { mode in
-                        let selected = liveBot.permissionMode == mode.0
-                        Button {
-                            host.setPermissionMode(sessionId: activeSessionId, mode: mode.0)
-                            DSHaptics.impact(.light)
-                        } label: {
-                            Text(mode.1)
-                                .dsFont(selected ? .captionSemibold : .navMeta)
-                                .foregroundStyle(selected ? DS.Color.onAccent : DS.Color.inkSecondary)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 32)
-                                .background(selected ? DS.Color.accent : DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            Button {
-                showsQuickCockpitPopover = false
-                dispatchSessionAction(.settings)
-            } label: {
-                Text("完整模式与审批设置…")
-                    .dsFont(.captionSemibold)
-                    .foregroundStyle(DS.Color.accent)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(DS.Space.md)
-        .frame(minWidth: 280, maxWidth: 320)
-        .presentationCompactAdaptation(.popover)
     }
 
     @ViewBuilder

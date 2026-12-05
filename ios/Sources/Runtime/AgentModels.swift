@@ -19,7 +19,7 @@ public struct PendingApproval: Identifiable, Equatable {
 
     public var modeLabel: String {
         switch permissionMode {
-        case "autoReview": return "沙盒免打扰"
+        case "autoReview": return "自动审查"
         case "readOnly": return "只读保护"
         default: return "标准审批"
         }
@@ -28,8 +28,8 @@ public struct PendingApproval: Identifiable, Equatable {
     public var confirmationReason: String {
         if permissionMode == "autoReview" {
             return isDSH
-                ? "DSH 为本次操作请求确认；沙盒免打扰不会替 DSH 批准。"
-                : "本次操作不符合原生沙盒自动放行条件。"
+                ? "本次操作触发了人工审批规则；自动审查不会替你批准高危操作。"
+                : "本次操作触发了人工审批规则，仍需你确认。"
         }
         if permissionMode == "readOnly" { return "只读保护未自动批准此操作，请核对请求范围。" }
         return "当前档位要求手动确认这项操作。"
@@ -676,11 +676,11 @@ public struct BotProfile: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
-    public static let sandboxQuietApprovalHelp = "沙盒免打扰只自动放行符合条件的设备状态查询和工作区写入、编辑。终端、安装软件包、联网及其他需要确认的操作仍会弹窗。"
+    public static let autoReviewApprovalHelp = "自动审查会跳过多数工具审批。触发高风险规则或系统保护的操作仍会要求确认或被拦截。该档位可能自动运行 Python、终端、联网和远程工具；需要每项操作都确认时请选择标准审批。"
 
     public var permissionModeLabel: String {
         switch permissionMode {
-        case "autoReview": return "沙盒免打扰"
+        case "autoReview": return "自动审查"
         case "readOnly": return "只读保护"
         default: return "标准审批"
         }
@@ -745,10 +745,30 @@ public enum StreamingSegmentKind: Equatable {
 public struct StreamingSegment: Identifiable, Equatable {
     public let id: String
     public var kind: StreamingSegmentKind
+    /// Incremented with each delta so views can compare a small value instead of
+    /// comparing an ever-growing transcript string on every stream flush.
+    public var revision: Int
+    public var utf8ByteCount: Int
+    public var characterCount: Int
+    public var containsControlMarkers: Bool
+    public var hasVisibleCharacters: Bool
 
-    public init(id: String, kind: StreamingSegmentKind) {
+    public init(
+        id: String,
+        kind: StreamingSegmentKind,
+        revision: Int = 0,
+        utf8ByteCount: Int = 0,
+        characterCount: Int = 0,
+        containsControlMarkers: Bool = false,
+        hasVisibleCharacters: Bool = false
+    ) {
         self.id = id
         self.kind = kind
+        self.revision = revision
+        self.utf8ByteCount = utf8ByteCount
+        self.characterCount = characterCount
+        self.containsControlMarkers = containsControlMarkers
+        self.hasVisibleCharacters = hasVisibleCharacters
     }
 }
 
@@ -757,14 +777,15 @@ public struct StreamingSegment: Identifiable, Equatable {
 public final class StreamingTurnState: ObservableObject {
     @Published public var sessionId: String?
     @Published public var turnId: String?
-    @Published public var content: String = ""
+    @Published public private(set) var content: String = ""
     /// Presentation of the active chronological text segment, not a second parser.
     public var stableBlocks: [String] { markdown.stableBlocks }
     public var liveTail: String { markdown.liveTail }
-    @Published public var reasoning: String = ""
-    /// UTF-8 metrics do not re-segment the accumulated text into graphemes on each tick.
-    public var contentByteCount: Int { content.utf8.count }
-    public var reasoningByteCount: Int { reasoning.utf8.count }
+    @Published public private(set) var reasoning: String = ""
+    /// These counters are advanced from each delta; reading them stays constant-time.
+    public private(set) var contentByteCount: Int = 0
+    public private(set) var reasoningByteCount: Int = 0
+    public private(set) var textSegmentCount: Int = 0
     @Published public var segments: [StreamingSegment] = []
     @Published public var phase: StreamTurnPhase = .connecting
     @Published public var firstTokenMs: Int?
@@ -776,6 +797,8 @@ public final class StreamingTurnState: ObservableObject {
 
     private var markdown = SegmentMarkdownParser()
     private var renderTrailingCR = false
+    private var activeTextControlScanTail = ""
+    private var activeTextContainsControlMarkers = false
     private var activeThinkingStartedAt: Date? = nil
     private var recordedToolCallIDs: Set<String> = []
     private var nextSegmentCounter: Int = 0
@@ -786,7 +809,10 @@ public final class StreamingTurnState: ObservableObject {
         self.sessionId = sessionId
         self.turnId = turnId
         self.content = ""
+        self.contentByteCount = 0
         self.reasoning = ""
+        self.reasoningByteCount = 0
+        self.textSegmentCount = 0
         self.segments = []
         self.phase = .connecting
         self.firstTokenMs = nil
@@ -797,6 +823,7 @@ public final class StreamingTurnState: ObservableObject {
         self.liveToolSummary = nil
         self.markdown = SegmentMarkdownParser()
         self.renderTrailingCR = false
+        self.resetActiveTextControlScan()
         self.activeThinkingStartedAt = nil
         self.nextSegmentCounter = 0
         self.recordedToolCallIDs.removeAll()
@@ -805,9 +832,11 @@ public final class StreamingTurnState: ObservableObject {
     // Drop the provisional rendering once the same step has a durable row.
     // Keep raw turn content for copying, checkpoint recovery and legacy completion.
     func retireCommittedPresentation() {
+        textSegmentCount = 0
         segments.removeAll(keepingCapacity: true)
         markdown = SegmentMarkdownParser()
         renderTrailingCR = false
+        resetActiveTextControlScan()
         activeThinkingStartedAt = nil
         liveToolSummary = nil
     }
@@ -828,7 +857,10 @@ public final class StreamingTurnState: ObservableObject {
             if !isComplete {
                 let dur: Int? = activeThinkingStartedAt.map { max(1, Int(Date().timeIntervalSince($0).rounded())) }
                 activeThinkingStartedAt = nil
-                segments[lastIndex].kind = .thinking(text: text, isComplete: true, durationSeconds: dur)
+                var segment = segments[lastIndex]
+                segment.kind = .thinking(text: text, isComplete: true, durationSeconds: dur)
+                segment.characterCount = text.count
+                segments[lastIndex] = segment
             }
         case .text(let text, var blocks, let tail, let isComplete):
             if !isComplete {
@@ -836,9 +868,13 @@ public final class StreamingTurnState: ObservableObject {
                 if !remaining.isEmpty {
                     blocks.append(remaining)
                 }
-                segments[lastIndex].kind = .text(text: text, stableBlocks: blocks, liveTail: "", isComplete: true)
+                var segment = segments[lastIndex]
+                segment.kind = .text(text: text, stableBlocks: blocks, liveTail: "", isComplete: true)
+                segment.characterCount = text.count
+                segments[lastIndex] = segment
                 markdown = SegmentMarkdownParser()
             }
+            resetActiveTextControlScan()
         case .toolGroup:
             break
         }
@@ -848,15 +884,24 @@ public final class StreamingTurnState: ObservableObject {
     public func appendReasoning(_ delta: String) {
         guard !delta.isEmpty else { return }
         reasoning += delta
+        reasoningByteCount += delta.utf8.count
         if let lastIndex = segments.indices.last,
            case .thinking(let existing, false, _) = segments[lastIndex].kind {
-            segments[lastIndex].kind = .thinking(text: existing + delta, isComplete: false, durationSeconds: nil)
+            var segment = segments[lastIndex]
+            segment.kind = .thinking(text: existing + delta, isComplete: false, durationSeconds: nil)
+            segment.revision += 1
+            segment.utf8ByteCount += delta.utf8.count
+            segment.characterCount += delta.count
+            segments[lastIndex] = segment
         } else {
             sealLastSegmentIfNeeded()
             activeThinkingStartedAt = Date()
             segments.append(StreamingSegment(
                 id: makeSegmentId("think"),
-                kind: .thinking(text: delta, isComplete: false, durationSeconds: nil)
+                kind: .thinking(text: delta, isComplete: false, durationSeconds: nil),
+                revision: 1,
+                utf8ByteCount: delta.utf8.count,
+                characterCount: delta.count
             ))
         }
     }
@@ -902,19 +947,45 @@ public final class StreamingTurnState: ObservableObject {
         return false
     }
 
+    private func resetActiveTextControlScan() {
+        activeTextControlScanTail = ""
+        activeTextContainsControlMarkers = false
+    }
+
+    /// Control markers are ASCII and at most eight characters long. Carry only
+    /// the preceding seven characters so markers split across deltas are found
+    /// without rescanning the accumulated segment.
+    private func updateActiveTextControlScan(with delta: String) -> Bool {
+        guard !activeTextContainsControlMarkers else { return true }
+        let window = activeTextControlScanTail + delta
+        activeTextContainsControlMarkers = window.contains("<skill") || window.contains("</skill>")
+        activeTextControlScanTail = String(window.suffix(7))
+        return activeTextContainsControlMarkers
+    }
+
     /// Keep original bytes for copy/history; parse only the currently active speech segment.
     public func appendContent(_ delta: String) {
         guard !delta.isEmpty else { return }
         content += delta
         let renderDelta = StreamingMarkdownPresentation.normalizeNewlines(delta, trailingCR: &renderTrailingCR)
+        contentByteCount += delta.utf8.count
 
         if let lastIndex = segments.indices.last,
            case .text(let existing, _, _, false) = segments[lastIndex].kind {
+            let containsControlMarkers = updateActiveTextControlScan(with: delta)
             markdown.append(renderDelta)
-            segments[lastIndex].kind = .text(
+            var segment = segments[lastIndex]
+            segment.kind = .text(
                 text: existing + delta, stableBlocks: markdown.stableBlocks,
                 liveTail: markdown.liveTail, isComplete: false
             )
+            segment.revision += 1
+            segment.utf8ByteCount += delta.utf8.count
+            segment.characterCount += delta.count
+            segment.containsControlMarkers = containsControlMarkers
+            segment.hasVisibleCharacters = segment.hasVisibleCharacters
+                || delta.contains(where: { !$0.isWhitespace })
+            segments[lastIndex] = segment
         } else {
             // Leading stream separators do not create a visually empty bubble.
             // Keep the raw turn bytes independent of this presentation decision.
@@ -923,12 +994,20 @@ public final class StreamingTurnState: ObservableObject {
             sealLastSegmentIfNeeded()
             markdown = SegmentMarkdownParser()
             markdown.append(rendered)
+            resetActiveTextControlScan()
+            let containsControlMarkers = updateActiveTextControlScan(with: delta)
+            textSegmentCount += 1
             segments.append(StreamingSegment(
                 id: makeSegmentId("text"),
                 kind: .text(
                     text: delta, stableBlocks: markdown.stableBlocks,
                     liveTail: markdown.liveTail, isComplete: false
-                )
+                ),
+                revision: 1,
+                utf8ByteCount: delta.utf8.count,
+                characterCount: delta.count,
+                containsControlMarkers: containsControlMarkers,
+                hasVisibleCharacters: delta.contains(where: { !$0.isWhitespace })
             ))
         }
     }
@@ -1017,7 +1096,10 @@ public final class StreamingTurnState: ObservableObject {
         sessionId = nil
         turnId = nil
         content = ""
+        contentByteCount = 0
         reasoning = ""
+        reasoningByteCount = 0
+        textSegmentCount = 0
         segments = []
         recordedToolCallIDs.removeAll()
         phase = .connecting
@@ -1029,6 +1111,7 @@ public final class StreamingTurnState: ObservableObject {
         liveToolSummary = nil
         markdown = SegmentMarkdownParser()
         renderTrailingCR = false
+        resetActiveTextControlScan()
         activeThinkingStartedAt = nil
         nextSegmentCounter = 0
     }

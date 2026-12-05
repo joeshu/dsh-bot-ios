@@ -15,6 +15,16 @@ final class ChatPresentationProjectionTests: XCTestCase {
               activeTurnID: active, showsApprovals: showsApprovals)
     }
 
+    private func toolIDs(in rows: [ChatTranscriptRow]) -> [String] {
+        rows.flatMap { row in
+            switch row {
+            case .tool(let activity): return [activity.id]
+            case .toolBurst(let activities): return activities.map(\.id)
+            default: return []
+            }
+        }
+    }
+
     func testFrequentLiveAndOtherSessionUpdatesDoNotRebuildSettledRows() {
         let ui = ChatTranscriptProjection()
         let rows = (0..<300).map { index in
@@ -37,7 +47,8 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(ui.settledBuildCount, 1)
         let ended = ui.snapshot(for: input(messages: rows, tools: [prior, remote, current], active: nil), cache: true)
         XCTAssertTrue(ended.liveActivities.isEmpty)
-        XCTAssertEqual(ended.rows.count, 302)
+        XCTAssertEqual(ended.rows.count, 301, "Adjacent settled tools share one collapsible row")
+        XCTAssertEqual(Set(toolIDs(in: ended.rows)), Set(["prior", "active"]))
         XCTAssertEqual(ui.settledBuildCount, 2)
     }
 
@@ -96,7 +107,8 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(receipts.rows.map(\.id), before.rows.map(\.id))
         XCTAssertEqual(ui.settledBuildCount, 1)
         let after = ui.snapshot(for: input(tools: [b, a], active: nil, audits: [approval]), cache: true)
-        XCTAssertEqual(before.rows.map(\.id), ["tool-a", "tool-b"])
+        XCTAssertEqual(before.rows.map(\.id), ["tool-a"], "Adjacent tool calls are grouped into one stable row")
+        XCTAssertEqual(toolIDs(in: before.rows), ["a", "b"], "The grouped row must preserve call order")
         XCTAssertEqual(after.rows.map(\.id), before.rows.map(\.id))
         XCTAssertEqual(after.linkedAuditsByToolID["b"]?.map(\.id), ["receipt"])
         XCTAssertNil(after.linkedAuditsByToolID["a"])

@@ -7,8 +7,14 @@ import UIKit
 
 // Purely a presentation filter. No marker dispatches a skill or proves it ran.
 enum DSChatControlText {
-    static func assistantDisplay(_ raw: String, live: Bool = false) -> String {
-        guard raw.contains("<skill") || raw.contains("</skill>") else { return raw }
+    static func assistantDisplay(
+        _ raw: String,
+        live: Bool = false,
+        knownToContainControlMarkers: Bool? = nil
+    ) -> String {
+        let hasMarkers = knownToContainControlMarkers
+            ?? (raw.contains("<skill") || raw.contains("</skill>"))
+        guard hasMarkers else { return raw }
         var output: [String] = []
         var markerBody: [String]?
         var fence: (Character, Int)?
@@ -61,7 +67,7 @@ enum DSChatControlText {
 
 private struct StreamingTextSegmentCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rawText == rhs.rawText
+        lhs.segmentRevision == rhs.segmentRevision
             && lhs.stableBlocks == rhs.stableBlocks
             && lhs.liveTail == rhs.liveTail
             && lhs.isComplete == rhs.isComplete
@@ -70,7 +76,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
             && lhs.hasMultipleTextSegments == rhs.hasMultipleTextSegments
     }
 
-    let rawText: String
+    let segmentRevision: Int
+    let segmentTextProvider: () -> String
+    let hasSelectableText: Bool
     let stableBlocks: [String]
     let liveTail: String
     let isComplete: Bool
@@ -118,7 +126,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
                             .font(.caption2)
                         Text(code.language.isEmpty ? "CODE" : code.language.uppercased())
                             .font(.caption2.weight(.semibold))
-                        Text(isComplete ? "· \(lineCount) 行" : "· \(lineCount) 行 · 生成中")
+                        Text(code.hasOmittedPrefix
+                             ? "· 预览末尾 \(lineCount) 行"
+                             : (isComplete ? "· \(lineCount) 行" : "· \(lineCount) 行 · 生成中"))
                             .font(DS.Font.microBadge)
                             .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusRunning)
                     }
@@ -170,9 +180,10 @@ private struct StreamingTextSegmentCard: View, Equatable {
         }
         #if canImport(UIKit)
         .contextMenu {
-            if let onSelectToSteer, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let onSelectToSteer, hasSelectableText {
                 Button {
-                    let snippet = String(rawText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+                    let selectedText = segmentTextProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+                    let snippet = String(selectedText.prefix(120))
                     onSelectToSteer(snippet)
                     DSHaptics.impact(.soft)
                 } label: {
@@ -180,7 +191,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                 }
             }
             Button {
-                UIPasteboard.general.string = rawText
+                UIPasteboard.general.string = segmentTextProvider()
                 DSHaptics.impact(.light)
             } label: {
                 Label("复制本段内容", systemImage: "doc.on.doc")
@@ -188,7 +199,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
             if hasMultipleTextSegments, let provider = fullTurnTextProvider {
                 Button {
                     let full = provider()
-                    let target = full.isEmpty ? rawText : DSChatControlText.assistantDisplay(full, live: !isComplete)
+                    let target = full.isEmpty
+                        ? segmentTextProvider()
+                        : DSChatControlText.assistantDisplay(full, live: !isComplete)
                     UIPasteboard.general.string = target
                     DSHaptics.impact(.light)
                 } label: {
@@ -254,8 +267,9 @@ struct StreamingTurnTelemetry: View {
 public struct StreamingTurnRow: View {
     let botName: String
     @ObservedObject var liveStream: StreamingTurnState
-    let activeTurnActivities: [DSHToolActivity]
-    let showsOnlyPendingText: Bool
+    private let activitiesByID: [String: DSHToolActivity]
+    private let activeTurnActivityFingerprint: [String]
+    private let runningActivityIDs: Set<String>
     let showsBotIdentity: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
@@ -269,7 +283,6 @@ public struct StreamingTurnRow: View {
         botName: String,
         liveStream: StreamingTurnState,
         activeTurnActivities: [DSHToolActivity] = [],
-        showsOnlyPendingText: Bool = false,
         showsBotIdentity: Bool = true,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
@@ -278,8 +291,12 @@ public struct StreamingTurnRow: View {
     ) {
         self.botName = botName
         self.liveStream = liveStream
-        self.activeTurnActivities = activeTurnActivities
-        self.showsOnlyPendingText = showsOnlyPendingText
+        self.activitiesByID = Dictionary(
+            activeTurnActivities.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        self.activeTurnActivityFingerprint = activeTurnActivities.map { $0.id + ":" + $0.phase }
+        self.runningActivityIDs = Set(activeTurnActivities.lazy.filter { $0.phase == "started" }.map(\.id))
         self.showsBotIdentity = showsBotIdentity
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
@@ -301,9 +318,9 @@ public struct StreamingTurnRow: View {
     }
 
     public var body: some View {
-        if !showsOnlyPendingText || !liveStream.segments.isEmpty {
-            provisionalTimeline
-        }
+        // Keep connection and phase feedback in the conversation timeline from
+        // the start of a turn; the fixed composer dock is reserved for actions.
+        provisionalTimeline
     }
 
     @ViewBuilder
@@ -316,16 +333,28 @@ public struct StreamingTurnRow: View {
                 presentationID: liveStream.presentationID(for: segment),
                 isComplete: isComplete || isCancelling,
                 durationSeconds: durationSeconds,
-                isCurrentTurn: true
+                isCurrentTurn: true,
+                contentRevision: segment.revision,
+                contentByteCount: segment.utf8ByteCount,
+                contentCharacterCount: segment.characterCount
             )
             .equatable()
         case .text(let rawText, let blocks, let tail, let isComplete):
             let settled = isComplete || isCancelling
-            let visible = DSChatControlText.assistantDisplay(rawText, live: !settled)
-            if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let filtered = visible != rawText
+            let visible = DSChatControlText.assistantDisplay(
+                rawText,
+                live: !settled,
+                knownToContainControlMarkers: segment.containsControlMarkers
+            )
+            let filtered = segment.containsControlMarkers && visible != rawText
+            let hasVisibleText = filtered
+                ? !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                : segment.hasVisibleCharacters
+            if hasVisibleText {
                 StreamingTextSegmentCard(
-                    rawText: visible,
+                    segmentRevision: segment.revision,
+                    segmentTextProvider: { visible },
+                    hasSelectableText: hasVisibleText,
                     stableBlocks: filtered ? (settled ? [visible] : []) : blocks,
                     liveTail: filtered ? (settled ? "" : visible) : tail,
                     isComplete: settled,
@@ -353,13 +382,7 @@ public struct StreamingTurnRow: View {
     }
 
     private var provisionalTimeline: some View {
-        let activitiesByID: [String: DSHToolActivity] = activeTurnActivities.isEmpty
-            ? [:]
-            : Dictionary(activeTurnActivities.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let hasMultipleTextSegments = liveStream.segments.lazy.filter {
-            if case .text = $0.kind { return true }
-            return false
-        }.count > 1
+        let hasMultipleTextSegments = liveStream.textSegmentCount > 1
         return VStack(alignment: .leading, spacing: 9) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
@@ -420,7 +443,7 @@ public struct StreamingTurnRow: View {
                 guard case .toolRunning = liveStream.phase else { return false }
                 return liveStream.segments.contains { segment in
                     guard case .toolGroup(let identifiers) = segment.kind else { return false }
-                    return identifiers.contains { activitiesByID[$0]?.phase == "started" }
+                    return identifiers.contains(where: runningActivityIDs.contains)
                 }
             }()
             if let toolSummary = liveStream.liveToolSummary, !toolSummary.isEmpty, !hasVisibleRunningToolCard {
@@ -447,15 +470,18 @@ public struct StreamingTurnRow: View {
                 )
                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
-            // Stall & Resume Clarity: isolated 1s timer only shown when >8s silent (hidden while cancelling)
+            // Keep slow-connection guidance with the live turn; don't show a network warning during tool work.
             if liveStream.phase != .cancelling {
-                StreamStallNoticeRow(lastProgressDate: lastProgressDate)
+                StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: lastProgressDate)
             }
         }
         .padding(.vertical, DS.Space.xs)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.segments.isEmpty)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.phase)
         .onChange(of: liveStream.turnId) { _ in
+            lastProgressDate = Date()
+        }
+        .onChange(of: liveStream.phase) { _ in
             lastProgressDate = Date()
         }
         .onChange(of: liveStream.contentByteCount) { _ in
@@ -472,7 +498,7 @@ public struct StreamingTurnRow: View {
         .onChange(of: liveStream.liveToolSummary) { _ in
             onStreamGrowth()
         }
-        .onChange(of: activeTurnActivities.map { $0.id + ":" + $0.phase }) { _ in
+        .onChange(of: activeTurnActivityFingerprint) { _ in
             onStreamGrowth()
         }
     }
@@ -480,23 +506,39 @@ public struct StreamingTurnRow: View {
 
 
 private struct StreamStallNoticeRow: View {
+    let phase: StreamTurnPhase
     let lastProgressDate: Date
 
     var body: some View {
         TimelineView(.periodic(from: lastProgressDate, by: 2)) { context in
             let silent = Int(context.date.timeIntervalSince(lastProgressDate))
-            if silent >= 8 {
+            if silent >= 8, let message = message(for: silent) {
                 HStack(spacing: DS.Space.xs) {
                     Circle()
                         .fill(DS.Color.statusWarning)
                         .frame(width: 5, height: 5)
-                    Text(silent >= 20 ? "连接保持中 · 距上次响应 \(silent)s（可检查网络或停止）" : "等待模型响应 · \(silent)s")
+                    Text(message)
                         .font(DS.Font.metaMono)
-                        .foregroundStyle(DS.Color.inkTertiary)
+                        .foregroundStyle(DS.Color.statusWarning)
                 }
                 .padding(.top, 2)
-                .accessibilityLabel("已等待模型响应 \(silent) 秒")
+                .accessibilityLabel(message)
             }
+        }
+    }
+
+    private func message(for silent: Int) -> String? {
+        switch phase {
+        case .connecting:
+            return silent >= 20
+                ? "连接较慢 · 已等待 \(silent)s（可检查网络或停止）"
+                : "连接中 · \(silent)s"
+        case .thinking, .generating:
+            return silent >= 20
+                ? "模型仍在处理 · \(silent)s 无新输出（可停止）"
+                : "模型处理中 · \(silent)s 无新输出"
+        case .preparingTool, .toolRunning, .awaitingApproval, .cancelling:
+            return nil
         }
     }
 }

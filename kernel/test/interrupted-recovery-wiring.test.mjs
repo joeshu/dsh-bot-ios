@@ -22,8 +22,13 @@ test('a worker interruption retains a bounded checkpoint and never submits a new
 
 test('cold recovery does not consume the checkpoint and applies the original session scope', () => {
   const restore = region('private func restoreInterruptedStreamingDraftIfNeeded()', 'private func rememberInterruptedRecovery(')
-  assert.match(restore, /address.canonicalSessionId == record.sessionId/)
-  assert.doesNotMatch(restore, /removeItem\(/)
+  assert.match(restore, /guard resolveAddress\(record\.sessionId\) != nil else \{ continue \}/)
+  assert.match(restore, /guard !record\.content\.isEmpty \|\| !record\.reasoning\.isEmpty else \{[\s\S]*?removeItem\(at: url\)[\s\S]*?continue\s+\}/)
+  assert.match(restore, /rememberInterruptedRecovery\(record, at: url\)/)
+  const remember = region('private func rememberInterruptedRecovery(', 'private func uncommittedTail(')
+  assert.match(remember, /let address = resolveAddress\(record\.sessionId\)/)
+  assert.match(remember, /let sessionId = address\.canonicalSessionId/)
+  assert.match(remember, /recoveryFiles\[sessionId/)
   assert.match(region('public func clearSession(', 'private func deleteDSHSession('), /retireInterruptedRecovery\(for: target\)/)
 })
 

@@ -116,7 +116,7 @@ public struct CreateBotSheet: View {
                     Picker("审批档位", selection: $permissionMode) {
                         Text("只读保护").tag("readOnly")
                         Text("标准审批").tag("ask")
-                        Text("沙盒免打扰").tag("autoReview")
+                        Text("自动审查").tag("autoReview")
                     }
                     Toggle("创建群会话与共享待办", isOn: $isGroup)
                 }
@@ -238,9 +238,9 @@ public struct EditBotSheet: View {
                     Picker("工具审批档位", selection: $permissionMode) {
                         Text("只读保护").tag("readOnly")
                         Text("标准审批").tag("ask")
-                        Text("沙盒免打扰").tag("autoReview")
+                        Text("自动审查").tag("autoReview")
                     }
-                    Text("• 只读保护：拦截全部写入、删除、终端变更与代码执行。\n• 标准审批：写入、删除、终端、Python、联网与红队工具逐次人工确认。\n• \(BotProfile.sandboxQuietApprovalHelp)")
+                    Text("• 只读保护：拦截全部写入、删除、终端变更与代码执行。\n• 标准审批：写入、删除、终端、Python、联网与红队工具逐次人工确认。\n• \(BotProfile.autoReviewApprovalHelp)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

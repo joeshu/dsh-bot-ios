@@ -34,7 +34,13 @@ struct ChatTimelineRail<Content: View>: View {
 /// - Settled: ultra-slim 26 pt visual row (44 pt hit target) with bottom collapse for > 2,000 chars.
 struct ChatThinkingDisclosure: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.content == rhs.content
+        let sameContent: Bool
+        if lhs.contentRevision != nil || rhs.contentRevision != nil {
+            sameContent = lhs.contentRevision == rhs.contentRevision
+        } else {
+            sameContent = lhs.content == rhs.content
+        }
+        return sameContent
             && lhs.presentationID == rhs.presentationID
             && lhs.isComplete == rhs.isComplete
             && lhs.durationSeconds == rhs.durationSeconds
@@ -46,6 +52,9 @@ struct ChatThinkingDisclosure: View, Equatable {
     var isComplete: Bool = true
     var durationSeconds: Int? = nil
     var isCurrentTurn: Bool = false
+    var contentRevision: Int? = nil
+    var contentByteCount: Int? = nil
+    var contentCharacterCount: Int? = nil
 
     @Environment(\.chatPresentationSession) private var session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -64,7 +73,7 @@ struct ChatThinkingDisclosure: View, Equatable {
         }
         // Long thinking (> 180 chars) stays collapsed to 2-line cleaned preview unless user or detailed mode opens it.
         if readingMode == "detailed" { return true }
-        return !isComplete && content.utf8.count <= 540 && content.count <= 180
+        return !isComplete && resolvedByteCount <= 540 && resolvedCharacterCount <= 180
     }
 
     private static let countFormatter: NumberFormatter = {
@@ -74,11 +83,14 @@ struct ChatThinkingDisclosure: View, Equatable {
     }()
 
     private var formattedCount: String {
-        let count = content.count
+        let count = resolvedCharacterCount
         guard count > 0 else { return "" }
         let num = Self.countFormatter.string(from: NSNumber(value: count)) ?? "\(count)"
         return "\(num) 字"
     }
+
+    private var resolvedByteCount: Int { contentByteCount ?? content.utf8.count }
+    private var resolvedCharacterCount: Int { contentCharacterCount ?? content.count }
 
     private var effectiveDuration: Int? {
         durationSeconds ?? presentation.duration(session: session, item: presentationID)
@@ -144,7 +156,9 @@ struct ChatThinkingDisclosure: View, Equatable {
                 .accessibilityHint(expanded ? "双击收起思考过程" : "双击展开思考过程")
 
                 if !expanded && !content.isEmpty && (!isComplete || readingMode == "standard") {
-                    let subtitle = ToolIntentPresenter.cleanedThinkingTail(content, maxChars: 140)
+                    let subtitle = ToolIntentPresenter.cleanedThinkingTail(
+                        content, maxChars: 140, knownByteCount: resolvedByteCount
+                    )
                     if !subtitle.isEmpty {
                         Text(subtitle)
                             .dsFont(.captionRegular)
@@ -156,7 +170,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                 }
 
                 if expanded {
-                    let isUltraLong = content.utf8.count > 12_000 && !showFullThinking
+                    let isUltraLong = resolvedByteCount > 12_000 && !showFullThinking
                     let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + String(content.suffix(6_000))) : content
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
                         Text(displayThinking)
@@ -181,7 +195,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                             .buttonStyle(.plain)
                         }
 
-                        if content.utf8.count > 2_000 {
+                        if resolvedByteCount > 2_000 {
                             Button {
                                 withAnimation(reduceMotion ? nil : DS.Motion.expand) {
                                     localExpanded = false
@@ -746,7 +760,30 @@ struct ChatParallelToolClusterView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var runningCount: Int {
-        activities.filter { ChatToolExecutionState(phase: $0.phase) == .running }.count
+        activities.filter {
+            [.preparing, .awaitingApproval, .running].contains(ChatToolExecutionState(phase: $0.phase))
+        }.count
+    }
+
+    private var completedCount: Int {
+        activities.filter { ChatToolExecutionState(phase: $0.phase) == .succeeded }.count
+    }
+
+    private var failedCount: Int {
+        activities.filter { ChatToolExecutionState(phase: $0.phase) == .failed }.count
+    }
+
+    private var collapsedSummary: String {
+        if runningCount > 0 {
+            return "正在处理 \(activities.count) 项工具 · \(runningCount) 项进行中"
+        }
+        if failedCount > 0 {
+            return "已完成 \(activities.count) 项工具 · \(failedCount) 项失败"
+        }
+        if completedCount == activities.count {
+            return "已完成 \(activities.count) 项工具 · 全部通过"
+        }
+        return "已折叠 \(activities.count) 项工具操作"
     }
 
     var body: some View {
@@ -761,13 +798,13 @@ struct ChatParallelToolClusterView: View, Equatable {
                     HStack(spacing: DS.Space.xs) {
                         if runningCount >= 2 {
                             ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
-                            Text("并行执行 \(activities.count) 项任务")
+                            Text("正在处理 \(activities.count) 项工具")
                                 .dsFont(.captionSemibold)
                                 .foregroundStyle(DS.Color.statusRunning)
                         } else {
-                            Text("已折叠 \(activities.count) 项工具操作")
+                            Text(collapsedSummary)
                                 .dsFont(.captionSemibold)
-                                .foregroundStyle(DS.Color.inkSecondary)
+                                .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
                         }
                         Spacer()
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -828,10 +865,16 @@ struct ChatParallelToolClusterView: View, Equatable {
                 .animation(nil, value: activities)
             }
         }
+        .onAppear {
+            if activities.count >= 2 && runningCount == 0 { isExpanded = false }
+        }
+        .onChange(of: activities.count) { _ in
+            if runningCount > 0 { isExpanded = true }
+            else if activities.count >= 2 { isExpanded = false }
+        }
         .onChange(of: runningCount) { count in
-            if count < 2 && !isExpanded {
-                isExpanded = true
-            }
+            if count > 0 { isExpanded = true }
+            else if activities.count >= 2 { isExpanded = false }
         }
     }
 }
@@ -987,6 +1030,12 @@ struct ChatTimelineNavigator: View {
 struct ChatAssistantIdentity: View {
     let name: String
     let timestamp: Date?
+
+    private var spokenLabel: String {
+        guard let timestamp else { return "助手 \(name)" }
+        return "助手 \(name)，\(timestamp.formatted(date: .omitted, time: .shortened))"
+    }
+
     var body: some View {
         HStack(spacing: DS.Space.xs) {
             Image(systemName: "sparkles")
@@ -1003,5 +1052,7 @@ struct ChatAssistantIdentity: View {
                     .foregroundStyle(DS.Color.inkTertiary)
             }
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(spokenLabel)
     }
 }

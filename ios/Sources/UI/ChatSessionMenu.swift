@@ -60,7 +60,7 @@ enum ChatSessionMenu {
     static func isPaletteTrigger(_ input: String) -> Bool { commandToken(input) == "/" }
 
     private static let commands: [String: ChatSessionAction] = [
-        "/model": .model, "/permission": .settings, "/side": .sideChat, "/files": .files,
+        "/permission": .settings, "/side": .sideChat, "/files": .files,
         "/browser": .browser, "/profile": .profile, "/schedule": .schedules, "/goal": .goal,
         "/compact": .compact, "/export": .export, "/rewind": .rewind, "/clear": .clear,
         "/file": .attachFile, "/quote": .quote, "/plan": .plan, "/rules": .rules, "/skills": .skills, "/summarize": .summarize,
@@ -92,7 +92,7 @@ enum ChatSessionMenu {
         guard let token = commandToken(input) else { return [] }
         var result: [Group] = []
         let sections: [(String, [ChatSessionAction])] = [
-            ("模式与模型", [.plan, .model, .settings]),
+            ("模式与审批", [.plan, .settings]),
             ("文件与上下文", [.attachFile, .quote, .skills]),
             ("AI 功能", [.summarize]),
         ]
@@ -126,7 +126,6 @@ enum ChatSessionMenu {
     static func composer(in context: Context) -> [Group] {
         groups([
             ("添加到消息", nil, [.attachFile, .attachPhoto, .attachClipboard, .quote]),
-            ("写作辅助", nil, [.plan, .showCommands]),
         ], in: context)
     }
 
@@ -157,7 +156,7 @@ enum ChatSessionMenu {
                               context.isPrivate ? context.hasHistory : true)
         case .capabilities: spec = ("能力中心", "square.grid.2x2", "按类别查看工具登记、配置与授权方式", nil, true)
         case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
-        case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", "/model", !context.sessionBusy)
+        case .model: spec = ("切换模型", "cpu", "仅更改当前话题使用的模型与厂商", nil, !context.sessionBusy)
         case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)
         case .branches: spec = ("对话分支记录", "arrow.triangle.branch", "只读查看已登记的分支", nil, true)
         case .sideChat: spec = ("旁路对话", "bubble.left.and.exclamationmark.bubble.right", "另开临时对话，不打断主线", "/side", true)
@@ -214,7 +213,7 @@ enum ChatSessionMenu {
 extension ChatSessionMenu {
     enum SpotlightCategory: String, CaseIterable, Identifiable {
         case all = "常用"
-        case modeAndModel = "模式与模型"
+        case modeAndApproval = "模式与审批"
         case filesAndContext = "文件与上下文"
         case agentAndTools = "智能体与工具"
         case productivity = "提效与模板"
@@ -242,7 +241,6 @@ extension ChatSessionMenu {
     /// Pinyin initial aliases and Chinese keywords for 3-mode fuzzy matching.
     private static let searchKeywords: [ChatSessionAction: [String]] = [
         .plan: ["计划", "方案", "jh", "plan"],
-        .model: ["模型", "切换模型", "mx", "qhmx", "model"],
         .settings: ["审批", "沙盒", "权限", "免打扰", "模式", "sp", "sh", "qx", "permission"],
         .attachFile: ["文件", "附件", "添加文件", "wj", "fj", "file"],
         .quote: ["引用", "对话", "yy", "quote"],
@@ -275,7 +273,7 @@ extension ChatSessionMenu {
         let query = String(token.dropFirst())
 
         let allSections: [(SpotlightCategory, [ChatSessionAction])] = [
-            (.modeAndModel, [.plan, .model, .settings]),
+            (.modeAndApproval, [.plan, .settings]),
             (.filesAndContext, [.attachFile, .quote, .files, .rules, .compact]),
             (.agentAndTools, [.skills, .tools, .sideChat, .browser, .terminal, .trace]),
             (.productivity, [.summarize, .reviewTemplate, .fixTemplate, .explainTemplate, .goal, .schedules, .export, .statistics]),
@@ -306,6 +304,6 @@ extension ChatSessionMenu {
     }
 
     static func inlineDrilldownSupported(for action: ChatSessionAction) -> Bool {
-        action == .model || action == .settings || action == .attachFile || action == .skills
+        action == .settings || action == .attachFile || action == .skills
     }
 }

@@ -57,7 +57,7 @@ On macOS with Xcode, install `meson`, `ninja`, `llvm`, `lld`, and `libarchive`, 
 bash scripts/build-unsigned-ipa.sh
 ```
 
-The script builds the pinned iSH ARM64 libraries and Alpine fakefs when they are absent, links iSH into the unsigned IPA, embeds rootfs and license metadata, and validates the result. It emits the IPA, `ipa-report.json`, `source.json`, and checksums. Reports include the iSH rootfs size and hash. CI retains the iSH source and build artifact separately from the candidate IPA.
+The script builds the pinned iSH ARM64 libraries and Alpine fakefs when they are absent, links iSH into the unsigned IPA, embeds rootfs and license metadata, and validates the result. It emits the IPA and `ipa-report.json`. Reports include the iSH rootfs size and hash. Candidate evidence stays internal to the workflow.
 
 The integrated IPA workflow must pass these checks before a candidate can be published:
 
@@ -67,7 +67,7 @@ The integrated IPA workflow must pass these checks before a candidate can be pub
 4. IPA verification requiring the iSH rootfs manifest, hash, license files, and runtime declaration.
 5. Existing DSH, NodeMobile, privacy, unsigned-package, and lockfile checks.
 
-The public prerelease job verifies the candidate proof against the exact commit and Actions run, then attaches the IPA, a checksummed source/build archive with pinned source tarballs, build scripts, rootfs manifest, package inventory, and licenses. Stable release promotion still requires the signed-device evidence gate.
+The public prerelease job verifies the candidate proof against the exact commit and Actions run, then attaches only the unsigned IPA. Reports and source packages are not attached. Stable release promotion still requires the signed-device evidence gate.
 
 A CI pass establishes build and Simulator behavior. Stable release promotion still needs signed physical-device evidence for install/upgrade, offline start, shell operation, background/relaunch recovery, and plugin/session restoration, plus device memory and performance measurements.
 

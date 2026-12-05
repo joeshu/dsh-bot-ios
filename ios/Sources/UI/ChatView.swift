@@ -138,7 +138,6 @@ public struct ChatView: View {
     @State var showsLiveTelemetry = false
     @State var isLocatingStep = false
     @State var inspectorTab = 0
-    @State var showsQuickCockpitPopover = false
     @State var measuredComposerHeight: CGFloat = 62
     @State var measuredApprovalDockHeight: CGFloat = 0
     @State var recentWorkspaceFilePaths: [String] = []
@@ -316,7 +315,6 @@ public struct ChatView: View {
             isPlanMode = false
             actionStatus = ""
             historyError = nil
-            showsQuickCockpitPopover = false
             showsLiveTelemetry = false
             isLocatingStep = false
             spotlightCategory = .all
@@ -403,14 +401,6 @@ public struct ChatView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        if dynamicType.isAccessibilitySize {
-                            Button { showsQuickCockpitPopover = true } label: {
-                                Label("模型与沙盒档位", systemImage: "cpu")
-                            }
-                        }
-                        Button { showsTrajectory = true } label: {
-                            Label("运行轨迹", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                        }
                         sessionActionGroups(ChatSessionMenu.toolbar(in: menuContext))
                     } label: {
                         Image(systemName: "ellipsis")
@@ -532,31 +522,40 @@ public struct ChatView: View {
         selectedPhotoItems = []
         Task {
             var added = 0
+            var failed = 0
             var lastError: String?
             for (idx, item) in picked.enumerated() {
                 do {
-                    if let rawData = try await item.loadTransferable(type: Data.self) {
-                        guard composerGeneration == generation, activeSessionId == sessionId, !isLocked else { return }
-                        let stamp = Int(Date().timeIntervalSince1970)
-                        let seq = idx + 1
-                        let name = "photo_\(stamp)_\(seq).jpg"
-                        let imported = try host.importRawDataToWorkspace(rawData, suggestedName: name)
-                        attachmentsBySession[sessionId, default: []].append(imported)
-                        added += 1
+                    guard let rawData = try await item.loadTransferable(type: Data.self),
+                          let jpegData = MemoryGovernor.downsampleImage(data: rawData), !jpegData.isEmpty else {
+                        failed += 1
+                        lastError = "所选照片无法读取或转换为 JPEG。"
+                        continue
                     }
+                    guard composerGeneration == generation, activeSessionId == sessionId, !isLocked else { return }
+                    let stamp = Int(Date().timeIntervalSince1970)
+                    let name = "photo_\(stamp)_\(idx + 1).jpg"
+                    let imported = try host.importRawDataToWorkspace(jpegData, suggestedName: name)
+                    attachmentsBySession[sessionId, default: []].append(imported)
+                    added += 1
                 } catch {
+                    failed += 1
                     lastError = error.localizedDescription
                 }
             }
             await MainActor.run {
                 guard composerGeneration == generation, activeSessionId == sessionId, !isLocked else { return }
                 if added > 0 {
-                    actionStatus = added == 1
-                        ? "已附加图片：files/\(attachedFiles.last?.relativePath ?? "")"
-                        : "已附加 \(added) 张图片到工作区"
+                    if failed > 0 {
+                        actionStatus = "已附加 \(added) 张图片，另有 \(failed) 张失败：\(lastError ?? "请重试。")"
+                    } else {
+                        actionStatus = added == 1
+                            ? "已附加图片：files/\(attachedFiles.last?.relativePath ?? "")"
+                            : "已附加 \(added) 张图片到工作区"
+                    }
                     DSHaptics.notify(.success)
-                } else if let lastError {
-                    actionStatus = "图片附加失败：\(lastError)"
+                } else {
+                    actionStatus = "图片附加失败：\(lastError ?? "未能读取所选照片，请重试。")"
                     DSHaptics.notify(.error)
                 }
             }
@@ -1052,19 +1051,13 @@ public struct ChatView: View {
                             },
                             onSelect: { dispatchSessionAction($0, fromCommand: true) },
                             selectedCategory: $spotlightCategory,
-                            currentModel: selectedModel,
                             permissionMode: liveBot.permissionMode,
                             permissionModeLabel: liveBot.permissionModeLabel,
                             planEnabled: isPlanMode,
                             toolCount: timeline.sessionActivities.count,
                             stepCount: timeline.steps.count,
-                            recentModels: ChatSessionUIProjection.orderedRecentModels(selectedModel: selectedModel),
                             recentWorkspaceFiles: recentWorkspaceFilePaths,
                             attachedWorkspacePaths: Set(attachedFiles.map(\.relativePath)),
-                            onQuickSelectModel: { model in
-                                selectedModel = model
-                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
-                            },
                             onQuickSelectPermission: { mode in
                                 host.setPermissionMode(sessionId: activeSessionId, mode: mode)
                                 if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
@@ -1195,15 +1188,23 @@ public struct ChatView: View {
                     trajectoryFullTool = activity
                 }, onLocateTool: { activity in
                     guard activity.sessionId == session, activeSessionId == session, !isLocked else { return }
-                    let row = "tool-\(activity.id)"
-                    guard timeline.rows.contains(where: { $0.id == row }) else {
+                    guard let row = timeline.rows.first(where: { row in
+                        switch row {
+                        case .tool(let item):
+                            return item.id == activity.id
+                        case .toolBurst(let items):
+                            return items.contains(where: { $0.id == activity.id })
+                        default:
+                            return false
+                        }
+                    }) else {
                         actionStatus = "该工具尚未进入当前时间线，稍后可重新定位。"
                         showsTrajectory = false
                         return
                     }
-                    selectedTimelineStepID = row
+                    selectedTimelineStepID = "tool-\(activity.id)"
                     showsTrajectory = false
-                    locateTimelineRow(row, using: proxy)
+                    locateTimelineRow(row.id, using: proxy)
                 }
             )
             }
@@ -1429,7 +1430,11 @@ public struct ChatView: View {
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 140_000_000)
                 guard !Task.isCancelled, composerFocused, activeSessionId == targetId, followsLiveOutput else { return }
-                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                // The keyboard already animates the safe-area resize. Avoid an
+                // additional full-transcript scroll animation on top of live layout.
+                var transaction = Transaction()
+                transaction.animation = nil
+                withTransaction(transaction) {
                     proxy.scrollTo("chat_bottom", anchor: .bottom)
                 }
             }
@@ -1614,42 +1619,30 @@ public struct ChatView: View {
                 .background { readerGeometry(id: row.id) }
                 .id(row.id)
             case .toolBurst(let burst):
-                if burst.contains(where: { timeline.toolStepNumbers[$0.id] != nil }) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(burst) { activity in
-                            ChatTimelineProcessTool(
-                                activity: activity,
-                                approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
-                                sessionID: ownerSession,
-                                isCurrentTurn: timeline.toolStepNumbers[activity.id] != nil,
-                                onOpen: {
-                                    guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
-                                    activeSheet = .history(.tool(activity))
-                                },
-                                onOpenFile: timelineToolFileAction(for: activity)
-                            )
+                DSHToolBurstCard(
+                    activities: burst,
+                    approvalSummaries: Dictionary(
+                        burst.compactMap { activity in
+                            guard let audits = timeline.linkedAuditsByToolID[activity.id], !audits.isEmpty else { return nil }
+                            return (activity.id, audits.map(\.outcomeLabel).joined(separator: " · "))
+                        },
+                        uniquingKeysWith: { first, _ in first }
+                    ),
+                    onViewFull: { activity in
+                        guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                        activeSheet = .history(.tool(activity))
+                    },
+                    onOpenFile: { path in
+                        guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
+                        let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+                        if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
+                            previewAttachment = resolved
+                        } else {
+                            actionStatus = "未在工作区 files/ 找到文件：\(path)"
                         }
                     }
-                    .id(row.id)
-                } else {
-                    DSHToolBurstCard(
-                        activities: burst,
-                        onViewFull: { activity in
-                            guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
-                            activeSheet = .history(.tool(activity))
-                        },
-                        onOpenFile: { path in
-                            guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
-                            let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
-                            if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
-                                previewAttachment = resolved
-                            } else {
-                                actionStatus = "未在工作区 files/ 找到文件：\(path)"
-                            }
-                        }
-                    )
-                    .id(row.id)
-                }
+                )
+                .id(row.id)
             case .approval(let audit):
                 DSHApprovalAuditCard(audit: audit).id(audit.id)
             }
@@ -1661,7 +1654,6 @@ public struct ChatView: View {
                 botName: liveBot.name,
                 liveStream: live,
                 activeTurnActivities: timeline.liveActivities,
-                showsOnlyPendingText: host.chronologicalStreamingSessions.contains(activeSessionId),
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
                 onViewToolFull: { activity in
                     guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
@@ -1806,6 +1798,10 @@ public struct ChatView: View {
             flowStatusRow("引擎正在恢复，原请求不会自动重发", icon: "arrow.clockwise", tint: DS.Color.statusWarning)
         } else if host.unconfirmedSubmissionSessions.contains(sessionId) {
             flowStatusRow("发送回执未到，请勿重复发送", icon: "clock", tint: DS.Color.statusWarning)
+        } else if running {
+            // Live phase, including the initial connection state, is rendered
+            // inline with the active turn instead of reserving space above the composer.
+            EmptyView()
         } else if let requestId = host.retryRequests[sessionId] {
             let submitting = host.submittingRetryIDs.contains(requestId)
             flowStatusRow(
@@ -1815,13 +1811,6 @@ public struct ChatView: View {
                 title: submitting ? nil : "重试本步",
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
-        } else if running {
-            let liveStream = host.liveStream(for: sessionId)
-            // Avoid duplicating "正在思考" when live thinking/tool node is already rendered in transcript
-            if liveStream.segments.isEmpty {
-                LiveChatFlowRow(stream: liveStream, feedback: feedback,
-                    activities: host.dshToolActivities.filter { $0.sessionId == sessionId && $0.turnId == liveStream.turnId })
-            }
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
