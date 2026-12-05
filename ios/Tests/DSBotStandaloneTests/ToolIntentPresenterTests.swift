@@ -42,7 +42,7 @@ final class ToolIntentPresenterTests: XCTestCase {
     func testPurposeIsDecodedAndCacheTracksResultChanges() {
         var activity = DSHToolActivity(
             id: "purpose", callId: "purpose-call", sessionId: "s1", turnId: "t1",
-            toolName: "python_exec", phase: "running",
+            toolName: "python_exec", phase: "started",
             arguments: #"{"purpose":"检查 \"migu.py\" 的路径拼接","code":"assert True"}"#,
             result: "", timestamp: .distantPast
         )
@@ -82,7 +82,7 @@ final class ToolIntentPresenterTests: XCTestCase {
     func testPTCIntentUsesExplicitCodeCommentWithoutInventingSuccess() {
         let activity = DSHToolActivity(
             id: "ptc-purpose", callId: "ptc-call", sessionId: "s1", turnId: "t1",
-            toolName: "run_code", phase: "running",
+            toolName: "run_code", phase: "started",
             arguments: ##"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"##,
             result: "", timestamp: .distantPast
         )
