@@ -790,7 +790,7 @@ struct ChatParallelToolClusterView: View, Equatable {
     var body: some View {
         let clusters = ToolIntentPresenter.cluster(activities)
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            if (activities.count >= 2 && runningCount >= 2) || !isExpanded {
+            if activities.count >= 2 || !isExpanded {
                 Button {
                     withAnimation(reduceMotion ? nil : DS.Motion.expand) {
                         isExpanded.toggle()
@@ -868,6 +868,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             }
         }
         .onAppear {
+            guard !userChoseExpansion else { return }
             if activities.count >= 2 && runningCount == 0 { isExpanded = failedCount > 0 }
         }
         .onChange(of: activities.count) { _ in
