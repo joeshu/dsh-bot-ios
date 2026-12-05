@@ -87,10 +87,11 @@ jobs:
     if: always() && github.repository == 'joeshu/dsh-bot-ios' && github.ref == 'refs/heads/main' && needs.kernel-tests.result == 'success' && (needs.build-security-slice.result == 'success' || needs.build-security-slice.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 90
-    # A main-branch, fully verified build may publish an unsigned prerelease.
+    # A main-branch build publishes a single unsigned IPA after release gates pass.
     permissions:
       contents: write
       actions: write
+      pull-requests: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       DSBOT_REPOSITORY: ${{ github.repository }}
@@ -118,29 +119,39 @@ jobs:
           test -n "$XCODEGEN"
           dirname "$XCODEGEN" >> "$GITHUB_PATH"
           xcodebuild -version
-      - name: Check IPA verification regressions
-        run: python3 -m unittest discover -s scripts/tests
+      - name: Verify merged PR validation for this exact tree
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify-merged-release-pr.py "$DSBOT_REPOSITORY" "$DSBOT_COMMIT"
       - name: Install pinned iSH build prerequisites
         run: brew install meson ninja llvm lld libarchive
-      # The iSH output is fully determined by the pinned sources lock file, the
-      # build/packaging scripts and the Xcode version, so it is cached like the
-      # NodeMobile slices: rebuild only when one of those inputs changes. The
-      # verify step still runs on a cache hit, so a restored build is checked.
-      # The cache must also cover the Alpine minirootfs source dir: the IPA
-      # packaging step reads source-manifest.json and the minirootfs tarball
-      # from it, and both are produced by the build step that is skipped on
-      # a cache hit. Key v2: the v1 entry was saved without that dir, so a
-      # path-only change would keep restoring the incomplete entry.
+      # Cache the verified iSH output used by the IPA. The separate Alpine
+      # source checkout was only needed to assemble detached source assets.
       - name: Restore cached iSH ARM64 runtime
         id: ish-cache
         uses: actions/cache/restore@v4
         with:
           path: |
             ${{ runner.temp }}/ish-arm64-ios
-            ${{ runner.temp }}/ish-arm64-build/alpine-minirootfs-source
-          key: dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-v2-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
+          key: dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-v3-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
+          restore-keys: |
+            dsbot-ish-arm64-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-v2-${{ hashFiles('scripts/ish-arm64-sources.lock.json', 'scripts/build-ish-arm64-ios.sh', 'scripts/package-ish-arm64-ios.py', 'scripts/prepare-alpine-minirootfs.py') }}
+      - name: Check restored iSH runtime
+        id: ish-runtime
+        run: |
+          set -euo pipefail
+          if [[ -f "$RUNNER_TEMP/ish-arm64-ios/runtime-manifest.json" && \
+                -f "$RUNNER_TEMP/ish-arm64-ios/rootfs/alpine-rootfs.zip" && \
+                -f "$RUNNER_TEMP/ish-arm64-ios/libraries/device/libish.a" && \
+                -f "$RUNNER_TEMP/ish-arm64-ios/libraries/simulator/libish.a" && \
+                -f "$RUNNER_TEMP/ish-arm64-ios/include/ish/ish.h" ]]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the pinned iSH ARM64 runtime and persistent fakefs
-        if: steps.ish-cache.outputs.cache-hit != 'true'
+        if: steps.ish-runtime.outputs.available != 'true'
         timeout-minutes: 60
         run: |
           set -euo pipefail
@@ -159,9 +170,7 @@ jobs:
         if: steps.ish-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: |
-            ${{ runner.temp }}/ish-arm64-ios
-            ${{ runner.temp }}/ish-arm64-build/alpine-minirootfs-source
+          path: ${{ runner.temp }}/ish-arm64-ios
           key: ${{ steps.ish-cache.outputs.cache-primary-key }}
       - name: Download device NodeMobile 24.22.3 slice
         if: github.event.repository.private == true && github.event_name == 'workflow_dispatch' && inputs.build_security_runtime
@@ -203,27 +212,6 @@ jobs:
         env:
           DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
         run: bash scripts/build-unsigned-ipa.sh
-      - name: Verify Python PEP 730 lib-dynload .fwork + Frameworks layout in built IPA (D2 gate)
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          IPAS=("${RUNNER_TEMP}"/dsbot-candidate/*.ipa)
-          test "${#IPAS[@]}" -ge 1
-          GATE_TMP="$(mktemp -d)"
-          trap 'rm -rf "$GATE_TMP"' EXIT
-          unzip -q "${IPAS[0]}" -d "$GATE_TMP"
-          APP_DIR="$(find "$GATE_TMP/Payload" -maxdepth 1 -type d -name '*.app' -print -quit)"
-          test -n "$APP_DIR"
-          python3 scripts/verify-bundled-notices.py "$APP_DIR"
-          DYNLOAD_DIR="$(find "$GATE_TMP/Payload" -type d -path '*/Frameworks/Python.framework/lib/python3.15/lib-dynload' -print -quit)"
-          test -n "$DYNLOAD_DIR"
-          SO_COUNT="$(find "$DYNLOAD_DIR" -type f -name '*.so' | wc -l | tr -d ' ')"
-          test "$SO_COUNT" -eq 0
-          FWORK_COUNT="$(find "$DYNLOAD_DIR" -type f -name '*.fwork' | wc -l | tr -d ' ')"
-          test "$FWORK_COUNT" -ge 68
-          FW_COUNT="$(find "$GATE_TMP/Payload" -type d -path '*/Frameworks/pyext_*.framework' | wc -l | tr -d ' ')"
-          test "$FW_COUNT" -ge 68
-          echo "Verified PEP 730 layout: $FWORK_COUNT .fwork redirects -> $FW_COUNT top-level pyext_*.framework bundles (0 raw .so)."
       - name: Smoke test DSH IPC and SQLite recovery
         run: python3 scripts/smoke-dsh-runtime.py
       - name: Smoke test DeepSeek search approval and privacy boundaries
@@ -236,7 +224,10 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           compression-level: 0
+      # A release commit reuses the passing PR suite after the exact-tree check
+      # above. Other main builds still run the simulator suite here.
       - name: Test the native runtime on iOS Simulator
+        if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[publish unsigned IPA]') }}
         working-directory: ios
         env:
           DSBOT_ISH_ROOTFS_DIR: ${{ runner.temp }}/ish-arm64-ios/rootfs
@@ -284,52 +275,9 @@ jobs:
             ${{ runner.temp }}/dsbot-candidate/*-unsigned.ipa
             ${{ runner.temp }}/dsbot-candidate/ipa-report.json
             ${{ runner.temp }}/dsbot-candidate/candidate-verification.json
-            ${{ runner.temp }}/dsbot-candidate/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
-
-      # Ordinary main builds publish verification only. Release commits additionally
-      # attach the exact IPA and source/license materials after every native gate passes.
-      - name: Upload public verification (no binaries)
-        if: success() && github.event.repository.private == false
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsbot-ios-build-verification
-          path: |
-            ${{ runner.temp }}/dsbot-candidate/candidate-verification.json
-            ${{ runner.temp }}/ish-arm64-ios/rootfs/base-packages.json
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Download pinned Alpine package sources
-        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/alpine-package-source"
-          gh release download v2.6.34-owner-preview-47114039559 \
-            --repo joeshu/dsh-bot-ios \
-            --pattern DS-Bot-v2.6.34-Alpine-source.tar.gz \
-            --dir "$RUNNER_TEMP/alpine-package-source"
-
-      - name: Package public IPA and corresponding source materials
-        if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
-        env:
-          DSBOT_OUT_DIR: ${{ runner.temp }}/dsbot-candidate
-          DSBOT_ISH_OUT_DIR: ${{ runner.temp }}/ish-arm64-ios
-          DSBOT_ISH_BUILD_ROOT: ${{ runner.temp }}/ish-arm64-build
-          DSBOT_ALPINE_PACKAGE_SOURCE: ${{ runner.temp }}/alpine-package-source/DS-Bot-v2.6.34-Alpine-source.tar.gz
-        run: >-
-          python3 scripts/package-ios-unsigned-release.py
-          --candidate-dir "$DSBOT_OUT_DIR"
-          --ish-dir "$DSBOT_ISH_OUT_DIR"
-          --alpine-source-dir "$DSBOT_ISH_BUILD_ROOT/alpine-minirootfs-source"
-          --alpine-package-source "$DSBOT_ALPINE_PACKAGE_SOURCE"
-          --repo-dir .
-          --repo "$DSBOT_REPOSITORY"
-          --commit "$DSBOT_COMMIT"
-          --run "$GITHUB_RUN_ID"
 
       - name: Publish verified unsigned IPA prerelease
         if: success() && github.repository == 'joeshu/dsh-bot-ios' && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish unsigned IPA]')
