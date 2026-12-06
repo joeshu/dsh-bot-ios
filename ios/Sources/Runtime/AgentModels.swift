@@ -1104,21 +1104,6 @@ public final class StreamingTurnState: ObservableObject {
         activeTextContainsControlMarkers = false
     }
 
-    /// Control markers are ASCII and at most eight characters long. Carry only
-    /// the preceding seven characters outside fenced code blocks so markers
-    /// split across deltas are found without rescanning or false-positiving on code.
-    private func updateActiveTextControlScan(with delta: String, insideFence: Bool) -> Bool {
-        guard !activeTextContainsControlMarkers else { return true }
-        if insideFence {
-            activeTextControlScanTail = ""
-            return false
-        }
-        let window = activeTextControlScanTail + delta
-        activeTextContainsControlMarkers = window.contains("<skill") || window.contains("</skill>")
-        activeTextControlScanTail = String(window.suffix(7))
-        return activeTextContainsControlMarkers
-    }
-
     /// Keep original bytes for copy/history; parse only the currently active speech segment.
     public func appendContent(_ delta: String) {
         guard !delta.isEmpty else { return }
@@ -1129,12 +1114,8 @@ public final class StreamingTurnState: ObservableObject {
 
             if let lastIndex = segments.indices.last,
                case .text(var existing, _, _, false) = segments[lastIndex].kind {
-                let wasInsideFence = markdown.isInsideFence
                 markdown.append(renderDelta)
-                let containsControlMarkers = updateActiveTextControlScan(
-                    with: delta,
-                    insideFence: wasInsideFence || markdown.isInsideFence
-                )
+                let containsControlMarkers = markdown.hasUnfencedControlMarkers
                 var segment = segments[lastIndex]
                 segments[lastIndex].kind = .toolGroup(callIds: [])
                 segment.kind = .toolGroup(callIds: [])
@@ -1159,10 +1140,7 @@ public final class StreamingTurnState: ObservableObject {
                 markdown = SegmentMarkdownParser()
                 markdown.append(rendered)
                 resetActiveTextControlScan()
-                let containsControlMarkers = updateActiveTextControlScan(
-                    with: delta,
-                    insideFence: markdown.isInsideFence
-                )
+                let containsControlMarkers = markdown.hasUnfencedControlMarkers
                 textSegmentCount += 1
                 segments.append(StreamingSegment(
                     id: makeSegmentId("text"),
@@ -1189,6 +1167,8 @@ public final class StreamingTurnState: ObservableObject {
         private var completedLines = ""
         private var completedLineCount = 0
         private var pendingLine = ""
+        private var controlScanTail = ""
+        private(set) var hasUnfencedControlMarkers = false
         private(set) var stableBlocks: [String] = []
 
         var isInsideFence: Bool { fenceChar != nil }
@@ -1202,22 +1182,42 @@ public final class StreamingTurnState: ObservableObject {
             return tail
         }
 
+        private mutating func scanUnfencedControlFragment(_ fragment: String) {
+            guard !hasUnfencedControlMarkers else { return }
+            if fenceChar != nil {
+                controlScanTail = ""
+                return
+            }
+            let window = controlScanTail + fragment
+            if window.contains("<skill") || window.contains("</skill>") {
+                hasUnfencedControlMarkers = true
+                controlScanTail = ""
+                return
+            }
+            controlScanTail = String(window.suffix(7))
+        }
+
         mutating func append(_ delta: String) {
             guard !delta.isEmpty else { return }
             // Scan the new bytes, not the potentially giant pending line.
             guard delta.utf8.contains(0x0A) else {
                 pendingLine += delta
+                scanUnfencedControlFragment(delta)
                 return
             }
 
             let parts = delta.split(separator: "\n", omittingEmptySubsequences: false)
             let last = parts.index(before: parts.endIndex)
             for index in parts.indices {
-                pendingLine += parts[index]
+                let part = String(parts[index])
+                pendingLine += part
                 if index != last {
                     let line = pendingLine
                     pendingLine = ""
+                    controlScanTail = ""
                     consumeLine(line)
+                } else if !part.isEmpty {
+                    scanUnfencedControlFragment(part)
                 }
             }
         }
@@ -1285,6 +1285,10 @@ public final class StreamingTurnState: ObservableObject {
                 fenceLength = count
                 addLine(line)
                 return
+            }
+
+            if !hasUnfencedControlMarkers, line.contains("<skill") || line.contains("</skill>") {
+                hasUnfencedControlMarkers = true
             }
 
             if trimmed.isEmpty {
