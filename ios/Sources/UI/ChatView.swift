@@ -12,9 +12,14 @@ import UIKit
 
 extension View {
     @ViewBuilder
-    func initialChatAnchor(searching: Bool) -> some View {
+    func initialChatAnchor(searching: Bool, followingLive: Bool = false) -> some View {
         if #available(iOS 18.0, *), !searching {
-            defaultScrollAnchor(.bottom, for: .initialOffset)
+            if followingLive {
+                defaultScrollAnchor(.bottom, for: .initialOffset)
+                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            } else {
+                defaultScrollAnchor(.bottom, for: .initialOffset)
+            }
         } else {
             self
         }
@@ -236,10 +241,14 @@ public struct ChatView: View {
     }
 
     var currentTimelineSnapshot: ChatTranscriptProjection.Snapshot {
+        let streaming = host.isSessionStreaming(activeSessionId)
+        let activeTurnAllID = streaming ? host.liveStream(for: activeSessionId).turnId : nil
         let timeline = transcriptProjection.snapshot(for: .init(
             sessionID: activeSessionId, messages: sessionMessages,
             activities: host.dshToolActivities, approvals: host.dshApprovalAudits,
-            activeTurnID: activeStreamingTurnId, showsApprovals: liveBot.permissionMode != "autoReview"
+            activeTurnID: activeStreamingTurnId, showsApprovals: liveBot.permissionMode != "autoReview",
+            activeTurnAllID: activeTurnAllID,
+            cappedAfterSequence: host.promotionCappedAfterSequence(for: activeSessionId)
         ), cache: !liveBot.isPrivate)
         return timeline
     }
@@ -1314,8 +1323,11 @@ public struct ChatView: View {
             visibleReaderMessageID = candidate.id
             ChatPublicReadingPositions.shared.remember(candidate.id, for: targetId, top: candidate.top)
         }
-        .initialChatAnchor(searching: pendingSearchMessageID != nil
-            || (!liveBot.isPrivate && ChatPublicReadingPositions.shared.anchor(for: targetId) != nil))
+        .initialChatAnchor(
+            searching: pendingSearchMessageID != nil
+                || (!liveBot.isPrivate && ChatPublicReadingPositions.shared.anchor(for: targetId) != nil),
+            followingLive: followsLiveOutput && !isLocked
+        )
         .scrollDismissesKeyboard(.interactively)
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
@@ -1364,6 +1376,14 @@ public struct ChatView: View {
             pendingReaderMessageID = pendingSearchMessageID == nil && !liveBot.isPrivate
                 ? ChatPublicReadingPositions.shared.anchor(for: targetId) : nil
             followsLiveOutput = pendingSearchMessageID == nil && pendingReaderMessageID == nil
+            scrollPosition.onUserScrollUp = {
+                guard activeSessionId == targetId else { return }
+                pendingFollowResume?.cancel()
+                pendingFollowResume = nil
+                pendingTailScroll?.cancel()
+                pendingTailScroll = nil
+                if followsLiveOutput { followsLiveOutput = false }
+            }
             await Task.yield()
             guard !Task.isCancelled, activeSessionId == targetId else { return }
             if !scrollToSearchResult(using: proxy), !restoreReader(using: proxy) {
@@ -1659,6 +1679,9 @@ public struct ChatView: View {
                 liveStream: live,
                 activeTurnActivities: timeline.liveActivities,
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
+                hasRunningTurnToolInTimeline: timeline.sessionActivities.contains {
+                    $0.turnId == live.turnId && $0.phase == "started"
+                },
                 onViewToolFull: { activity in
                     guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                     activeSheet = .history(.tool(activity))

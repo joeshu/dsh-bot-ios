@@ -472,6 +472,36 @@ private final class DSMarkdownSegmentCache {
     }
 }
 
+private final class DSCodeBlockHighlightCache {
+    private final class Box {
+        let attributed: AttributedString
+        init(_ attributed: AttributedString) { self.attributed = attributed }
+    }
+    static let shared = DSCodeBlockHighlightCache()
+    private let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 128
+        c.totalCostLimit = 4 * 1024 * 1024
+        return c
+    }()
+
+    func highlightedBlock(for body: String, lang: String, useSharedCache: Bool, build: () -> AttributedString) -> AttributedString {
+        let bytes = body.utf8.count
+        guard useSharedCache, bytes <= 64 * 1024 else { return build() }
+        let key = "\(lang)\u{001F}\(body)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.attributed
+        }
+        let built = build()
+        cache.setObject(Box(built), forKey: key, cost: 256 + bytes * 4)
+        return built
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
 enum DSMarkdownSegment: Identifiable {
     case prose(id: Int, text: String)
     case heading(id: Int, level: Int, text: String)
@@ -562,6 +592,7 @@ public struct DSMarkdownText: View, Equatable {
         ToolIntentPresenter.clearCache()
         DSMarkdownBlockCache.shared.removeAll()
         DSMarkdownSegmentCache.shared.removeAll()
+        DSCodeBlockHighlightCache.shared.removeAll()
     }
 
     let raw: String
@@ -731,10 +762,10 @@ public struct DSMarkdownText: View, Equatable {
 
     private func codeBlockView(id: Int, lang: String, body: String) -> some View {
         let lines = body.components(separatedBy: .newlines)
-        let isLong = lines.count > 24
+        let isLong = lines.count > 42
         let isExpanded = expandedCodeIds.contains(id)
         let isWrapped = wrappedCodeIds.contains(id)
-        let displayedLines = (isLong && !isExpanded) ? Array(lines.prefix(18)) : lines
+        let displayedLines = (isLong && !isExpanded) ? Array(lines.prefix(36)) : lines
         let lowerLang = lang.lowercased()
         let isDiff = lowerLang == "diff" || lowerLang == "patch"
 
@@ -819,11 +850,45 @@ public struct DSMarkdownText: View, Equatable {
                 .buttonStyle(.plain)
             }
             Divider().opacity(0.45)
-            if isWrapped {
-                codeLinesStack()
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
+            if isWrapped || isDiff {
+                if isWrapped {
                     codeLinesStack()
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        codeLinesStack()
+                    }
+                }
+            } else if !displayedLines.isEmpty {
+                let lineCount = max(1, displayedLines.count)
+                let gutterNumbers = (1...lineCount).map(String.init).joined(separator: "\n")
+                let joinedBody = displayedLines.joined(separator: "\n")
+                let highlightedCode = DSCodeBlockHighlightCache.shared.highlightedBlock(
+                    for: joinedBody,
+                    lang: lang,
+                    useSharedCache: !isPrivateSession
+                ) {
+                    var combined = AttributedString()
+                    for (index, line) in displayedLines.enumerated() {
+                        if index > 0 { combined.append(AttributedString("\n")) }
+                        combined.append(Self.highlightCodeLine(line, lang: lang))
+                    }
+                    return combined
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(verbatim: gutterNumbers)
+                            .font(typography.codeBlockFont)
+                            .lineSpacing(1)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 22, alignment: .trailing)
+                            .accessibilityHidden(true)
+                        Text(highlightedCode)
+                            .font(typography.codeBlockFont)
+                            .lineSpacing(1)
+                            .fixedSize(horizontal: true, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 }
             }
             if isLong {

@@ -129,6 +129,7 @@ jobs:
             -only-testing:DSBotStandaloneTests/ChatTimelineOrderingTests \
             -only-testing:DSBotStandaloneTests/ChatTrajectoryProjectionTests \
             -only-testing:DSBotStandaloneTests/StreamingPresentationTests \
+            -only-testing:DSBotStandaloneTests/StreamingEngineV2Tests \
             -only-testing:DSBotStandaloneTests/LocalChatComponentTests \
             -only-testing:DSBotStandaloneTests/ToolIntentPresenterTests \
             -only-testing:DSBotStandaloneTests/ToolCardPreviewSummaryTests \

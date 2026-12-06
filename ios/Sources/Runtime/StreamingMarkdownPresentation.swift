@@ -22,7 +22,7 @@ enum StreamingMarkdownPresentation {
 
     static let maxInlineParseBytes = 4_096
     private static let maxLiveCodePreviewCharacters = 4_000
-    private static let maxLiveCodePreviewLines = 60
+    private static let maxLiveCodePreviewLines = 36
 
     static func classify(_ text: String) -> Tail {
         // A stable fence is rendered by the Markdown renderer. Here a fence at

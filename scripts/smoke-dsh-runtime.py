@@ -418,11 +418,13 @@ def check_model_retry(peer, workspace):
             files = []
             if session == "approval-fixture" and len(requests) == 1:
                 files = ["approved.txt", "denied.txt"]
+            if session == "steer-reconcile-fixture" and len(requests) == 1:
+                files = ["steer-approved.txt"]
             if session == "retry-fixture" and len(requests) == 2:
                 files = ["retry-must-not-write.txt"]
             if files:
                 offset = 0
-                if session == "approval-fixture":
+                if session in ("approval-fixture", "steer-reconcile-fixture"):
                     event("content_block_start", index=0, content_block={"type": "text", "text": ""})
                     event("content_block_delta", index=0, delta={"type": "text_delta", "text": "I will write the notes."})
                     event("content_block_stop", index=0)
@@ -531,7 +533,8 @@ def check_model_retry(peer, workspace):
                 assert not peer.request("approval.respond", {**decision, "turnId": "stale"})["found"]
                 assert peer.request("approval.respond", decision)["found"]
                 assert not peer.request("approval.respond", decision)["found"]
-            assert peer.wait_for_notice("chat.done", turn)["status"] == "completed"
+            approval_done = peer.wait_for_notice("chat.done", turn)
+            assert approval_done["status"] == "completed", approval_done
             live_approval_rows = [row for row in peer.notifications if row["params"].get("turnId") == turn]
             step = next(row["params"]["message"] for row in live_approval_rows
                         if row["method"] == "chat.stepCommitted" and row["params"]["message"])
@@ -544,8 +547,51 @@ def check_model_retry(peer, workspace):
             for row in approval_history["toolActivities"]:
                 assert step["sequence"] < row["callSequence"], (step, row)
                 assert row["startedAt"] == row["timestamp"] and row["finishedAt"] >= row["startedAt"], row
+            approval_reconcile = peer.request("session.history.reconcile", {
+                "sessionId": session,
+                "startSeq": approval_done["startSeq"],
+                "endSeq": approval_done["nextSeq"],
+                "cursor": approval_done["startSeq"],
+            })
+            assert len(approval_reconcile.get("toolActivities", [])) == len(approval_history["toolActivities"]), approval_reconcile
+            assert len([a for a in approval_reconcile.get("approvals", []) if a["outcome"] != "unknown"]) == 2, approval_reconcile
             assert (workspace / "files" / "approved.txt").read_text() == "fixture"
             assert not (workspace / "files" / "denied.txt").exists()
+            session = "steer-reconcile-fixture"
+            requests.clear()
+            turn = "steer-reconcile-turn"
+            peer.request("chat.send", {
+                "sessionId": session, "turnId": turn, "text": "Initial task.",
+                "apiBaseURL": peer.fixture_endpoint, "model": "deepseek-flash",
+                "permissionMode": "ask", "customTools": True,
+            })
+            steer_approval = peer.wait_for_notice("approval.request", turn)
+            steer_receipt = peer.request("chat.steer", {
+                "sessionId": session, "turnId": turn,
+                "requestId": "steer-reconcile-req-1", "text": "Steered follow-up!",
+            })
+            assert steer_receipt.get("steered") is True, steer_receipt
+            assert peer.request("approval.respond", {**steer_approval, "approved": True})["found"]
+            steer_done = peer.wait_for_notice("chat.done", turn)
+            assert steer_done["status"] == "completed", steer_done
+            steer_user_notices = [
+                row["params"] for row in peer.notifications
+                if row["method"] == "chat.userCommitted" and row["params"].get("turnId") == turn
+            ]
+            assert len(steer_user_notices) == 2, steer_user_notices
+            assert not steer_user_notices[0].get("steered"), steer_user_notices[0]
+            assert steer_user_notices[1].get("steered") is True, steer_user_notices[1]
+            assert [row["content"] for row in steer_done.get("userMessages", [])] == ["Initial task.", "Steered follow-up!"], steer_done
+            steer_reconcile = peer.request("session.history.reconcile", {
+                "sessionId": session,
+                "startSeq": steer_done["startSeq"],
+                "endSeq": steer_done["nextSeq"],
+                "cursor": steer_done["startSeq"],
+            })
+            assert len(steer_reconcile.get("toolActivities", [])) == 1, steer_reconcile
+            assert len([a for a in steer_reconcile.get("approvals", []) if a["outcome"] != "unknown"]) == 1, steer_reconcile
+            assert [row["content"] for row in steer_reconcile.get("messages", []) if row["role"] == "user"] == ["Initial task.", "Steered follow-up!"], steer_reconcile
+            assert (workspace / "files" / "steer-approved.txt").read_text() == "fixture"
             session = "bounded-relay-fixture"
             turn = "bounded-relay-turn"
             peer.request("chat.send", {

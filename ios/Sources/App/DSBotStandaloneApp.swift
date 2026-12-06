@@ -84,22 +84,30 @@ public struct DSBotStandaloneApp: App {
     }
 
     @MainActor
+    private final class BackgroundSuspendLease {
+        var taskID: UIBackgroundTaskIdentifier = .invalid
+        func end() {
+            if taskID != .invalid {
+                let id = taskID
+                taskID = .invalid
+                UIApplication.shared.endBackgroundTask(id)
+            }
+        }
+    }
+
+    @MainActor
     private func performGuardedBackgroundSuspend() {
-        var bgTaskID: UIBackgroundTaskIdentifier = .invalid
-        bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "DSBotSQLiteWALFlush") {
-            if bgTaskID != .invalid {
-                UIApplication.shared.endBackgroundTask(bgTaskID)
-                bgTaskID = .invalid
+        let lease = BackgroundSuspendLease()
+        lease.taskID = UIApplication.shared.beginBackgroundTask(withName: "DSBotSQLiteWALFlush") {
+            Task { @MainActor in
+                host.cancelBackgroundGraceSuspend()
+                await host.suspendForBackground()
+                lease.end()
             }
         }
-        Task { @MainActor in
-            defer {
-                if bgTaskID != .invalid {
-                    UIApplication.shared.endBackgroundTask(bgTaskID)
-                    bgTaskID = .invalid
-                }
-            }
-            await host.suspendForBackground()
-        }
+        host.enterBackgroundWithGrace(
+            remainingTime: { UIApplication.shared.backgroundTimeRemaining },
+            onComplete: { lease.end() }
+        )
     }
 }

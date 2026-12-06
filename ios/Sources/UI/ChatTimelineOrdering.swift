@@ -160,6 +160,8 @@ final class ChatTranscriptProjection {
         let approvals: [DSHApprovalAudit]
         let activeTurnID: String?
         let showsApprovals: Bool
+        var activeTurnAllID: String? = nil
+        var cappedAfterSequence: Int? = nil
     }
 
     struct Snapshot {
@@ -239,7 +241,16 @@ final class ChatTranscriptProjection {
         var live: [DSHToolActivity] = []
         var old: [DSHToolActivity] = []
         for item in sessionActivities {
-            if let active = input.activeTurnID, item.turnId == active { live.append(item) } else { old.append(item) }
+            if let active = input.activeTurnID, item.turnId == active {
+                live.append(item)
+            } else if let capped = input.cappedAfterSequence,
+                      let turnAll = input.activeTurnAllID,
+                      item.turnId == turnAll,
+                      (item.callSequence ?? item.sequence ?? Int.max) > capped {
+                live.append(item)
+            } else {
+                old.append(item)
+            }
         }
         let settled = Settled(sessionID: input.sessionID, messages: input.messages,
                               activities: old, approvals: input.showsApprovals ? sessionAudits : [])

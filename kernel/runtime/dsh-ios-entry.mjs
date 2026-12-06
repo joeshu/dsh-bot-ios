@@ -1525,7 +1525,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       active.flushDelta = flushPendingDeltas
       const chunk = frame.chunk
       if (chunk.type === 'text-delta' && chunk.text) {
-        const separator = active.needsParagraphBreak && !chunk.text.startsWith('\n') ? '\n\n' : ''
+        const separator = active.needsParagraphBreak && active.timelinePromotionCapped === true && !chunk.text.startsWith('\n') ? '\n\n' : ''
         active.needsParagraphBreak = false
         active.hasStreamedContentInStep = true
         deltaRelay.append(active.turnId, 'content', separator + chunk.text)
@@ -1584,11 +1584,21 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       if (event?.type === 'tool/call' || event?.type === 'tool/ptc-dispatch-start' || event?.type === 'approval/asked' || event?.type === 'turn/end') {
         flushPendingDeltas()
       }
-      if (event?.type === 'user/message' && !active.timelineUserSent) {
-        const row = eventMessages([event], botId).find((item) => item.role === 'user')
-        if (row && Buffer.byteLength(JSON.stringify(row)) <= 600 * 1024) {
-          active.timelineUserSent = true
-          rpc.notify('chat.userCommitted', { sessionId: botId, turnId: active.turnId, message: row })
+      if (event?.type === 'user/message') {
+        active.sentUserSeqs ??= new Set()
+        if (!active.sentUserSeqs.has(event.seq)) {
+          const row = eventMessages([event], botId).find((item) => item.role === 'user')
+          if (row && Buffer.byteLength(JSON.stringify(row)) <= 600 * 1024) {
+            const isInitialUser = !active.timelineUserSent
+            active.timelineUserSent = true
+            active.sentUserSeqs.add(event.seq)
+            rpc.notify('chat.userCommitted', {
+              sessionId: botId,
+              turnId: active.turnId,
+              message: row,
+              ...(isInitialUser ? { clientTurnId: active.turnId } : { steered: true }),
+            })
+          }
         }
       }
       if (event?.type === 'assistant/message' || event?.type === 'assistant/attempt') {
@@ -1600,6 +1610,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         if (!active.timelinePromotionCapped) {
           if (!row || (row.content.length + row.reasoning.length <= 384 * 1024 &&
                        Buffer.byteLength(JSON.stringify(row)) <= 600 * 1024)) {
+            active.lastPromotedSequence = event.seq
             rpc.notify('chat.stepCommitted', {
               sessionId: botId, turnId: active.turnId, sequence: event.seq, message: row ?? null,
               streamVersion: 1, deltaThrough: deltaRelay.watermark(active.turnId),
@@ -1608,6 +1619,11 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           } else {
             // Preserve the entire live segment when early promotion would truncate it.
             active.timelinePromotionCapped = true
+            rpc.notify('chat.stepPromotionCapped', {
+              sessionId: botId,
+              turnId: active.turnId,
+              afterSequence: active.lastPromotedSequence ?? -1,
+            })
           }
         }
       }
@@ -3680,6 +3696,7 @@ async function startTurn(params, preparation) {
     let error
     let turnUsage
     let persistedUserMessage
+    const persistedUserMessages = []
     const persistedAssistantMessages = []
     let nextSeq
     let durabilityUnconfirmed = true
@@ -3696,11 +3713,21 @@ async function startTurn(params, preparation) {
       const turnEvents = active.agent.session.snapshotEvents(startSeq, nextSeq)
       const retried = retriedAttemptSequences(turnEvents)
       for (const event of turnEvents) {
-        if (event.type === 'user/message' && !persistedUserMessage && (!event.data?.source || event.data.source.kind === 'user')) {
-          persistedUserMessage = {
-            id: event.data.id,
-            seq: event.seq,
-            timestamp: event.time,
+        if (event.type === 'user/message' && (!event.data?.source || event.data.source.kind === 'user')) {
+          if (!persistedUserMessage) {
+            persistedUserMessage = {
+              id: event.data.id,
+              seq: event.seq,
+              timestamp: event.time,
+            }
+          }
+          const [uRow] = eventMessages([event], botId)
+          if (uRow) {
+            persistedUserMessages.push(
+              uRow.content.length > 48 * 1024 || Buffer.byteLength(JSON.stringify(uRow)) > 48 * 1024
+                ? historyMessagePreview(uRow)
+                : uRow
+            )
           }
           continue
         }
@@ -3766,6 +3793,7 @@ async function startTurn(params, preparation) {
         ...(durabilityUnconfirmed ? { durabilityUnconfirmed: true } : {}),
         ...(Number.isSafeInteger(nextSeq) ? { startSeq, durableThrough: nextSeq - 1 } : {}),
         ...(persistedUserMessage ? { userMessage: persistedUserMessage } : {}),
+        ...(persistedUserMessages.length > 1 ? { userMessages: persistedUserMessages } : {}),
         ...(persistedAssistantMessages.length > 0 ? projectChatCompletion(persistedAssistantMessages, { includeAggregate: false }) : {}),
         ...(Number.isSafeInteger(nextSeq) ? { nextSeq } : {}),
         ...(error ? { error: error.slice(0, 2048) } : {}),
@@ -4558,7 +4586,38 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
       bytes += payloadSize
       messages.push(payload)
     }
-    return { sessionId, startSeq, endSeq, cursor, nextCursor, messages }
+    const windowEvents = events.filter((e) => e.seq < nextCursor)
+    const hasToolCalls = windowEvents.some((e) => e.type === 'tool/call' || e.type === 'tool/ptc-dispatch-start')
+    const hasApprovals = windowEvents.some((e) => e.type === 'approval/asked' || e.type === 'approval/decided')
+    let toolActivities = []
+    let approvals = []
+    if (hasToolCalls || hasApprovals) {
+      const lookbackStart = Math.max(startSeq, cursor - 64)
+      const before = lookbackStart < cursor
+        ? (await handle.read(lookbackStart, cursor - lookbackStart)).events
+        : []
+      const lookaheadEnd = Math.min(summary.eventCount, nextCursor + 128)
+      const tailFromEvents = events.filter((e) => e.seq >= nextCursor && e.seq < lookaheadEnd)
+      const coveredEnd = beyond.length > 0 ? beyond[beyond.length - 1].seq + 1 : Math.max(nextCursor, stop)
+      const extraAfter = coveredEnd < lookaheadEnd
+        ? (await handle.read(coveredEnd, lookaheadEnd - coveredEnd)).events
+        : []
+      const bySeq = new Map()
+      for (const e of [...before, ...windowEvents, ...tailFromEvents, ...beyond, ...extraAfter]) {
+        if (e && Number.isSafeInteger(e.seq)) bySeq.set(e.seq, e)
+      }
+      const contextEvents = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
+      if (hasToolCalls) {
+        toolActivities = eventToolActivities(contextEvents, sessionId, nextCursor, 64, cursor).map((row) => ({
+          ...row, arguments: excerpt(row.arguments, 600), result: excerpt(row.result, 600),
+        }))
+      }
+      if (hasApprovals) {
+        const approvalEvents = await approvalEventsForHistoryPage(handle, windowEvents, cursor, nextCursor, summary.eventCount)
+        approvals = eventApprovalAudits(approvalEvents, sessionId, 64, contextEvents)
+      }
+    }
+    return { sessionId, startSeq, endSeq, cursor, nextCursor, messages, toolActivities, approvals }
   } finally {
     await handle.close()
   }

@@ -450,7 +450,7 @@ extension ChatView {
                     Spacer(minLength: 4)
 
                     ChatSessionMetricsButton(
-                        stream: host.liveStream(for: activeSessionId),
+                        streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
                         metrics: host.telemetryBySession[activeSessionId],
                         running: host.isSessionStreaming(activeSessionId),
                         onOpen: { activeSheet = .statistics }
@@ -536,7 +536,7 @@ extension ChatView {
                             }
                         }
                         let session = activeSessionId
-                        ChatStopButton(stream: host.liveStream(for: session)) {
+                        ChatStopButton(streamMetrics: host.liveStream(for: session).liveMetrics) {
                             Task { await host.abortActiveTurn(sessionId: session) }
                         }
                     } else {
@@ -734,11 +734,11 @@ struct LiveChatMetricsRow: View {
 }
 
 struct ChatStopButton: View {
-    @ObservedObject var stream: StreamingTurnState
+    @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
     let stop: () -> Void
 
     var body: some View {
-        let stopping = stream.phase == .cancelling
+        let stopping = streamMetrics.isCancelling
         Button {
             DSHaptics.impact(.medium)
             stop()
