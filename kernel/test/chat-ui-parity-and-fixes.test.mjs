@@ -52,7 +52,7 @@ test('P4 & P5: Tool header pins trailingStatus without ViewThatFits wrap; thinki
   assert.match(timeline, /ToolElapsedLabel\(startedAt:\s*startedAt\)/, 'streaming thinking must render live elapsed seconds');
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
-  assert.match(streaming, /startedAt:\s*liveStream\.startedAt/, 'streaming segment must pass startedAt to ChatThinkingDisclosure');
+  assert.match(streaming, /startedAt:\s*liveStream\.activeThinkingStartedAt \?\? liveStream\.startedAt/, 'streaming segment must pass per-phase activeThinkingStartedAt to ChatThinkingDisclosure');
 });
 
 test('P6 & Web Composer Parity: 28pt uniform controls, real model name, collapsible QueueDock, and external .dock ContextMeter', () => {
@@ -191,5 +191,108 @@ test('IMG_1222/1223 real-device audit: 32K reasoning token budget, chronological
   const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
   assert.match(ordering, /case \.tool, \.toolBurst:\s*lastAnswerID = nil/, 'ReplyChrome must not attach final-reply footer to intermediate pre-tool narrations');
 });
+
+test('IMG_1226/1227/1228 real-device audit: no middle filename or 已更新 filler, deduplicated tool error banner, localized step-preview burst card, non-truncating permission chip, and deletable untangled conversations', () => {
+  const presenter = read('ios/Sources/UI/ToolIntentPresenter.swift');
+  assert.doesNotMatch(presenter, /parts\.append\("已更新"\)/, 'outcomeMetric must not append redundant 已更新 filler');
+  assert.doesNotMatch(presenter, /parts\.append\("执行完成"\)/, 'outcomeMetric must not append redundant 执行完成 filler');
+  assert.match(presenter, /public static func localizedToolBadge\(for toolName: String\)/);
+  assert.match(presenter, /public static func editDiffCounts\(for activity: DSHToolActivity\)/);
+
+  const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
+  const intentPillIdx = timeline.indexOf('private func intentTextAndPill(');
+  const trailingIdx = timeline.indexOf('private func trailingStatus(', intentPillIdx);
+  assert.ok(intentPillIdx > 0 && trailingIdx > intentPillIdx);
+  assert.doesNotMatch(timeline.slice(intentPillIdx, trailingIdx), /intent\.targetPill/, 'collapsed process tool row must not render middle filename pill');
+
+  const compactLeadIdx = timeline.indexOf('private var leadingContent: some View {');
+  const compactTrailIdx = timeline.indexOf('private var trailingStatus: some View {', compactLeadIdx);
+  assert.ok(compactLeadIdx > 0 && compactTrailIdx > compactLeadIdx);
+  assert.doesNotMatch(timeline.slice(compactLeadIdx, compactTrailIdx), /intent\.targetPill/, 'compact tool row must not render middle filename pill');
+  assert.match(timeline, /if !activity\.result\.isEmpty && !isInlineShortFailure/, 'short tool errors must not duplicate in a second result box');
+
+  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift');
+  assert.match(cards, /private var localizedToolPills:/, 'DSHToolBurstCard must display localized Chinese tool badges');
+  assert.match(cards, /private var collapsedPreviewSteps:/, 'DSHToolBurstCard must show concise collapsed step previews');
+  const explanationIdx = cards.indexOf('struct ToolIntentExplanation: View {');
+  const explanationEnd = cards.indexOf('public struct DSHToolActivityCard:', explanationIdx);
+  assert.doesNotMatch(cards.slice(explanationIdx, explanationEnd), /本步目的：/, 'ToolIntentExplanation must not repeat header purpose');
+
+  const composer = read('ios/Sources/UI/ChatComposerBarView.swift');
+  const permIdx = composer.indexOf('private var composerPermissionButton: some View {');
+  const permSlice = composer.slice(permIdx, permIdx + 1200);
+  assert.match(permSlice, /"自动"[\s\S]*?"只读"[\s\S]*?"审批"/, 'composerPermissionButton must use compact 2-char labels');
+
+  const conv = read('ios/Sources/UI/UnifiedConversationsTabView.swift');
+  assert.match(conv, /private func threadHasActiveConversation\(/, 'conversations tab must filter out unstarted empty bots');
+  assert.match(conv, /private func deleteConfirmedTopic\(/, 'conversations tab must support deleting conversations');
+  assert.match(conv, /private func formatRelativeActivity\(/, 'conversations tab must format relative dates instead of time-only');
+  assert.match(conv, /private func cleanEmptyChildTopics\(/, 'conversations tab must support one-tap empty child topic cleanup');
+  const recentRowIdx = conv.indexOf('private func recentTopicRow(');
+  const recentLabelIdx = conv.indexOf('private func recentTopicRowLabel(', recentRowIdx);
+  assert.ok(recentRowIdx > 0 && recentLabelIdx > recentRowIdx);
+  assert.match(conv.slice(recentRowIdx, recentLabelIdx), /\.swipeActions\(edge: \.trailing, allowsFullSwipe: false\)/, 'recentTopicRow must provide trailing swipe-to-delete');
+
+  assert.match(presenter, /public let addedLines: Int/, 'IntentPresentation must cache addedLines for O(1) rendering');
+  assert.match(presenter, /obj\["patch_text"\]/, 'microDiff must parse apply_patch patch_text payloads');
+  assert.match(cards, /private var compactCategoryStrip: some View/, 'DSHToolBurstCard must place localized category pills in a dedicated strip below header');
+
+  assert.match(timeline, /extension ChatTimelineProcessTool: Equatable/, 'ChatTimelineProcessTool must conform to Equatable');
+  assert.match(timeline, /extension ChatTimelineCompactTool: Equatable/, 'ChatTimelineCompactTool must conform to Equatable');
+
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
+  assert.match(streaming, /\.onChange\(of: liveStream\.reasoningByteCount\)/, 'StreamingTurnRow must follow expanded live thinking growth');
+  assert.match(streaming, /ToolIntentPresenter\.localizedToolBadge\(for: name\)\.label/, 'live metrics dock must localize tool names');
+
+  const chatView = read('ios/Sources/UI/ChatView.swift');
+  assert.match(chatView, /msg\.content\.contains\("files\/"\)/, 'ChatView must fast-path MessageWorkspaceFileCards');
+  assert.match(chatView, /"apply_patch", "patch"/, 'timelineToolFileAction must support apply_patch files');
+});
+
+test('18-item deep streaming & chat UI audit: hot-path O(1) caches, retry priority, responsive layout, and visual polish', () => {
+  const models = read('ios/Sources/Runtime/AgentModels.swift');
+  assert.match(models, /public private\(set\) var activeThinkingStartedAt: Date\?/, '#6: StreamingTurnState must expose activeThinkingStartedAt');
+  assert.match(models, /public private\(set\) var activeStepStartedAt: Date\?/, '#6: StreamingTurnState must track per-step activeStepStartedAt');
+  assert.match(models, /if segment\.characterCount == 0 && !text\.isEmpty/, '#1: sealLastSegmentIfNeeded must avoid O(N) text.count rescan when characterCount is already tracked');
+
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
+  assert.match(streaming, /struct StreamingTurnRow: View, Equatable/, '#2: StreamingTurnRow must conform to Equatable');
+  assert.match(streaming, /private static func cachedGutterNumbers\(startLine: Int, lineCount: Int\)/, '#3: live code gutter numbers must be cached');
+  assert.match(streaming, /liveStream\.activeStepStartedAt \?\? liveStream\.startedAt/, '#6: continuing step timer must use per-step activeStepStartedAt');
+  assert.match(streaming, /\.frame\(minHeight:\s*24\)/, '#16: live code copy button must maintain stable height');
+  assert.match(streaming, /private var inferredContextWindowTokens: Double/, '#17: ContextMeter must infer context window by model family instead of hardcoding 128k');
+
+  const header = read('ios/Sources/UI/ChatCockpitHeaderView.swift');
+  assert.match(header, /StreamPhaseIndicatorDot\(streamMetrics:\s*host\.liveStream\(for:\s*activeSessionId\)\.liveMetrics\)/, '#9: cockpit header must use phase-colored StreamPhaseIndicatorDot');
+  assert.match(header, /\.task\(id:\s*showsLiveTelemetry\)/, '#9: cockpit header telemetry toggle must use cancellable .task(id:)');
+
+  const composer = read('ios/Sources/UI/ChatComposerBarView.swift');
+  assert.match(composer, /let isBusyDrafting = host\.isSessionStreaming\(activeSessionId\)/, '#11: composer must hide secondary left chips while drafting during an active stream');
+
+  const trajectory = read('ios/Sources/UI/ChatSessionTrajectoryAndPlugins.swift');
+  assert.match(trajectory, /compactMessageTimestamp\(/, '#13: message footers must render compact timestamps');
+  assert.match(trajectory, /return "累计 \\\(total\)"/, '#14: assistant footer must clearly label cumulative session usage without repeating cache%');
+
+  const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
+  assert.match(ordering, /let approvalSummariesByToolID:\s*\[String:\s*String\]/, '#4: snapshot must precompute approvalSummariesByToolID');
+  assert.match(ordering, /let maxActivitySequence:\s*Int/, '#4: snapshot must precompute maxActivitySequence');
+  assert.match(ordering, /let runningTurnIDs:\s*Set<String>/, '#4: snapshot must precompute runningTurnIDs');
+  assert.match(ordering, /let dayDividerLabelsByRowID:\s*\[String:\s*String\]/, '#13: snapshot must precompute cross-day divider labels');
+
+  const chatView = read('ios/Sources/UI/ChatView.swift');
+  assert.match(chatView, /if visibleReaderMessageID != candidate\.id \{\s*visibleReaderMessageID = candidate\.id/, '#5: reader visibility preference change must deduplicate writes');
+  const flowStart = chatView.indexOf('private var chatFlowStatus:');
+  const flowEnd = chatView.indexOf('private func flowStatusRow(', flowStart);
+  assert.ok(flowStart > 0 && flowEnd > flowStart);
+  const flowSlice = chatView.slice(flowStart, flowEnd);
+  const retryIdx = flowSlice.indexOf('host.retryRequests[sessionId]');
+  const runningIdx = flowSlice.indexOf('else if running');
+  assert.ok(retryIdx > 0 && runningIdx > retryIdx, '#7: retryRequests must take precedence over running in chatFlowStatus');
+  assert.match(chatView, /@State var dismissedCancelledBannerSession: String\?/, '#8: cancelled banner must support manual & timed dismissal');
+  assert.match(chatView, /max\(240,\s*min\(520,\s*\(conversationWidth > 0 \? conversationWidth : 390\) \* 0\.84\)\)/, '#12: user bubbles must enforce responsive 84% max-width cap');
+  assert.match(chatView, /timeline\.dayDividerLabelsByRowID\[row\.id\]/, '#13: timeline must render cross-day divider capsules');
+  assert.match(chatView, /!current\.contains\("失败"\)/, '#18: actionStatus auto-dismiss must cover all non-error confirmation notices');
+});
+
 
 

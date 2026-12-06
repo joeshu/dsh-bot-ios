@@ -121,6 +121,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                         .dsFont(.captionSemibold)
                         .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusThinking)
                         .opacity(isComplete || reduceMotion ? 1.0 : pulseOpacity)
+                        .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
 
                     Text(isComplete ? "已思考" : "深度思考中")
@@ -154,7 +155,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                     Spacer(minLength: 4)
 
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(DS.Color.inkTertiary)
                         .accessibilityHidden(true)
                 }
@@ -484,50 +485,51 @@ struct ChatTimelineProcessTool: View {
 
     @ViewBuilder
     private func statusLeadingIcon(intent: ToolIntentPresenter.IntentPresentation) -> some View {
-        if execState == .running && !reduceMotion {
-            ProgressView()
-                .controlSize(.mini)
-                .tint(DS.Color.statusRunning)
-                .frame(width: 14, height: 14)
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
-                .dsFont(.captionSemibold)
-                .foregroundStyle(execState == .succeeded ? DS.Color.inkTertiary : tint)
-                .frame(width: 14, height: 14)
-                .accessibilityHidden(true)
+        ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(execState == .succeeded ? DS.Color.surface : tint.opacity(0.12))
+            if execState == .running && !reduceMotion {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(DS.Color.statusRunning)
+            } else {
+                Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
+            }
         }
+        .frame(width: 20, height: 20)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private func intentTextAndPill(intent: ToolIntentPresenter.IntentPresentation) -> some View {
-        HStack(spacing: DS.Space.xs) {
-            Text(intent.title)
-                .font(DS.Font.intentTitle)
-                .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : DS.Color.inkPrimary)
-                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
-
-            if let pill = intent.targetPill, !intent.title.contains(pill), let onOpenFile, execState == .succeeded {
-                Button(action: onOpenFile) {
-                    Text(pill)
-                        .font(DS.Font.metaMono)
-                        .foregroundStyle(DS.Color.accent)
-                        .lineLimit(1)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(DS.Color.accentSoft, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("预览文件 \(pill)")
-            } else if let pill = intent.targetPill, !intent.title.contains(pill) {
-                Text(pill).font(DS.Font.metaMono).foregroundStyle(DS.Color.inkTertiary)
-                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 140, alignment: .leading)
-            }
-        }
+        Text(intent.title)
+            .font(DS.Font.intentTitle)
+            .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : DS.Color.inkPrimary)
+            .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+            .lineSpacing(1.5)
     }
 
     private func trailingStatus(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         HStack(spacing: 4) {
+            if execState == .succeeded,
+               !dynamicType.isAccessibilitySize,
+               intent.addedLines > 0 || intent.removedLines > 0 {
+                HStack(spacing: 3) {
+                    if intent.addedLines > 0 {
+                        Text("+\(intent.addedLines)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusSuccess)
+                    }
+                    if intent.removedLines > 0 {
+                        Text("-\(intent.removedLines)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
+                }
+            }
+
             if execState == .running {
                 ToolElapsedLabel(startedAt: activity.startedAt ?? activity.timestamp)
                     .font(DS.Font.metaMono)
@@ -560,55 +562,70 @@ struct ChatTimelineProcessTool: View {
 
     @ViewBuilder
     private func expandedBody(intent: ToolIntentPresenter.IntentPresentation) -> some View {
+        let trimmedResult = activity.result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isInlineShortFailure = execState == .failed
+            && !trimmedResult.isEmpty
+            && trimmedResult.count <= 320
+            && trimmedResult.components(separatedBy: .newlines).count <= 4
+        let isLongPayload = activity.result.utf8.count > 1_200 || activity.arguments.utf8.count > 1_200
+
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             ToolIntentExplanation(activity: activity, precomputedIntent: intent)
-            if execState == .failed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
-                HStack(alignment: .top, spacing: DS.Space.xs) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(DS.Color.statusDanger)
-                    Text(reason)
-                        .dsFont(.captionRegular)
-                        .foregroundStyle(DS.Color.statusDanger)
-                        .fixedSize(horizontal: false, vertical: true)
+            if execState == .failed {
+                let bannerText = isInlineShortFailure ? trimmedResult : (intent.errorSnippet ?? intent.outcomeSummary ?? "")
+                if !bannerText.isEmpty {
+                    let isCopied = copiedPayloadSection == "errorBanner"
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .top, spacing: DS.Space.xs) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(DS.Color.statusDanger)
+                            Text(bannerText)
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.statusDanger)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 4)
+                            if isInlineShortFailure {
+                                Button {
+                                    #if canImport(UIKit)
+                                    UIPasteboard.general.string = SecretRedactor.redactCommonTokens(trimmedResult)
+                                    #endif
+                                    DSHaptics.impact(.light)
+                                    copiedPayloadSection = "errorBanner"
+                                    Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                        if copiedPayloadSection == "errorBanner" { copiedPayloadSection = nil }
+                                    }
+                                } label: {
+                                    Label(isCopied ? "已复制" : "复制", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(isCopied ? DS.Color.statusSuccess : DS.Color.accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        if trimmedResult.contains("故障恢复只生成文字") {
+                            Text("提示：重试恢复步骤仅生成文字以防重复执行副作用；发送一条新消息即可恢复工具调用。")
+                                .dsFont(.navMeta)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, DS.Space.xs)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.Color.statusDanger.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                            .strokeBorder(DS.Color.statusDanger.opacity(0.24), lineWidth: DS.Border.hairline)
+                    )
                 }
-                .padding(.horizontal, DS.Space.xs)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DS.Color.statusDanger.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
-                        .strokeBorder(DS.Color.statusDanger.opacity(0.24), lineWidth: DS.Border.hairline)
-                )
             }
             if let diff = ToolIntentPresenter.microDiff(for: activity) {
                 microDiffView(diff)
             }
-            if !activity.arguments.isEmpty {
-                if showRawArguments {
-                    payloadSection("原始参数", value: activity.arguments, limit: 1_200)
-                }
-                Button {
-                    showRawArguments.toggle()
-                } label: {
-                    HStack(spacing: DS.Space.xxs) {
-                        Image(systemName: showRawArguments ? "chevron.up" : "curlybraces")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(showRawArguments ? "收起原始参数" : "查看原始参数（\(activity.arguments.utf8.count) B）")
-                            .dsFont(.metaMono)
-                    }
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .padding(.horizontal, DS.Space.xs)
-                    .padding(.vertical, 4)
-                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
-                            .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-            if !activity.result.isEmpty {
+            if !activity.result.isEmpty && !isInlineShortFailure {
                 payloadSection(execState == .running ? "已收到的输出" : "结果", value: activity.result, limit: 1_200)
             } else if execState == .running {
                 Label("等待工具结果…", systemImage: "ellipsis")
@@ -619,23 +636,72 @@ struct ChatTimelineProcessTool: View {
                     .font(DS.Font.metaMono)
                     .foregroundStyle(DS.Color.inkTertiary)
             }
-
-            HStack(spacing: DS.Space.md) {
-                Button(action: onOpen) {
-                    Label("完整记录（64 KiB 分页）", systemImage: "doc.text.magnifyingglass")
-                }
-                if let onOpenFile {
-                    Button(action: onOpenFile) {
-                        Label("打开文件", systemImage: "doc")
-                    }
-                }
-                Spacer(minLength: 0)
+            if !activity.arguments.isEmpty && showRawArguments {
+                payloadSection("原始参数", value: activity.arguments, limit: 1_200)
             }
-            .dsFont(.captionRegular)
-            .buttonStyle(.plain)
-            .foregroundStyle(DS.Color.accent)
-            .frame(minHeight: DS.Space.minTap)
+
+            if !dynamicType.isAccessibilitySize {
+                HStack(spacing: DS.Space.xs) {
+                    expandedActionButtons(isLongPayload: isLongPayload)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 32)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    expandedActionButtons(isLongPayload: isLongPayload)
+                }
+            }
         }
+    }
+
+    @ViewBuilder
+    private func expandedActionButtons(isLongPayload: Bool) -> some View {
+        if !activity.arguments.isEmpty {
+            Button {
+                showRawArguments.toggle()
+            } label: {
+                HStack(spacing: DS.Space.xxs) {
+                    Image(systemName: showRawArguments ? "chevron.up" : "curlybraces")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(showRawArguments ? "收起参数" : "参数 (\(activity.arguments.utf8.count) B)")
+                        .dsFont(.metaMono)
+                }
+                .foregroundStyle(DS.Color.inkSecondary)
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 5)
+                .background(DS.Color.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+            }
+            .buttonStyle(.plain)
+        }
+        if let onOpenFile {
+            Button(action: onOpenFile) {
+                HStack(spacing: DS.Space.xxs) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("打开文件")
+                        .dsFont(.captionRegular)
+                }
+                .foregroundStyle(DS.Color.accent)
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, 5)
+                .background(DS.Color.accentSoft, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        Button(action: onOpen) {
+            HStack(spacing: DS.Space.xxs) {
+                Image(systemName: "doc.text.magnifyingglass")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(isLongPayload ? "分页记录" : "记录详情")
+                    .dsFont(.captionRegular)
+            }
+            .foregroundStyle(DS.Color.accent)
+            .padding(.horizontal, DS.Space.xs)
+            .padding(.vertical, 5)
+            .background(DS.Color.accentSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func microDiffView(_ diff: ToolIntentPresenter.MicroDiffPreview) -> some View {
@@ -737,6 +803,16 @@ struct ChatTimelineProcessTool: View {
     }
 }
 
+extension ChatTimelineProcessTool: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.activity == rhs.activity
+            && lhs.approval == rhs.approval
+            && lhs.sessionID == rhs.sessionID
+            && lhs.isCurrentTurn == rhs.isCurrentTurn
+            && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
+    }
+}
+
 /// Compact settled tool row for historical turns (zero heavy gray box, intent-first).
 struct ChatTimelineCompactTool: View {
     let activity: DSHToolActivity
@@ -804,29 +880,42 @@ struct ChatTimelineCompactTool: View {
 
     private var leadingContent: some View {
         HStack(spacing: DS.Space.xs) {
-            Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
-                .dsFont(.captionSemibold)
-                .foregroundStyle(execState == .succeeded ? DS.Color.inkTertiary : tint)
-                .frame(width: 14)
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(execState == .succeeded ? DS.Color.surface : tint.opacity(0.12))
+                Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
+            }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+
             Text(intent.title)
                 .font(DS.Font.intentTitle)
                 .foregroundStyle(execState == .failed ? DS.Color.statusDanger : DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
-            if let target = intent.targetPill, !intent.title.contains(target) {
-                Text(target)
-                    .font(DS.Font.metaMono)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-            }
+                .lineSpacing(1.5)
         }
     }
 
     private var trailingStatus: some View {
         HStack(spacing: 4) {
+            if execState == .succeeded,
+               !dynamicType.isAccessibilitySize,
+               intent.addedLines > 0 || intent.removedLines > 0 {
+                HStack(spacing: 3) {
+                    if intent.addedLines > 0 {
+                        Text("+\(intent.addedLines)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusSuccess)
+                    }
+                    if intent.removedLines > 0 {
+                        Text("-\(intent.removedLines)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
+                }
+            }
             if let outcome = intent.outcomeSummary {
                 Text(outcome)
                     .font(DS.Font.metaMono)
@@ -841,7 +930,19 @@ struct ChatTimelineCompactTool: View {
                     .foregroundStyle(DS.Color.inkTertiary)
                     .accessibilityHidden(true)
             }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(DS.Color.inkTertiary)
+                .accessibilityHidden(true)
         }
+    }
+}
+
+extension ChatTimelineCompactTool: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.activity == rhs.activity
+            && lhs.approval == rhs.approval
+            && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
     }
 }
 
@@ -863,6 +964,7 @@ struct ChatParallelToolClusterView: View, Equatable {
     @State private var showAllCompleted = false
     @State private var userChoseExpansion = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     private var statusCounts: (running: Int, completed: Int, failed: Int) {
         var running = 0
@@ -879,6 +981,27 @@ struct ChatParallelToolClusterView: View, Equatable {
         return (running, completed, failed)
     }
 
+    private var localizedBreakdown: String? {
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for item in activities {
+            let label = ToolIntentPresenter.localizedToolBadge(for: item.toolName).label
+            if counts[label] == nil { order.append(label) }
+            counts[label, default: 0] += 1
+        }
+        let parts = order.prefix(3).map { label -> String in
+            let c = counts[label] ?? 1
+            return c > 1 ? "\(label) ×\(c)" : label
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var totalDurationText: String? {
+        let ms = activities.compactMap(\.durationMs).reduce(0, +)
+        guard ms > 0 else { return nil }
+        return ToolIntentPresenter.formatCompactDuration(ms: ms)
+    }
+
     private func collapsedSummary(counts: (running: Int, completed: Int, failed: Int)) -> String {
         if counts.running > 0 {
             return "正在处理 \(activities.count) 项工具 · \(counts.running) 项进行中"
@@ -887,9 +1010,17 @@ struct ChatParallelToolClusterView: View, Equatable {
             return "已完成 \(activities.count) 项工具 · \(counts.failed) 项失败"
         }
         if counts.completed == activities.count {
-            return isExpanded
-                ? "已完成 \(activities.count) 项工具 · 点击收起"
-                : ToolIntentPresenter.groupSummary(activities)
+            if isExpanded {
+                return "已完成 \(activities.count) 项工具 · 点击收起"
+            }
+            let summary = ToolIntentPresenter.groupSummary(activities)
+            if !summary.contains("展开查看各步用途") {
+                return summary
+            }
+            if let breakdown = localizedBreakdown {
+                return "已完成 \(activities.count) 项工具 · \(breakdown)"
+            }
+            return "已完成 \(activities.count) 项工具"
         }
         return "已折叠 \(activities.count) 项工具操作"
     }
@@ -906,22 +1037,21 @@ struct ChatParallelToolClusterView: View, Equatable {
                     userChoseExpansion = true
                     DSHaptics.impact(.soft)
                 } label: {
-                    HStack(spacing: DS.Space.xs) {
-                        if runningCount >= 2 {
-                            ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
-                            Text("正在处理 \(activities.count) 项工具")
-                                .dsFont(.captionSemibold)
-                                .foregroundStyle(DS.Color.statusRunning)
+                    Group {
+                        if !dynamicType.isAccessibilitySize {
+                            HStack(spacing: DS.Space.xs) {
+                                clusterHeaderLeading(counts: counts)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                clusterHeaderTrailing(counts: counts)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .layoutPriority(1)
+                            }
                         } else {
-                            Text(collapsedSummary(counts: counts))
-                                .dsFont(.captionSemibold)
-                                .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
-                                .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                clusterHeaderLeading(counts: counts)
+                                clusterHeaderTrailing(counts: counts)
+                            }
                         }
-                        Spacer()
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DS.Color.inkTertiary)
                     }
                     .frame(minHeight: 28)
                     .contentShape(Rectangle())
@@ -993,6 +1123,57 @@ struct ChatParallelToolClusterView: View, Equatable {
             else if activities.count >= 2 { isExpanded = failedCount > 0 }
         }
     }
+
+    @ViewBuilder
+    private func clusterHeaderLeading(counts: (running: Int, completed: Int, failed: Int)) -> some View {
+        HStack(spacing: DS.Space.xs) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(counts.running >= 2 ? DS.Color.statusRunning.opacity(0.12) : (counts.failed > 0 ? DS.Color.statusDanger.opacity(0.12) : DS.Color.surface))
+                if counts.running >= 2 && !reduceMotion {
+                    ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
+                } else {
+                    Image(systemName: counts.failed > 0 ? "exclamationmark.triangle.fill" : "square.stack.3d.up")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(counts.running >= 2 ? DS.Color.statusRunning : (counts.failed > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary))
+                }
+            }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+
+            if counts.running >= 2 {
+                Text("正在处理 \(activities.count) 项工具")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.statusRunning)
+                    .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+            } else {
+                Text(collapsedSummary(counts: counts))
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(counts.failed > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
+                    .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+            }
+        }
+    }
+
+    private func clusterHeaderTrailing(counts: (running: Int, completed: Int, failed: Int)) -> some View {
+        HStack(spacing: 4) {
+            if let dur = totalDurationText, counts.running == 0 {
+                Text(dur)
+                    .font(DS.Font.metaMono)
+                    .foregroundStyle(DS.Color.inkTertiary)
+            }
+            if counts.completed == activities.count {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DS.Color.statusSuccess)
+                    .accessibilityHidden(true)
+            }
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(DS.Color.inkTertiary)
+                .accessibilityHidden(true)
+        }
+    }
 }
 
 private struct AggregatedSameFileReadRow: View {
@@ -1002,63 +1183,34 @@ private struct AggregatedSameFileReadRow: View {
     let onOpen: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            HStack(spacing: DS.Space.xs) {
-                Button {
-                    expanded.toggle()
-                    DSHaptics.impact(.soft)
-                } label: {
-                    HStack(spacing: DS.Space.xs) {
-                        Image(systemName: "doc.text")
-                            .dsFont(.captionSemibold)
-                            .foregroundStyle(DS.Color.inkTertiary)
-                        Text(title)
-                            .font(DS.Font.intentTitle)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .lineLimit(1)
-                    }
-                    .frame(minHeight: DS.Space.minTap)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if let pill = cluster.targetPill, let path = cluster.activities.first?.fileSummary, let onOpenFile {
-                    Button { onOpenFile(path) } label: {
-                        Text(pill)
-                            .font(DS.Font.metaMono)
-                            .foregroundStyle(DS.Color.accent)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(DS.Color.accentSoft, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button {
-                    expanded.toggle()
-                    DSHaptics.impact(.soft)
-                } label: {
-                    HStack(spacing: DS.Space.xs) {
-                        Spacer(minLength: 4)
-                        if let ms = cluster.totalDurationMs {
-                            Text(ToolIntentPresenter.formatCompactDuration(ms: ms))
-                                .font(DS.Font.metaMono)
-                                .foregroundStyle(DS.Color.inkTertiary)
+            Button {
+                expanded.toggle()
+                DSHaptics.impact(.soft)
+            } label: {
+                Group {
+                    if !dynamicType.isAccessibilitySize {
+                        HStack(spacing: DS.Space.xs) {
+                            leadingRow
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            trailingRow
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
                         }
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(DS.Color.statusSuccess)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DS.Color.inkTertiary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            leadingRow
+                            trailingRow
+                        }
                     }
-                    .frame(minHeight: DS.Space.minTap)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .frame(minHeight: DS.Space.minTap)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             if expanded {
                 VStack(alignment: .leading, spacing: DS.Space.xxs) {
@@ -1075,6 +1227,42 @@ private struct AggregatedSameFileReadRow: View {
                     }
                 }
             }
+        }
+    }
+
+    private var leadingRow: some View {
+        HStack(spacing: DS.Space.xs) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(DS.Color.surface)
+                Image(systemName: "doc.text")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.inkSecondary)
+            }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+            Text(title)
+                .font(DS.Font.intentTitle)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+        }
+    }
+
+    private var trailingRow: some View {
+        HStack(spacing: 4) {
+            if let ms = cluster.totalDurationMs {
+                Text(ToolIntentPresenter.formatCompactDuration(ms: ms))
+                    .font(DS.Font.metaMono)
+                    .foregroundStyle(DS.Color.inkTertiary)
+            }
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(DS.Color.statusSuccess)
+                .accessibilityHidden(true)
+            Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(DS.Color.inkTertiary)
+                .accessibilityHidden(true)
         }
     }
 }

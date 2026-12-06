@@ -22,7 +22,7 @@ test('current live and durable tools share process cards while old history stays
 
   const live = cards.slice(cards.indexOf('public struct StreamingTurnRow:'), cards.indexOf('public struct StreamStallNoticeRow:'))
   assert.doesNotMatch(live, /items\.count == 1/)
-  assert.match(live, /self\.activeTurnActivityFingerprint = activeTurnActivities\.map \{ \$0\.id \+ ":" \+ \$0\.phase \}/)
+  assert.match(live, /private var activeTurnActivityFingerprint: Int \{[\s\S]*?hasher\.combine\(item\.id\)[\s\S]*?hasher\.combine\(item\.phase\)/)
   assert.match(live, /\.onChange\(of: activeTurnActivityFingerprint\)/)
 })
 

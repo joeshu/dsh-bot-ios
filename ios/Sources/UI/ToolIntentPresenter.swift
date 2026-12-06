@@ -16,6 +16,8 @@ public enum ToolIntentPresenter {
         public let purpose: String?
         public let purposeSource: String?
         public let operation: String
+        public let addedLines: Int
+        public let removedLines: Int
     }
 
     public struct DiffLine: Identifiable, Equatable, Sendable {
@@ -183,6 +185,14 @@ public enum ToolIntentPresenter {
 
         let outcome = outcomeMetric(for: activity, state: state)
         let err = (state == .failed) ? extractErrorSnippet(from: activity.result) : nil
+        let diffCounts: (added: Int, removed: Int)
+        if state == .succeeded,
+           (lowerTool == "edit" || lowerTool == "workspace_edit" || lowerTool == "apply_patch" || lowerTool == "patch"),
+           let diff = microDiff(for: activity) {
+            diffCounts = (diff.addedCount, diff.removedCount)
+        } else {
+            diffCounts = (0, 0)
+        }
 
         return IntentPresentation(
             title: title,
@@ -192,7 +202,9 @@ public enum ToolIntentPresenter {
             icon: icon,
             purpose: purpose,
             purposeSource: activity.intent?.source ?? (argumentPurpose != nil ? "argument" : (commentPurpose == nil ? nil : "explicitComment")),
-            operation: operation
+            operation: operation,
+            addedLines: diffCounts.added,
+            removedLines: diffCounts.removed
         )
     }
 
@@ -251,7 +263,7 @@ public enum ToolIntentPresenter {
                     truncated: oldRows.count > 5 || newRows.count > 5
                 )
             }
-            if let patchStr = (obj["patch"] ?? obj["diff"]) as? String {
+            if let patchStr = (obj["patch"] ?? obj["patch_text"] ?? obj["diff"] ?? obj["input"]) as? String {
                 return parseUnifiedPatch(patchStr, fileLabel: fileLabel)
             }
         }
@@ -265,7 +277,7 @@ public enum ToolIntentPresenter {
         var removed = 0
         var idx = 0
         for row in rows {
-            if row.hasPrefix("+++") || row.hasPrefix("---") || row.hasPrefix("@@") { continue }
+            if row.hasPrefix("+++") || row.hasPrefix("---") || row.hasPrefix("@@") || row.hasPrefix("*** ") { continue }
             if row.hasPrefix("+") {
                 added += 1
                 if out.count < 10 {
@@ -573,13 +585,16 @@ public enum ToolIntentPresenter {
                     let truncated = activity.result.utf8.prefix(maxMicroDiffBytes + 1).count > maxMicroDiffBytes
                     parts.append("\(truncated ? "预览 " : "")\(lineCount) 行")
                 }
-            } else if lower == "edit" || lower == "workspace_edit" || lower == "apply_patch" || lower == "patch" {
-                parts.append("已更新")
-            } else if lower == "python_exec" || lower == "run_code" {
-                parts.append("执行完成")
+            } else if (lower == "grep" || lower == "workspace_search" || lower == "glob" || lower == "workspace_list"), !activity.result.isEmpty {
+                let preview = utf8Prefix(activity.result, maxBytes: maxMicroDiffBytes)
+                let nonEmptyCount = preview.split(separator: "\n", omittingEmptySubsequences: true).count
+                if nonEmptyCount > 0 {
+                    let unit = (lower == "grep" || lower == "workspace_search") ? "处" : "项"
+                    parts.append("\(nonEmptyCount) \(unit)")
+                }
             }
             if let dur = activity.formattedDuration { parts.append(dur) }
-            return parts.isEmpty ? "完成" : parts.joined(separator: " · ")
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
         case .failed:
             return activity.formattedDuration.map { "失败 · \($0)" } ?? "失败"
         case .cancelled:
@@ -593,6 +608,59 @@ public enum ToolIntentPresenter {
         case .running:
             return nil
         }
+    }
+
+    public static func localizedToolBadge(for toolName: String) -> (label: String, icon: String) {
+        let lower = toolName.lowercased()
+        switch lower {
+        case "read", "workspace_read":
+            return ("读取", "doc.text")
+        case "edit", "workspace_edit", "apply_patch", "patch":
+            return ("修改", "pencil.line")
+        case "write", "workspace_write":
+            return ("写入", "doc.badge.plus")
+        case "python_exec", "run_code", "python_job_start":
+            return ("Python", "chevron.left.forwardslash.chevron.right")
+        case "node_exec", "js_eval", "node_job_start":
+            return ("JS", "bolt.horizontal")
+        case "terminal_exec", "terminal_session", "terminal_job_start":
+            return ("终端", "terminal")
+        case "grep", "glob", "workspace_search", "workspace_list":
+            return ("检索", "magnifyingglass")
+        case "web_search", "web_fetch":
+            return ("联网", "globe")
+        case "subagent":
+            return ("子智能体", "person.2")
+        case "git_workspace":
+            return ("Git", "arrow.triangle.branch")
+        case "memory_save", "memory_list":
+            return ("记忆", "tray.full")
+        default:
+            if lower.hasPrefix("browser_") {
+                return ("浏览器", "safari")
+            }
+            if lower.hasPrefix("redteam_") {
+                return ("安全演练", "shield.lefthalf.filled")
+            }
+            if lower.hasPrefix("remote_mcp") {
+                return ("MCP", "network")
+            }
+            return ("工具", "wrench.and.screwdriver")
+        }
+    }
+
+    public static func editDiffCounts(for activity: DSHToolActivity) -> (added: Int, removed: Int)? {
+        let pres = present(activity)
+        guard pres.addedLines > 0 || pres.removedLines > 0 else { return nil }
+        return (pres.addedLines, pres.removedLines)
+    }
+
+    public static func cleanDisplayOperation(_ raw: String) -> String {
+        var cleaned = raw.replacingOccurrences(of: "`", with: "")
+        while cleaned.contains("  ") {
+            cleaned = cleaned.replacingOccurrences(of: "  ", with: " ")
+        }
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func extractErrorSnippet(from result: String) -> String? {

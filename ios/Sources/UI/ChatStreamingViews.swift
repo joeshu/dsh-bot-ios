@@ -178,6 +178,33 @@ private struct StreamingTextSegmentCard: View, Equatable {
                 return raw + "**"
             }
         }
+
+        var doubleTildeCount = 0
+        var lastDoubleTildeEnd: Substring.Index?
+        var tildeIdx = lastLine.startIndex
+        while tildeIdx < lastLine.endIndex {
+            if lastLine[tildeIdx] == "~" {
+                var runEnd = lastLine.index(after: tildeIdx)
+                var runLength = 1
+                while runEnd < lastLine.endIndex && lastLine[runEnd] == "~" {
+                    runLength += 1
+                    lastLine.formIndex(after: &runEnd)
+                }
+                if runLength == 2 {
+                    doubleTildeCount += 1
+                    lastDoubleTildeEnd = runEnd
+                }
+                tildeIdx = runEnd
+            } else {
+                lastLine.formIndex(after: &tildeIdx)
+            }
+        }
+        if doubleTildeCount % 2 == 1, let openEnd = lastDoubleTildeEnd, openEnd < lastLine.endIndex {
+            let tail = lastLine[openEnd...]
+            if let first = tail.first, !first.isWhitespace, tail.utf8.count < 160 {
+                return raw + "~~"
+            }
+        }
         return raw
     }
 
@@ -219,6 +246,23 @@ private struct StreamingTextSegmentCard: View, Equatable {
         }
     }
 
+    private static let gutterCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private static func cachedGutterNumbers(startLine: Int, lineCount: Int) -> String {
+        let key = "\(startLine):\(lineCount)" as NSString
+        if let hit = gutterCache.object(forKey: key) {
+            return hit as String
+        }
+        let endLine = startLine + lineCount - 1
+        let value = (startLine...endLine).map(String.init).joined(separator: "\n")
+        gutterCache.setObject(value as NSString, forKey: key)
+        return value
+    }
+
     @ViewBuilder
     private var evolvingTail: some View {
         switch controlTextFiltered ? StreamingMarkdownPresentation.Tail.plain(liveTail)
@@ -250,10 +294,16 @@ private struct StreamingTextSegmentCard: View, Equatable {
             let codeLines = code.body.isEmpty ? [] : code.body.components(separatedBy: .newlines)
             let lineCount = max(1, codeLines.count)
             let endLine = code.startLine + lineCount - 1
-            let gutterNumbers = (code.startLine...endLine).map(String.init).joined(separator: "\n")
+            let gutterNumbers = Self.cachedGutterNumbers(startLine: code.startLine, lineCount: lineCount)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: DS.Space.xs) {
                     HStack(spacing: 4) {
+                        if !isComplete {
+                            Circle()
+                                .fill(DS.Color.statusRunning)
+                                .frame(width: 5, height: 5)
+                                .accessibilityHidden(true)
+                        }
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .font(.caption2)
                         Text(code.language.isEmpty ? "CODE" : code.language.uppercased())
@@ -274,6 +324,8 @@ private struct StreamingTextSegmentCard: View, Equatable {
                             Image(systemName: "text.word.spacing")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(wrapLiveCode ? DS.Color.accent : DS.Color.inkSecondary)
+                                .frame(minWidth: 24, minHeight: 24)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .help(wrapLiveCode ? "关闭自动换行" : "开启自动换行")
@@ -295,11 +347,13 @@ private struct StreamingTextSegmentCard: View, Equatable {
                             )
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(copiedLiveCode ? DS.Color.statusSuccess : DS.Color.accent)
+                            .frame(minHeight: 24)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .frame(minHeight: 20)
+                .frame(minHeight: 24)
                 Divider().opacity(0.45)
                 if !code.body.isEmpty {
                     let baseCodeText: Text = (!isPrivateSession && code.body.utf8.count <= 16_384)
@@ -416,8 +470,10 @@ struct StreamingTurnTelemetry: View {
         var values: [String] = []
         if let phase {
             switch phase {
-            case .preparingTool(let name, _): values.append("准备 \(name)")
-            case .toolRunning(let name): values.append("执行 \(name)")
+            case .preparingTool(let name, _):
+                values.append("准备 \(ToolIntentPresenter.localizedToolBadge(for: name).label)")
+            case .toolRunning(let name):
+                values.append("执行 \(ToolIntentPresenter.localizedToolBadge(for: name).label)")
             case .awaitingApproval: values.append("等待审批")
             case .cancelling: values.append("正在停止")
             case .connecting, .thinking, .generating: break
@@ -441,12 +497,18 @@ struct StreamingTurnTelemetry: View {
     }
 }
 
-public struct StreamingTurnRow: View {
+public struct StreamingTurnRow: View, Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.botName == rhs.botName
+            && lhs.liveStream === rhs.liveStream
+            && lhs.activeTurnActivities == rhs.activeTurnActivities
+            && lhs.showsBotIdentity == rhs.showsBotIdentity
+            && lhs.hasRunningTurnToolInTimeline == rhs.hasRunningTurnToolInTimeline
+    }
+
     let botName: String
     @ObservedObject var liveStream: StreamingTurnState
-    private let activitiesByID: [String: DSHToolActivity]
-    private let activeTurnActivityFingerprint: [String]
-    private let runningActivityIDs: Set<String>
+    let activeTurnActivities: [DSHToolActivity]
     let showsBotIdentity: Bool
     let hasRunningTurnToolInTimeline: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
@@ -469,18 +531,23 @@ public struct StreamingTurnRow: View {
     ) {
         self.botName = botName
         self.liveStream = liveStream
-        self.activitiesByID = Dictionary(
-            activeTurnActivities.map { ($0.id, $0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        self.activeTurnActivityFingerprint = activeTurnActivities.map { $0.id + ":" + $0.phase }
-        self.runningActivityIDs = Set(activeTurnActivities.lazy.filter { $0.phase == "started" }.map(\.id))
+        self.activeTurnActivities = activeTurnActivities
         self.showsBotIdentity = showsBotIdentity
         self.hasRunningTurnToolInTimeline = hasRunningTurnToolInTimeline
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
         self.onSelectToSteer = onSelectToSteer
         self.onStreamGrowth = onStreamGrowth
+    }
+
+    private var activeTurnActivityFingerprint: Int {
+        var hasher = Hasher()
+        hasher.combine(activeTurnActivities.count)
+        for item in activeTurnActivities {
+            hasher.combine(item.id)
+            hasher.combine(item.phase)
+        }
+        return hasher.finalize()
     }
 
     private var phaseAccent: Color {
@@ -512,7 +579,7 @@ public struct StreamingTurnRow: View {
                 presentationID: liveStream.presentationID(for: segment),
                 isComplete: isComplete || isCancelling,
                 durationSeconds: durationSeconds,
-                startedAt: liveStream.startedAt,
+                startedAt: liveStream.activeThinkingStartedAt ?? liveStream.startedAt,
                 isCurrentTurn: true,
                 contentRevision: segment.revision,
                 contentByteCount: segment.utf8ByteCount,
@@ -566,6 +633,13 @@ public struct StreamingTurnRow: View {
 
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
+        let needsActivityLookup = !activeTurnActivities.isEmpty && liveStream.segments.contains {
+            if case .toolGroup = $0.kind { return true }
+            return false
+        }
+        let activitiesByID: [String: DSHToolActivity] = needsActivityLookup
+            ? Dictionary(activeTurnActivities.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            : [:]
         return VStack(alignment: .leading, spacing: DS.Space.xxs) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
@@ -611,7 +685,7 @@ public struct StreamingTurnRow: View {
                         .dsFont(.captionRegular)
                         .foregroundStyle(DS.Color.inkSecondary)
                     Spacer(minLength: 4)
-                    if let startedAt = liveStream.startedAt {
+                    if let startedAt = liveStream.activeStepStartedAt ?? liveStream.startedAt {
                         ToolElapsedLabel(startedAt: startedAt)
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.inkTertiary)
@@ -633,9 +707,10 @@ public struct StreamingTurnRow: View {
             let hasVisibleRunningToolCard: Bool = {
                 guard case .toolRunning = liveStream.phase else { return false }
                 if hasRunningTurnToolInTimeline { return true }
+                guard !activitiesByID.isEmpty else { return false }
                 return liveStream.segments.contains { segment in
                     guard case .toolGroup(let identifiers) = segment.kind else { return false }
-                    return identifiers.contains(where: runningActivityIDs.contains)
+                    return identifiers.contains { activitiesByID[$0]?.phase == "started" }
                 }
             }()
             if let toolSummary = liveStream.liveToolSummary, !toolSummary.isEmpty, !hasVisibleRunningToolCard {
@@ -677,6 +752,9 @@ public struct StreamingTurnRow: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
         .onChange(of: liveStream.contentByteCount) { _ in
+            onStreamGrowth()
+        }
+        .onChange(of: liveStream.reasoningByteCount) { _ in
             onStreamGrowth()
         }
         .onChange(of: liveStream.segments.count) { _ in
@@ -742,7 +820,16 @@ struct ChatSessionMetricsButton: View {
     let running: Bool
     let onOpen: () -> Void
 
-    private static let defaultContextWindowTokens: Double = 128_000
+    private var inferredContextWindowTokens: Double {
+        let model = (metrics?.latestRequestModel ?? "").lowercased()
+        if model.contains("gemini") || model.contains("gpt-4.1") {
+            return 1_000_000
+        }
+        if model.contains("claude") || model.contains("o3") || model.contains("o4") || model.contains("gpt-5") {
+            return 200_000
+        }
+        return 128_000
+    }
 
     private var phaseDotColor: Color {
         guard running else { return DS.Color.inkTertiary.opacity(0.45) }
@@ -761,9 +848,9 @@ struct ChatSessionMetricsButton: View {
             case .awaitingApproval:
                 return "等待审批"
             case .toolRunning(let name):
-                return "执行 \(name)"
+                return "执行 \(ToolIntentPresenter.localizedToolBadge(for: name).label)"
             case .preparingTool(let name, _):
-                return "准备 \(name)"
+                return "准备 \(ToolIntentPresenter.localizedToolBadge(for: name).label)"
             case .thinking, .connecting, .generating:
                 let prefix = streamMetrics.phase == .thinking ? "思考 · " : ""
                 if streamMetrics.bytesPerSecond >= 51 {
@@ -790,12 +877,12 @@ struct ChatSessionMetricsButton: View {
 
     private var contextRatio: Double {
         guard let tokens = contextTokens, tokens > 0 else { return 0 }
-        return min(1.0, Double(tokens) / Self.defaultContextWindowTokens)
+        return min(1.0, Double(tokens) / inferredContextWindowTokens)
     }
 
     private var contextRingColor: Color {
-        if contextRatio >= 0.85 { return DS.Color.statusDanger }
-        if contextRatio >= 0.65 { return DS.Color.statusWarning }
+        if contextRatio >= 0.92 { return DS.Color.statusDanger }
+        if contextRatio >= 0.78 { return DS.Color.statusWarning }
         return DS.Color.accent
     }
 

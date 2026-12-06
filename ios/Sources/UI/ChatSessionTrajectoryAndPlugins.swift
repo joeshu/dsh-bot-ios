@@ -1160,7 +1160,7 @@ struct MessageFooterActionBar: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(onOpenTelemetry == nil)
-                .accessibilityLabel("查看本轮用量详情")
+                .accessibilityLabel("查看会话累计用量详情")
                 .accessibilityValue(usageText)
             }
 
@@ -1171,19 +1171,27 @@ struct MessageFooterActionBar: View {
     private var turnUsageLabel: String? {
         guard let metrics = turnTelemetry, metrics.totalTokens > 0 else { return nil }
         let total = Self.compactTokens(metrics.totalTokens)
-        if metrics.cacheHitPercent > 0 {
-            return "\(total) · 命中\(metrics.cacheHitPercent)%"
-        }
         if let tps = metrics.tokensPerSecond {
-            return String(format: "%@ · %.1f/s", total, tps)
+            return String(format: "累计 %@ · %.1f/s", total, tps)
         }
-        return total
+        return "累计 \(total)"
     }
 
     private static func compactTokens(_ count: Int) -> String {
         if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
         if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
         return "\(count)"
+    }
+
+    private static func compactMessageTimestamp(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if cal.isDateInYesterday(date) {
+            return "昨天 " + date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits)) + " " + date.formatted(date: .omitted, time: .shortened)
     }
 
     private var copyButton: some View {
@@ -1225,10 +1233,11 @@ struct MessageFooterActionBar: View {
     }
 
     private var timestampLabel: some View {
-        Text(timestamp, style: .time)
+        let formatted = Self.compactMessageTimestamp(timestamp)
+        return Text(formatted)
             .font(DSTypographySettings.shared.metaCaptionFont.monospacedDigit())
             .foregroundStyle(.tertiary)
-            .accessibilityLabel("回复时间：\(timestamp.formatted(date: .omitted, time: .shortened))")
+            .accessibilityLabel("回复时间：\(formatted)")
     }
 
     private var moreActionHint: String {
@@ -1264,12 +1273,24 @@ struct UserMessageFooterBar: View {
     @State private var copied = false
     @State private var copyFeedbackGeneration = UUID()
 
+    private static func compactTimestamp(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if cal.isDateInYesterday(date) {
+            return "昨天 " + date.formatted(date: .omitted, time: .shortened)
+        }
+        return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits)) + " " + date.formatted(date: .omitted, time: .shortened)
+    }
+
     var body: some View {
+        let formatted = Self.compactTimestamp(timestamp)
         HStack(spacing: 6) {
-            Text(timestamp, style: .time)
+            Text(formatted)
                 .font(DS.Font.metaMono)
                 .foregroundStyle(DS.Color.inkTertiary)
-                .accessibilityLabel("发送时间：\(timestamp.formatted(date: .omitted, time: .shortened))")
+                .accessibilityLabel("发送时间：\(formatted)")
 
             Button {
                 #if canImport(UIKit)
@@ -1709,14 +1730,16 @@ struct BotThreadsSheet: View {
                 }
             ), titleVisibility: .visible) {
                 if let target = pendingDeletion {
-                    Button("删除话题", role: .destructive) { deleteConfirmedThread(target) }
+                    Button(target.isDefault ? "清空记录" : "删除话题", role: .destructive) { deleteConfirmedThread(target) }
                 } else if let target = pendingSwitch {
                     Button("放弃输入并切换", role: .destructive) { openThread(target) }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
                 if let target = pendingDeletion {
-                    Text("「\(target.title)」的记录会被删除，其他话题不受影响。")
+                    Text(target.isDefault
+                         ? "「\(target.title)」的聊天记录会被清空，智能体与其他话题不受影响。"
+                         : "「\(target.title)」的记录会被删除，其他话题不受影响。")
                 } else {
                     Text("未发送的文字、附件和引用不会保存。")
                 }
@@ -1859,6 +1882,10 @@ struct BotThreadsSheet: View {
                     Label(thread.isArchived ? "取消归档" : "归档", systemImage: "archivebox")
                 }
                 .tint(.indigo)
+            } else {
+                Button(role: .destructive) { pendingDeletion = thread } label: {
+                    Label("清空记录…", systemImage: "trash")
+                }
             }
         }
     }
@@ -1882,6 +1909,10 @@ struct BotThreadsSheet: View {
             }
             Button(role: .destructive) { pendingDeletion = thread } label: {
                 Label("删除话题…", systemImage: "trash")
+            }
+        } else {
+            Button(role: .destructive) { pendingDeletion = thread } label: {
+                Label("清空主会话记录…", systemImage: "trash")
             }
         }
     }
@@ -1912,7 +1943,7 @@ struct BotThreadsSheet: View {
 
     private func deleteConfirmedThread(_ target: BotThread) {
         pendingDeletion = nil
-        guard deletingID == nil, !target.isDefault,
+        guard deletingID == nil,
               threadStore.threads(for: bot.id, includeArchived: true).contains(where: {
                   $0.id == target.id && $0.sessionId == target.sessionId
               }) else { return }
@@ -1921,17 +1952,21 @@ struct BotThreadsSheet: View {
             return
         }
         deletingID = target.id
-        deletionNotice = "正在删除「\(target.title)」…"
+        deletionNotice = target.isDefault ? "正在清空「\(target.title)」记录…" : "正在删除「\(target.title)」…"
         Task { @MainActor in
             defer { deletingID = nil }
             guard await onDeleteSession(target.sessionId) else {
                 deletionNotice = "未确认清空记录，话题仍保留。请刷新核对后再试。"
                 return
             }
-            let wasCurrent = threadStore.activeThread(for: bot.id).id == target.id
-            _ = threadStore.deleteThread(botId: bot.id, threadId: target.id)
-            if wasCurrent { onSelectThread(threadStore.activeThread(for: bot.id)) }
-            deletionNotice = "已删除话题。"
+            if !target.isDefault {
+                let wasCurrent = threadStore.activeThread(for: bot.id).id == target.id
+                _ = threadStore.deleteThread(botId: bot.id, threadId: target.id)
+                if wasCurrent { onSelectThread(threadStore.activeThread(for: bot.id)) }
+                deletionNotice = "已删除话题。"
+            } else {
+                deletionNotice = "已清空主会话记录。"
+            }
         }
     }
 }
