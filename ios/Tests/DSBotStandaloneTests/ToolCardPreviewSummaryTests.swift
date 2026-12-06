@@ -12,15 +12,22 @@ final class ToolCardPreviewSummaryTests: XCTestCase {
 
     func testClosedToolCardRetainsConciseOrdinaryResult() {
         let item = activity(arguments: #"{"path":"report.txt"}"#, result: #"{"message":"已保存"}"#)
-        XCTAssertEqual(ToolCardPreviewSummary.action(item), "report.txt")
+        XCTAssertEqual(ToolCardPreviewSummary.action(item), "写入 report.txt")
         XCTAssertEqual(ToolCardPreviewSummary.result(item), "已保存")
     }
 
     func testClosedToolCardDoesNotParseOrRetainHugePayloadPreview() {
         let huge = String(repeating: "😀", count: ToolCardPreviewSummary.parseLimit)
         let item = activity(arguments: huge, result: huge, fileSummary: "report.txt")
-        XCTAssertEqual(ToolCardPreviewSummary.action(item), "report.txt")
+        XCTAssertEqual(ToolCardPreviewSummary.action(item), "写入 report.txt")
         XCTAssertEqual(ToolCardPreviewSummary.result(item), "输出较长，展开后查看预览")
         XCTAssertEqual(item.result, huge)
     }
+    func testClosedToolCardShowsExplicitPurposeBeforeItsFileAction() {
+        let item = activity(arguments: #"{"purpose":"生成鉴权审计报告","path":"report.txt"}"#,
+                            result: #"{"message":"已保存"}"#)
+        XCTAssertEqual(ToolCardPreviewSummary.action(item), "生成鉴权审计报告")
+        XCTAssertEqual(ToolIntentPresenter.present(item).targetPill, "report.txt")
+    }
+
 }

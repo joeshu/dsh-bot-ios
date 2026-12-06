@@ -44,12 +44,23 @@ public struct ToolIntentDiagnosticSummary: Equatable, Sendable {
     public let unresolvedParentLinks: Int
 
     public static func decode(_ value: Any?) -> Self? {
-        guard let raw = value as? [String: Any], let total = raw["total"] as? Int else { return nil }
-        func count(_ key: String) -> Int { max(0, raw[key] as? Int ?? 0) }
-        return Self(total: max(0, total), supplied: count("supplied"), missing: count("missing"),
+        guard let raw = value as? [String: Any] else { return nil }
+        func integer(_ value: Any?) -> Int? {
+            guard let number = value as? NSNumber else { return nil }
+            let numeric = number.doubleValue
+            guard numeric.isFinite, numeric >= 0, numeric < Double(Int.max),
+                  numeric.rounded(.towardZero) == numeric else { return nil }
+            return Int(numeric)
+        }
+        func count(_ key: String) -> Int { integer(raw[key]) ?? 0 }
+        func milliseconds(_ key: String) -> Double {
+            guard let number = raw[key] as? NSNumber, number.doubleValue.isFinite else { return 0 }
+            return max(0, number.doubleValue)
+        }
+        guard let total = integer(raw["total"]) else { return nil }
+        return Self(total: total, supplied: count("supplied"), missing: count("missing"),
                     generic: count("generic"), invalid: count("invalid"),
-                    averageParseMs: max(0, raw["averageParseMs"] as? Double ?? 0),
-                    maxParseMs: max(0, raw["maxParseMs"] as? Double ?? 0),
+                    averageParseMs: milliseconds("averageParseMs"), maxParseMs: milliseconds("maxParseMs"),
                     parentLinks: count("parentLinks"), unresolvedParentLinks: count("unresolvedParentLinks"))
     }
 }
