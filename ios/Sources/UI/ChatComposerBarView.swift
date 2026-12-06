@@ -358,13 +358,19 @@ extension ChatView {
                             composerFocused = true
                         }
                     } label: {
-                        Text("/").font(.body.weight(.semibold).monospaced())
-                            .foregroundStyle(DS.Color.accent)
-                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
-                            .contentShape(Rectangle())
+                        HStack(spacing: 2) {
+                            Text("/").font(.system(size: 16, weight: .semibold, design: .rounded).monospaced())
+                            Text("命令").dsFont(.microBadge)
+                        }
+                        .foregroundStyle(DS.Color.accent)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: DS.Space.minTap)
+                        .background(DS.Color.accent.opacity(0.08), in: Capsule())
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(DSPressableButtonStyle())
-                    .accessibilityLabel("会话快捷入口")
+                    .accessibilityLabel("打开会话指令")
+                    .accessibilityHint("显示并筛选斜杠命令")
                     .disabled(!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                               && ChatSessionMenu.spotlightQueryToken(input) == nil)
                     // 2026-11-30 临时移除聊天输入框麦克风按钮，避免误触系统授权；
@@ -442,6 +448,13 @@ extension ChatView {
                     }
 
                     Spacer(minLength: 4)
+
+                    ChatSessionMetricsButton(
+                        stream: host.liveStream(for: activeSessionId),
+                        metrics: host.telemetryBySession[activeSessionId],
+                        running: host.isSessionStreaming(activeSessionId),
+                        onOpen: { activeSheet = .statistics }
+                    )
 
                     composerModelButton
 

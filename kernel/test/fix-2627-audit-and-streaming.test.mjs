@@ -79,7 +79,7 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.match(entry, /new ChatStreamRelay/, 'dsh-ios-entry must use tested leading-edge relay')
   assert.ok(entry.includes('needsParagraphBreak'), 'dsh-ios-entry.mjs must insert paragraph breaks across tool/call boundaries')
   assert.ok(entry.includes("rpc.notify('chat.tool_draft'"), 'dsh-ios-entry.mjs must emit chat.tool_draft during tool argument streaming')
-  assert.ok(entry.includes('extractPartialToolPreview'), 'dsh-ios-entry.mjs must extract partial tool previews while model writes args')
+  assert.ok(entry.includes('toolDrafts.push(frame)'), 'dsh-ios-entry.mjs must isolate and parse draft fields while model writes args')
 
   const models = read('ios/Sources/Runtime/AgentModels.swift')
   assert.ok(models.includes('public var actionSummary: String?'), 'DSHToolActivity must expose actionSummary')
@@ -96,7 +96,7 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.match(host, /isFirstVisibleText \|\| isFirstReasoning[\s\S]*?flushPendingStreamBuffers\(for: sessionId\)/,
     'the first visible token must still flush immediately')
   assert.ok(host.includes('case "chat.tool_draft":'), 'LocalAgentHost must handle chat.tool_draft notifications')
-  assert.ok(host.includes('DSHToolActivity.extractActionSummary('), 'LocalAgentHost must populate liveToolSummary on tool start')
+  assert.ok(host.includes('ctx.streamState.liveToolSummary = intent?.summary'), 'LocalAgentHost must use the explicit declaration on tool start')
 
   const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift') + '\n' + read('ios/Sources/UI/ChatStreamingViews.swift')
   assert.ok(cards.includes('private var recentActionSteps: [DSHToolActivity]'), 'DSHToolBurstCard must display recentActionSteps')

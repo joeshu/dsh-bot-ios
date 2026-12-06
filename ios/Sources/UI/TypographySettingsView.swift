@@ -84,7 +84,7 @@ public final class DSTypographySettings: ObservableObject {
             return min(max(v, range.lowerBound), range.upperBound)
         }
         self.chatBodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
-        self.codeBlockSize = load(Keys.codeBlockSize, 12.0, 10.0...18.0)
+        self.codeBlockSize = load(Keys.codeBlockSize, 13.5, 10.0...18.0)
         self.toolCardSize = load(Keys.toolCardSize, 13.0, 10.0...16.0)
         self.composerSize = load(Keys.composerSize, 14.5, 13.0...20.0)
         self.headingSize = load(Keys.headingSize, 15.5, 14.0...22.0)
@@ -139,7 +139,7 @@ public final class DSTypographySettings: ObservableObject {
 
     public func applyPrecisionPreset() {
         chatBodySize = 14.5
-        codeBlockSize = 12.0
+        codeBlockSize = 13.5
         toolCardSize = 13.0
         composerSize = 14.5
         headingSize = 15.5

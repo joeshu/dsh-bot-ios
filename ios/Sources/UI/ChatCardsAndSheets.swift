@@ -11,10 +11,7 @@ enum ToolCardPreviewSummary {
     static let parseLimit = 16 * 1024
 
     static func action(_ activity: DSHToolActivity) -> String? {
-        guard activity.arguments.utf8.prefix(parseLimit + 1).count <= parseLimit else {
-            return activity.fileSummary.map { DSPreviewUTF8.prefix($0.utf8, limit: 160) }
-        }
-        return activity.actionSummary
+        return ToolIntentPresenter.present(activity).title
     }
 
     static func result(_ step: DSHToolActivity) -> String? {
@@ -153,6 +150,56 @@ private struct ToolCardDetails: View {
     }
 }
 
+/// Shared, compact explanation used by live and historical detail surfaces.
+private struct ToolParentLocatorKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+extension EnvironmentValues {
+    var toolParentLocator: ((String) -> Void)? {
+        get { self[ToolParentLocatorKey.self] }
+        set { self[ToolParentLocatorKey.self] = newValue }
+    }
+}
+
+struct ToolIntentExplanation: View {
+    @Environment(\.toolParentLocator) private var locateParent
+    let activity: DSHToolActivity
+    var body: some View {
+        let intent = ToolIntentPresenter.present(activity)
+        VStack(alignment: .leading, spacing: 3) {
+            if let purpose = intent.purpose {
+                Text("本步目的：\(purpose)")
+                Text(intent.purposeSource == "explicitComment" ? "来源：脚本首行用途说明" : "来源：模型随调用提供")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("本次调用未提供具体目的说明").foregroundStyle(.secondary)
+            }
+            Text("具体操作：\(intent.operation)")
+            if let path = activity.fileSummary {
+                Text(path).font(.caption.monospaced()).textSelection(.enabled)
+            }
+            if let parent = activity.parentTask {
+                if let locateParent {
+                    Button { locateParent(parent.activityId) } label: {
+                        Label(parent.summary.map { "所属任务：" + $0 } ?? "查看上层任务", systemImage: "arrow.turn.up.left")
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DS.Color.accent)
+                    .frame(minHeight: DS.Space.minTap)
+                } else {
+                    Text(parent.summary.map { "所属任务：" + $0 } ?? "所属：上层程序任务")
+                        .foregroundStyle(.secondary)
+                }
+            } else if activity.parentCallId != nil {
+                Text("上层任务不在当前已加载记录中").foregroundStyle(.secondary)
+            }
+        }
+        .font(DSTypographySettings.shared.metaCaptionFont)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 public struct DSHToolActivityCard: View {
     let activity: DSHToolActivity
     let approvalSummary: String?
@@ -246,7 +293,7 @@ public struct DSHToolActivityCard: View {
                     .foregroundStyle(.secondary)
             }
             if let actionSummary = ToolCardPreviewSummary.action(activity) {
-                let openablePath = (isFileTool && activity.phase == "completed") ? (workspacePathSummary ?? actionSummary) : nil
+                let openablePath = (isFileTool && activity.phase == "completed") ? workspacePathSummary : nil
                 if let openablePath, let onOpenFile {
                     Button {
                         onOpenFile(openablePath)
@@ -256,7 +303,7 @@ public struct DSHToolActivityCard: View {
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(DS.Color.accent)
                             Text(actionSummary)
-                                .font(DSTypographySettings.shared.metaCaptionFont.monospaced())
+                                .font(DSTypographySettings.shared.metaCaptionFont)
                                 .foregroundStyle(DS.Color.accent)
                                 .lineLimit(2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -276,7 +323,7 @@ public struct DSHToolActivityCard: View {
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(activity.phase == "started" ? DS.Color.accent : Color.secondary)
                         Text(actionSummary)
-                            .font(DSTypographySettings.shared.metaCaptionFont.monospaced())
+                            .font(DSTypographySettings.shared.metaCaptionFont)
                             .foregroundStyle(.primary.opacity(0.85))
                             .lineLimit(2)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -328,9 +375,10 @@ public struct DSHToolActivityCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             }
             if !activity.arguments.isEmpty || !activity.result.isEmpty || activity.startedAt != nil || activity.finishedAt != nil {
-                DisclosureGroup("查看时间与结果", isExpanded: $showsDetails) {
+                DisclosureGroup("查看目的、操作与结果", isExpanded: $showsDetails) {
                     // Construct the async preview only when the user opens this card.
                     if showsDetails {
+                        ToolIntentExplanation(activity: activity)
                         if let start = activity.startedAt {
                             LabeledContent("开始", value: start.formatted(date: .omitted, time: .standard))
                         }
@@ -371,7 +419,7 @@ public struct DSHToolBurstCard: View {
     let approvalSummaries: [String: String]
     let onViewFull: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
-    let compactLive: Bool
+    let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded = false
     @State private var visibleActivityCount = 12
@@ -381,13 +429,13 @@ public struct DSHToolBurstCard: View {
         approvalSummaries: [String: String] = [:],
         onViewFull: @escaping (DSHToolActivity) -> Void,
         onOpenFile: ((String) -> Void)? = nil,
-        compactLive: Bool = false
+        compact: Bool = true
     ) {
         self.activities = activities
         self.approvalSummaries = approvalSummaries
         self.onViewFull = onViewFull
         self.onOpenFile = onOpenFile
-        self.compactLive = compactLive
+        self.compact = compact
     }
 
     private var runningActivity: DSHToolActivity? {
@@ -406,7 +454,7 @@ public struct DSHToolBurstCard: View {
 
     private var allCompleted: Bool { !activities.isEmpty && completedCount == activities.count }
     private var outcomeSummary: String {
-        if allCompleted { return "全部成功" }
+        if allCompleted { return "全部执行完成" }
         return [(completedCount, "成功"), (failedCount, "失败"), (cancelledCount, "取消"), (unknownCount, "未确认")]
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)" }
@@ -452,13 +500,12 @@ public struct DSHToolBurstCard: View {
     private var recentActionSteps: [DSHToolActivity] {
         // Repeated calls to one tool are summarized by the count pill; leave
         // individual arguments and receipts available after the user expands.
-        if activities.count > 1 && toolSummaryPills.count == 1 { return [] }
-        if compactLive {
-            // While the turn runs, keep one preview lane instead of growing a new card
-            // for every call. Prefer the active call, then the latest received result.
-            if let item = runningActivity ?? activities.last { return [item] }
+        if compact {
+            // Keep collapsed tool groups to one preview lane; full receipts remain expandable.
+            if let runningActivity { return [runningActivity] }
             return []
         }
+        if activities.count > 1 && toolSummaryPills.count == 1 { return [] }
         let withSummary = activities.suffix(12).filter { !$0.arguments.isEmpty || $0.fileSummary?.isEmpty == false }
         if !withSummary.isEmpty {
             return Array(withSummary.suffix(3))
@@ -472,6 +519,16 @@ public struct DSHToolBurstCard: View {
         return "累计 " + ToolIntentPresenter.formatCompactDuration(ms: total)
     }
 
+    private var compactBurstTitle: String {
+        if let runningActivity { return ToolIntentPresenter.present(runningActivity).title }
+        if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
+        return ToolIntentPresenter.groupSummary(activities)
+    }
+
+    private var compactToolSummary: String {
+        ToolIntentPresenter.groupSummary(activities)
+    }
+
     private var statusTint: Color {
         if runningActivity != nil { return DS.Color.accent }
         if failedCount > 0 && completedCount == 0 { return DS.Color.statusDanger }
@@ -479,52 +536,87 @@ public struct DSHToolBurstCard: View {
         return allCompleted ? DS.Color.statusSuccess : .secondary
     }
 
+    private var compactHeader: some View {
+        HStack(spacing: DS.Space.xs) {
+            if runningActivity != nil && !reduceMotion {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+            } else {
+                Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(statusTint)
+            }
+            Text(compactBurstTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: DS.Space.xxs)
+            if !outcomeSummary.isEmpty {
+                Text(outcomeSummary)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(statusTint)
+                    .lineLimit(1)
+            }
+            if let duration = totalDurationLabel {
+                Text(duration.replacingOccurrences(of: "累计 ", with: ""))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: DS.Space.minTap)
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
             Button {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     isExpanded.toggle()
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 8) {
-                        if runningActivity != nil && !reduceMotion {
-                            ProgressView().controlSize(.small).accessibilityHidden(true)
-                        } else {
-                            Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .dsFont(.intentTitle)
-                                .foregroundStyle(statusTint)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            if let running = runningActivity {
-                                Text("正在\(running.displayLabel)")
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                HStack(spacing: 6) {
-                                    Text("第 \(activities.count) 步")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    ToolElapsedLabel(startedAt: running.timestamp)
-                                }
+                VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
+                    if compact {
+                        compactHeader
+                    } else {
+                        HStack(spacing: 8) {
+                            if runningActivity != nil && !reduceMotion {
+                                ProgressView().controlSize(.small).accessibilityHidden(true)
                             } else {
-                                Text(compactLive && activities.count == 1
-                                     ? (activities.first?.displayLabel ?? "工具调用")
-                                     : "工具调用 · \(activities.count) 项")
-                                    .font(.callout.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Text(outcomeSummary)
-                                    .font(.caption.weight(.semibold))
+                                Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                    .dsFont(.intentTitle)
                                     .foregroundStyle(statusTint)
-                                if let duration = totalDurationLabel {
-                                    Text(duration).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                if let running = runningActivity {
+                                    Text(ToolIntentPresenter.present(running).title)
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    HStack(spacing: 6) {
+                                        Text("第 \(activities.count) 步")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        ToolElapsedLabel(startedAt: running.timestamp)
+                                    }
+                                } else {
+                                    Text("工具调用 · \(activities.count) 项")
+                                        .font(.callout.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text(outcomeSummary)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(statusTint)
+                                    if let duration = totalDurationLabel {
+                                        Text(duration).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
                         }
-                        .fixedSize(horizontal: false, vertical: true)
-                        Spacer()
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
                     }
 
                     if !isExpanded && !recentActionSteps.isEmpty {
@@ -536,13 +628,9 @@ public struct DSHToolBurstCard: View {
                                             .font(.system(size: 9, weight: .semibold))
                                             .foregroundStyle(stepTint(step))
                                             .frame(width: 11)
-                                        Text(step.displayLabel)
-                                            .dsFont(.captionSemibold)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
                                         if let summary = ToolCardPreviewSummary.action(step) {
                                             Text(summary)
-                                                .dsFont(.metaMono)
+                                                .dsFont(.captionRegular)
                                                 .foregroundStyle(.primary.opacity(0.84))
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
@@ -554,7 +642,7 @@ public struct DSHToolBurstCard: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
-                                    if let resSummary = ToolCardPreviewSummary.result(step) {
+                                    if step.phase == "failed", let resSummary = ToolCardPreviewSummary.result(step) {
                                         HStack(spacing: 4) {
                                             Text("↳")
                                                 .dsFont(.microBadge)
@@ -571,12 +659,21 @@ public struct DSHToolBurstCard: View {
                             }
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, compact ? DS.Space.xxs : 6)
                         .background(DS.Color.canvas.opacity(0.68))
                         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
 
-                    if !compactLive {
+                    if compact && !isExpanded && recentActionSteps.isEmpty && !compactToolSummary.isEmpty {
+                        Text(compactToolSummary)
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.leading, 22)
+                    }
+
+                    if !compact {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(toolSummaryPills, id: \.name) { pill in
@@ -630,8 +727,8 @@ public struct DSHToolBurstCard: View {
                 .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, compact ? DS.Space.sm : 12)
+        .padding(.vertical, compact ? DS.Space.xxs : 10)
         .background(DS.Color.surface.opacity(0.75))
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)

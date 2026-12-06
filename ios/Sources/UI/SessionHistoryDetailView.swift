@@ -75,6 +75,15 @@ struct SessionHistoryDetailView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label(toolName, systemImage: "wrench.and.screwdriver")
                                     .font(.headline)
+                                if case .tool(let activity) = presentation {
+                                    ToolIntentExplanation(activity: activity)
+                                    if let parent = activity.parentTask,
+                                       let item = host.dshToolActivities.first(where: { $0.sessionId == activity.sessionId && $0.id == parent.activityId }) {
+                                        NavigationLink("查看上层任务完整记录") {
+                                            SessionHistoryDetailView(host: host, bot: bot, presentation: .tool(item), sessionId: sessionId)
+                                        }
+                                    }
+                                }
                                 Text("执行状态：\(toolPhase)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)

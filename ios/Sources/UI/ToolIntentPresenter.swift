@@ -13,6 +13,9 @@ public enum ToolIntentPresenter {
         public let outcomeSummary: String?
         public let errorSnippet: String?
         public let icon: String
+        public let purpose: String?
+        public let purposeSource: String?
+        public let operation: String
     }
 
     public struct DiffLine: Identifiable, Equatable, Sendable {
@@ -55,16 +58,11 @@ public enum ToolIntentPresenter {
     public static func clearCache() { intentCache.removeAllObjects() }
 
     public static func present(_ activity: DSHToolActivity) -> IntentPresentation {
-        // Key construction and synthesis stay bounded even for multi-megabyte tool records.
-        let arguments = utf8Prefix(activity.arguments, maxBytes: maxIntentArgBytes)
-        let result = utf8Prefix(activity.result, maxBytes: maxMicroDiffBytes)
-        let fields = [activity.id, activity.toolName, activity.phase, arguments, result,
-                      utf8Prefix(activity.fileSummary ?? "", maxBytes: 512), activity.formattedDuration ?? ""]
-        let keyData = (try? JSONSerialization.data(withJSONObject: fields)) ?? Data()
-        let key = keyData.base64EncodedString() as NSString
+        let key = activity.presentationRevision.uuidString as NSString
         if let cached = intentCache.object(forKey: key) { return cached.value }
+        let arguments = utf8Prefix(activity.arguments, maxBytes: maxIntentArgBytes)
         let value = synthesize(activity, boundedArgs: arguments)
-        intentCache.setObject(IntentBox(value), forKey: key, cost: keyData.count * 3 + 512)
+        intentCache.setObject(IntentBox(value), forKey: key, cost: maxIntentArgBytes + maxMicroDiffBytes + 1024)
         return value
     }
 
@@ -75,7 +73,7 @@ public enum ToolIntentPresenter {
         let state = ChatToolExecutionState(phase: activity.phase)
         let isRunning = (state == .running || state == .preparing)
 
-        let title: String
+        var title: String
         let icon: String
 
         switch lowerTool {
@@ -118,15 +116,11 @@ public enum ToolIntentPresenter {
 
         case "js_eval", "node_exec", "node_job_start":
             icon = "chevron.left.forwardslash.chevron.right"
-            let purpose = extractStringField(["purpose", "description", "title", "summary"], from: boundedArgs)
-                ?? "运行 JavaScript 脚本并收集输出"
-            title = isRunning ? "正在：\(purpose)" : purpose
+            title = isRunning ? "正在运行 JavaScript 脚本" : "运行 JavaScript 脚本"
 
         case "terminal_exec", "terminal_session", "terminal_job_start":
             icon = "terminal"
-            if let purpose = extractStringField(["purpose", "description", "title"], from: boundedArgs) {
-                title = isRunning ? "正在：\(purpose)" : purpose
-            } else if let cmd = extractStringField(["command", "cmd"], from: boundedArgs) {
+            if let cmd = extractStringField(["command", "cmd"], from: boundedArgs) {
                 let shortCmd = truncateSingleLine(cmd, limit: 36)
                 title = isRunning ? "正在运行 `\(shortCmd)`" : "执行终端命令 `\(shortCmd)`"
             } else {
@@ -147,9 +141,9 @@ public enum ToolIntentPresenter {
         case "web_search":
             icon = "globe"
             if let q = extractStringField(["query", "q"], from: boundedArgs) {
-                title = isRunning ? "正在联网查证「\(truncateSingleLine(q, limit: 26))」" : "联网查证「\(truncateSingleLine(q, limit: 26))」"
+                title = isRunning ? "正在联网搜索「\(truncateSingleLine(q, limit: 26))」" : "联网搜索「\(truncateSingleLine(q, limit: 26))」"
             } else {
-                title = isRunning ? "正在联网检索" : "联网查证资料"
+                title = isRunning ? "正在联网检索" : "联网搜索资料"
             }
 
         case "web_fetch":
@@ -171,12 +165,21 @@ public enum ToolIntentPresenter {
 
         default:
             icon = activity.categoryIcon
-            if let summary = extractStringField(["description", "purpose", "summary", "command"], from: boundedArgs), !summary.isEmpty {
+            if let summary = extractStringField(["command", "action"], from: boundedArgs), !summary.isEmpty {
                 title = "\(activity.displayLabel) · \(truncateSingleLine(summary, limit: 32))"
             } else {
                 title = activity.displayLabel
             }
         }
+
+        let operation = title
+        let purposeKeys = ["run_code", "python_job_start", "node_job_start", "terminal_job_start"].contains(lowerTool)
+            ? ["purpose", "description"] : ["purpose"]
+        let argumentPurpose = extractStringField(purposeKeys, from: boundedArgs).flatMap(validPurpose)
+        let commentPurpose = explicitCommentPurpose(from: boundedArgs, tool: lowerTool)
+        let supplied = argumentPurpose ?? commentPurpose
+        let purpose = activity.intent.flatMap { validPurpose($0.summary) } ?? supplied
+        if let purpose { title = purpose }
 
         let outcome = outcomeMetric(for: activity, state: state)
         let err = (state == .failed) ? extractErrorSnippet(from: activity.result) : nil
@@ -186,8 +189,23 @@ public enum ToolIntentPresenter {
             targetPill: fileName,
             outcomeSummary: outcome,
             errorSnippet: err,
-            icon: icon
+            icon: icon,
+            purpose: purpose,
+            purposeSource: activity.intent?.source ?? (argumentPurpose != nil ? "argument" : (commentPurpose == nil ? nil : "explicitComment")),
+            operation: operation
         )
+    }
+
+    /// Only shared explicit purposes may name an entire group. Mixed and
+    /// missing purposes remain a factual count rather than the first task.
+    public static func groupSummary(_ activities: [DSHToolActivity]) -> String {
+        guard let first = activities.first else { return "工具步骤" }
+        if activities.count == 1 { return present(first).title }
+        if let purpose = present(first).purpose,
+           activities.allSatisfy({ present($0).purpose == purpose && $0.parentCallId == first.parentCallId }) {
+            return "\(purpose) · \(activities.count) 步"
+        }
+        return "\(activities.count) 项工具操作 · 展开查看各步用途"
     }
 
     // MARK: - 2. Bounded Micro-Diff Preview (<= 8 KiB)
@@ -291,7 +309,9 @@ public enum ToolIntentPresenter {
                 while next < activities.count,
                       isPureSucceededRead(activities[next]),
                       activities[next].turnId == current.turnId,
-                      normalizedFileKey(activities[next]) == file {
+                      normalizedFileKey(activities[next]) == file,
+                      activities[next].parentCallId == current.parentCallId,
+                      present(activities[next]).purpose == present(current).purpose {
                     group.append(activities[next])
                     next += 1
                 }
@@ -302,7 +322,7 @@ public enum ToolIntentPresenter {
                         id: "cluster-" + group.map(\.id).joined(separator: "+"),
                         activities: group,
                         isAggregatedSameFileRead: true,
-                        aggregatedTitle: "通读 \(shortName)（共 \(group.count) 段）",
+                        aggregatedTitle: (present(current).purpose ?? "分段读取 \(shortName)") + "（共 \(group.count) 段）",
                         targetPill: shortName,
                         totalDurationMs: totalMs > 0 ? totalMs : nil
                     ))
@@ -401,13 +421,8 @@ public enum ToolIntentPresenter {
         if let sec = thinkingSeconds, sec > 0 {
             parts.append("思考 \(sec)s")
         }
-        if let first = activities.first {
-            let firstTitle = present(first).title
-            if toolCount <= 1 {
-                parts.append(firstTitle)
-            } else {
-                parts.append("\(firstTitle) 等 \(toolCount) 步")
-            }
+        if !activities.isEmpty, activities.count == toolCount {
+            parts.append(groupSummary(activities))
         } else if toolCount > 0 {
             parts.append("\(toolCount) 步操作")
         }
@@ -434,18 +449,62 @@ public enum ToolIntentPresenter {
         return extractStringField(["path", "file", "file_path", "target"], from: boundedArgs)
     }
 
+    private static func validPurpose(_ raw: String) -> String? {
+        let value = String(raw.prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = value.replacingOccurrences(of: #"[`"'“”「」]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[。.!！]+$"#, with: "", options: .regularExpression)
+        let target = #"(?:[^\s，,；;。]+\.[a-zA-Z0-9]{1,12}|(?:files|src|ios|workspace)/[^\s，,；;。]+)"#
+        let range = #"(?:\s*[（(]?L?\d+(?:[–—:-]\d+)?[）)]?)?"#
+        let patterns = [
+            #"^(?:(?:正在)?(?:读取|阅读|查看|写入|创建|修改|更新|编辑|保存|运行|执行|打开|搜索|检索)(?:并(?:分析|查看))?\s*(?:(?:工作区|本地)?(?:文件|脚本|代码|目录)|Python 脚本|JavaScript 脚本)?|(?:read|write|edit|update|run|execute|open|inspect)(?: the)?(?: file| script| code)?)$"#,
+            #"^(?:正在)?(?:读取|阅读|查看|写入|创建|修改|更新|编辑|保存|运行|执行|打开)(?:并(?:分析|查看))?\s*(?:文件\s*)?"# + target + range + "$",
+            #"^(?:read|write|edit|update|run|execute|open|inspect)(?: the)?(?: file)?\s+"# + target + range + "$"
+        ]
+        guard !value.isEmpty, !patterns.contains(where: {
+            normalized.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil
+        }) else { return nil }
+        return value
+    }
+
+    /// Scan only complete top-level JSON strings; nested fields and code
+    /// literals must never become task declarations. Works on clipped JSON.
     private static func extractStringField(_ keys: [String], from boundedArgs: String) -> String? {
-        for key in keys {
-            let escapedKey = NSRegularExpression.escapedPattern(for: key)
-            let pattern = "\"\(escapedKey)\"\\s*:\\s*(\"(?:\\\\.|[^\"\\\\])*\")"
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: boundedArgs, range: NSRange(boundedArgs.startIndex..., in: boundedArgs)),
-                  let range = Range(match.range(at: 1), in: boundedArgs),
-                  let data = String(boundedArgs[range]).data(using: .utf8),
-                  let decoded = try? JSONDecoder().decode(String.self, from: data) else { continue }
-            return truncateSingleLine(decoded, limit: 160)
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var keyExpected = true
+        var currentKey = ""
+        var token = ""
+        var kind = 0 // 1: root key, 2: root value, 0: ignored
+        var values: [String: String] = [:]
+        for char in boundedArgs {
+            if inString {
+                if char == "\"" && !escaped {
+                    if kind != 0, let data = ("\"" + token + "\"").data(using: .utf8),
+                       let decoded = try? JSONDecoder().decode(String.self, from: data) {
+                        if kind == 1 { currentKey = decoded }
+                        else { values[currentKey] = decoded }
+                    }
+                    inString = false
+                    kind = 0
+                } else {
+                    if kind != 0 { token.append(char) }
+                    escaped = char == "\\" && !escaped
+                }
+                continue
+            }
+            switch char {
+            case "\"":
+                inString = true; escaped = false; token = ""
+                kind = depth == 1 ? (keyExpected ? 1 : (keys.contains(currentKey) ? 2 : 0)) : 0
+            case "{", "[": depth += 1
+            case "}", "]": depth -= 1
+            case ":" where depth == 1: keyExpected = false
+            case "," where depth == 1: keyExpected = true; currentKey = ""
+            default: break
+            }
         }
-        return nil
+        return keys.compactMap { values[$0] }.first
     }
 
     private static func extractLineRange(from boundedArgs: String) -> String? {
@@ -487,35 +546,19 @@ public enum ToolIntentPresenter {
         return nil
     }
 
+    private static func explicitCommentPurpose(from args: String, tool: String) -> String? {
+        guard ["python_exec", "python_job_start", "run_code", "node_exec", "node_job_start", "js_eval", "terminal_exec", "terminal_job_start"].contains(tool),
+              let code = extractStringField(["code", "script", "command"], from: args),
+              let first = code.components(separatedBy: .newlines).first else { return nil }
+        let pattern = #"^\s*(?:#|//)\s*(?:purpose|目的|用途)\s*[:：]\s*(.+)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let match = regex.firstMatch(in: first, range: NSRange(first.startIndex..., in: first)),
+              let range = Range(match.range(at: 1), in: first) else { return nil }
+        return validPurpose(String(first[range]))
+    }
+
     private static func inferPythonIntent(from boundedArgs: String, isJob: Bool) -> String {
-        if let purpose = extractStringField(["purpose", "description", "title", "summary"], from: boundedArgs),
-           !purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return truncateSingleLine(purpose, limit: 64)
-        }
-        // PTC run_code has a fixed external schema: accept its explicit first-line label.
-        let lines = boundedArgs.replacingOccurrences(of: "\\n", with: "\n")
-        if let range = lines.range(of: #"#\s*(?:purpose|目的|用途)\s*[:：]\s*[^\n]+"#, options: [.regularExpression, .caseInsensitive]) {
-            let comment = String(lines[range])
-            if let colon = comment.firstIndex(where: { $0 == ":" || $0 == "：" }) {
-                return truncateSingleLine(String(comment[comment.index(after: colon)...]), limit: 64)
-            }
-        }
-        let lower = boundedArgs.lowercased()
-        if lower.contains("pytest") || lower.contains("unittest") || lower.contains("assert") {
-            return isJob ? "后台 Python 测试任务" : "执行 Python 语法与自检验证"
-        }
-        if lower.contains("ast.parse") || lower.contains("compile(") || lower.contains("py_compile") {
-            return "执行 Python 语法静态检查"
-        }
-        if lower.contains("numpy") || lower.contains("pandas") || lower.contains("statistics") {
-            return isJob ? "后台 Python 数据分析" : "执行 Python 数值计算"
-        }
-        if lower.contains("requests.") || lower.contains("urlopen") { return "用 Python 检查接口响应与网络数据" }
-        if lower.contains("write_text") || lower.contains("write_bytes") { return "用 Python 生成或更新工作区文件" }
-        if lower.contains("read_text") || lower.contains("open(") { return "用 Python 读取并分析文件内容" }
-        if lower.contains("re.search") || lower.contains("re.findall") { return "用 Python 核对文本与正则匹配" }
-        if let symbol = extractFirstCodeSymbol(from: boundedArgs) { return "用 Python 检查 \(symbol) 的实现" }
-        return isJob ? "后台运行 Python 脚本并收集结果" : "运行 Python 脚本并核对输出结果"
+        isJob ? "后台运行 Python 脚本" : "运行 Python 脚本"
     }
 
     private static func outcomeMetric(for activity: DSHToolActivity, state: ChatToolExecutionState) -> String? {
@@ -533,7 +576,7 @@ public enum ToolIntentPresenter {
             } else if lower == "edit" || lower == "workspace_edit" || lower == "apply_patch" || lower == "patch" {
                 parts.append("已更新")
             } else if lower == "python_exec" || lower == "run_code" {
-                parts.append("通过")
+                parts.append("执行完成")
             }
             if let dur = activity.formattedDuration { parts.append(dur) }
             return parts.isEmpty ? "完成" : parts.joined(separator: " · ")

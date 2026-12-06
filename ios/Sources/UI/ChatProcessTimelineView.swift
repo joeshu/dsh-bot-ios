@@ -59,7 +59,7 @@ struct ChatProcessEntry: Identifiable {
             partID: nil,
             kind: .tool,
             title: intent.title,
-            preview: [intent.outcomeSummary, intent.errorSnippet ?? activity.actionSummary].compactMap { $0 }.joined(separator: " · "),
+            preview: [intent.outcomeSummary, intent.errorSnippet ?? intent.operation].compactMap { $0 }.joined(separator: " · "),
             number: snapshot.toolStepNumbers[activity.id],
             isCurrent: snapshot.toolStepNumbers[activity.id] != nil
         )

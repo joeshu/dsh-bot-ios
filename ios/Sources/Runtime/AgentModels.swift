@@ -67,23 +67,67 @@ public struct DSHAgentPresetOption: Identifiable, Equatable {
     public var isAvailable: Bool { broken == nil }
 }
 
+/// A model task declaration, separate from execution status and tool output.
+public struct DSHToolIntent: Equatable, Sendable {
+    public let summary: String
+    public let source: String
+
+    public static func decode(_ value: Any?) -> DSHToolIntent? {
+        guard let raw = value as? [String: Any], raw["version"] as? Int == 1,
+              let summary = raw["summary"] as? String,
+              let source = raw["source"] as? String,
+              ["argument", "explicitComment"].contains(source) else { return nil }
+        let cleaned = SecretRedactor.redactCommonTokens(String(summary.prefix(160)))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return DSHToolIntent(summary: cleaned, source: source)
+    }
+}
+
+public struct DSHToolParent: Equatable, Sendable {
+    public let activityId: String
+    public let summary: String?
+    public static func decode(_ value: Any?) -> DSHToolParent? {
+        guard let raw = value as? [String: Any], let id = raw["activityId"] as? String,
+              id.hasPrefix("dsh-tool-"), id.count <= 80 else { return nil }
+        let summary = (raw["summary"] as? String).map { SecretRedactor.redactCommonTokens(String($0.prefix(160))) }
+        return DSHToolParent(activityId: id, summary: summary)
+    }
+}
+
 public struct DSHToolActivity: Identifiable, Equatable, Sendable {
     public let id: String
     public let callId: String
     public let sessionId: String
     public let turnId: String
     public let toolName: String
-    public var phase: String
-    public var arguments: String
-    public var result: String
-    public var fileSummary: String? = nil
+    public var phase: String { didSet { presentationRevision = UUID() } }
+    public var arguments: String { didSet { presentationRevision = UUID() } }
+    public var result: String { didSet { presentationRevision = UUID() } }
+    public var fileSummary: String? = nil { didSet { presentationRevision = UUID() } }
     public var timestamp: Date
     public var sequence: Int?
     public var callSequence: Int?
-    public var durationMs: Int? = nil
+    public var durationMs: Int? = nil { didSet { presentationRevision = UUID() } }
     /// Optional event times; legacy/PTC result-only rows need not have a start.
     public var startedAt: Date? = nil
     public var finishedAt: Date? = nil
+    public var intent: DSHToolIntent? = nil { didSet { presentationRevision = UUID() } }
+    public var parentCallId: String? = nil { didSet { presentationRevision = UUID() } }
+
+    public var parentTask: DSHToolParent? = nil { didSet { presentationRevision = UUID() } }
+    /// Changes once per input mutation; rendering can hit the cache without scanning payloads.
+    public private(set) var presentationRevision = UUID()
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        // Cache invalidation identity is not part of durable activity equality.
+        lhs.id == rhs.id && lhs.callId == rhs.callId && lhs.sessionId == rhs.sessionId
+            && lhs.turnId == rhs.turnId && lhs.toolName == rhs.toolName && lhs.phase == rhs.phase
+            && lhs.arguments == rhs.arguments && lhs.result == rhs.result && lhs.fileSummary == rhs.fileSummary
+            && lhs.timestamp == rhs.timestamp && lhs.sequence == rhs.sequence && lhs.callSequence == rhs.callSequence
+            && lhs.durationMs == rhs.durationMs && lhs.startedAt == rhs.startedAt && lhs.finishedAt == rhs.finishedAt
+            && lhs.intent == rhs.intent && lhs.parentCallId == rhs.parentCallId && lhs.parentTask == rhs.parentTask
+    }
 
     public var formattedDuration: String? {
         guard let ms = durationMs, ms >= 0 else { return nil }

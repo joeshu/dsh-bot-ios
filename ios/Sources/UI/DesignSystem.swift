@@ -555,6 +555,7 @@ extension EnvironmentValues {
 public struct DSMarkdownText: View, Equatable {
     public static func == (lhs: DSMarkdownText, rhs: DSMarkdownText) -> Bool {
         lhs.raw == rhs.raw && lhs.headingMessageID == rhs.headingMessageID
+            && lhs.compactSpacing == rhs.compactSpacing
     }
 
     public static func clearRenderCache() {
@@ -565,6 +566,7 @@ public struct DSMarkdownText: View, Equatable {
 
     let raw: String
     let headingMessageID: String?
+    let compactSpacing: Bool
     @Environment(\.isPrivateSession) private var isPrivateSession
     @Environment(\.requestedChatHeading) private var requestedChatHeading
     @Environment(\.chatParagraphReader) private var chatParagraphReader
@@ -575,9 +577,10 @@ public struct DSMarkdownText: View, Equatable {
     @State private var expandedCodeIds: Set<Int> = []
     @State private var wrappedCodeIds: Set<Int> = []
 
-    public init(_ raw: String, headingMessageID: String? = nil) {
+    public init(_ raw: String, headingMessageID: String? = nil, compactSpacing: Bool = false) {
         self.raw = raw
         self.headingMessageID = headingMessageID
+        self.compactSpacing = compactSpacing
     }
 
     static func outline(in text: String, useSharedCache: Bool) -> [MarkdownHeading] {
@@ -597,7 +600,7 @@ public struct DSMarkdownText: View, Equatable {
 
     public var body: some View {
         let segments = Self.segments(for: raw, useSharedCache: !isPrivateSession)
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compactSpacing ? DS.Space.xxs : 8) {
             ForEach(segments) { seg in
                 if let headingMessageID, let reader = chatParagraphReader {
                     let anchor = "paragraph|\(headingMessageID)|\(seg.id)"
@@ -650,11 +653,11 @@ public struct DSMarkdownText: View, Equatable {
                     .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, compactSpacing ? DS.Space.xxs : 6)
             .background(DSTheme.surfaceSecondary.opacity(0.65))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         case .list(_, let items):
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: compactSpacing ? DS.Space.xxs : 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let checked = item.checked {
@@ -680,7 +683,7 @@ public struct DSMarkdownText: View, Equatable {
                                 .font(typography.metaCaptionFont.weight(.semibold))
                                 .frame(minWidth: 88, alignment: .leading)
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, compactSpacing ? DS.Space.xxs : 6)
                             if idx < headers.count - 1 { Divider() }
                         }
                     }
@@ -694,7 +697,7 @@ public struct DSMarkdownText: View, Equatable {
                                     .font(typography.metaCaptionFont)
                                     .frame(minWidth: 88, alignment: .leading)
                                     .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
+                                    .padding(.vertical, compactSpacing ? DS.Space.xxs : 5)
                                 if cIdx < headers.count - 1 { Divider() }
                             }
                         }
@@ -716,12 +719,12 @@ public struct DSMarkdownText: View, Equatable {
         if let attr = DSMarkdownBlockCache.shared.attributedString(for: text, useSharedCache: !isPrivateSession) {
             Text(attr)
                 .font(typography.chatBodyFont)
-                .lineSpacing(typography.lineSpacing)
+                .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
                 .textSelection(.enabled)
         } else {
             Text(text)
                 .font(typography.chatBodyFont)
-                .lineSpacing(typography.lineSpacing)
+                .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
                 .textSelection(.enabled)
         }
     }

@@ -1653,9 +1653,9 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
-    public func fetchDiagnosticsSnapshot() async -> (engines: [EngineHealthRecord], memorySeries: [MemorySamplePoint], toolRanking: [ToolLatencyStat], errors: [DiagnosticErrorItem]) {
+    public func fetchDiagnosticsSnapshot() async -> (engines: [EngineHealthRecord], memorySeries: [MemorySamplePoint], toolRanking: [ToolLatencyStat], errors: [DiagnosticErrorItem], toolIntent: ToolIntentDiagnosticSummary?) {
         guard let res = try? await channel?.request("diagnostics.snapshot", params: [:], timeoutSeconds: 8) else {
-            return ([], [], [], [])
+            return ([], [], [], [], nil)
         }
         let engs = (res["engines"] as? [[String: Any]] ?? []).compactMap { r -> EngineHealthRecord? in
             guard let name = r["engine"] as? String else { return nil }
@@ -1672,7 +1672,7 @@ public final class LocalAgentHost: ObservableObject {
             guard let id = r["id"] as? String else { return nil }
             return DiagnosticErrorItem(id: id, source: r["source"] as? String ?? "kernel", message: r["message"] as? String ?? "", detail: r["detail"] as? String ?? "")
         }
-        return (engs, mems, tools, errs)
+        return (engs, mems, tools, errs, ToolIntentDiagnosticSummary.decode(res["toolIntent"]))
     }
 
     public func recordDiagnosticsMemorySample(footprintMB: Double, availableMB: Double, tier: String) async {
@@ -4771,7 +4771,10 @@ public final class LocalAgentHost: ObservableObject {
                 callSequence: record["callSequence"] as? Int,
                 durationMs: record["durationMs"] as? Int,
                 startedAt: Self.optionalToolEventDate(record["startedAt"]),
-                finishedAt: Self.optionalToolEventDate(record["finishedAt"])
+                finishedAt: Self.optionalToolEventDate(record["finishedAt"]),
+                intent: DSHToolIntent.decode(record["intent"]),
+                parentCallId: record["parentCallId"] as? String,
+                parentTask: DSHToolParent.decode(record["parentTask"])
             )
         }
         let approvals = (response["approvals"] as? [[String: Any]] ?? []).compactMap { record -> DSHApprovalAudit? in
@@ -6333,6 +6336,7 @@ public final class LocalAgentHost: ObservableObject {
                     if item.historyPreview == true, var existing = messagesBySession[targetSessionId]?[existingIdx],
                        existing.historyPreview != true {
                         if item.retried == true { existing.retried = true }
+                        if item.incomplete == true { existing.incomplete = true }
                         messagesBySession[targetSessionId]?[existingIdx] = existing
                     } else {
                         messagesBySession[targetSessionId]?[existingIdx] = item
@@ -6633,7 +6637,8 @@ public final class LocalAgentHost: ObservableObject {
                     // An argument preview is not an executed tool boundary.
                     let draftName = params["toolName"] as? String ?? "工具"
                     let argChars = params["argChars"] as? Int ?? 0
-                    let preview = (params["preview"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let preview = DSHToolIntent.decode(params["intent"])?.summary
+                        ?? SecretRedactor.redactCommonTokens(String((params["preview"] as? String ?? "").prefix(160))).trimmingCharacters(in: .whitespacesAndNewlines)
                     ctx.streamState.phase = .preparingTool(draftName, argChars)
                     if !preview.isEmpty {
                         ctx.streamState.liveToolSummary = "\(draftName): \(preview)"
@@ -6824,6 +6829,7 @@ public final class LocalAgentHost: ObservableObject {
         let toolName = params["toolName"] as? String ?? "DSH tool"
         let startedAt = Self.optionalToolEventDate(params["startedAt"])
         let finishedAt = Self.optionalToolEventDate(params["finishedAt"])
+        let intent = DSHToolIntent.decode(params["intent"])
         let redactedArgs = (params["arguments"] as? String).map { SecretRedactor.redactCommonTokens($0) }
         let redactedResult = (params["result"] as? String).map { SecretRedactor.redactCommonTokens($0) }
         if phase == "started", let existingIndex, dshToolActivities[existingIndex].phase != "started" {
@@ -6838,15 +6844,7 @@ public final class LocalAgentHost: ObservableObject {
                 ctx.streamState.recordToolCall(callId: activityId)
             }
             ctx.streamState.phase = .toolRunning(toolName)
-            if let action = DSHToolActivity.extractActionSummary(
-                toolName: toolName,
-                arguments: redactedArgs ?? "",
-                fileSummary: params["fileSummary"] as? String
-            ) {
-                ctx.streamState.liveToolSummary = "\(toolName): \(action)"
-            } else {
-                ctx.streamState.liveToolSummary = nil
-            }
+            ctx.streamState.liveToolSummary = intent?.summary
         } else if existingIndex == nil {
             // A result without a corresponding start can still create its first card.
             // Drain earlier text before inserting it to preserve the timeline.
@@ -6858,6 +6856,9 @@ public final class LocalAgentHost: ObservableObject {
             }
         }
         if let index = existingIndex {
+            if let parentTask = DSHToolParent.decode(params["parentTask"]) { dshToolActivities[index].parentTask = parentTask }
+            if let intent { dshToolActivities[index].intent = intent }
+            if let parentCallId = params["parentCallId"] as? String { dshToolActivities[index].parentCallId = parentCallId }
             dshToolActivities[index].phase = phase
             if let arguments = redactedArgs { dshToolActivities[index].arguments = arguments }
             if let result = redactedResult { dshToolActivities[index].result = result }
@@ -6888,7 +6889,9 @@ public final class LocalAgentHost: ObservableObject {
                 sequence: params["sequence"] as? Int,
                 callSequence: params["callSequence"] as? Int ?? (phase == "started" ? params["sequence"] as? Int : nil),
                 durationMs: params["durationMs"] as? Int,
-                startedAt: startedAt, finishedAt: finishedAt
+                startedAt: startedAt, finishedAt: finishedAt,
+                intent: intent, parentCallId: params["parentCallId"] as? String,
+                parentTask: DSHToolParent.decode(params["parentTask"])
             ))
         }
         if phase != "started", case .toolRunning = ctx.streamState.phase {

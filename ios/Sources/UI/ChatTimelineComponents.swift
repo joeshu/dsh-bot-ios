@@ -30,8 +30,8 @@ struct ChatTimelineRail<Content: View>: View {
 }
 
 /// DesignSystem 4.0 Precision Thinking Disclosure.
-/// - Live: borderless 1.5 pt left indigo accent bar + cleaned 2-line subtitle preview.
-/// - Settled: ultra-slim 26 pt visual row (44 pt hit target) with bottom collapse for > 2,000 chars.
+/// - Current turn: compact header only; open on demand to inspect the reasoning text.
+/// - Settled history: ultra-slim 26 pt visual row (44 pt hit target) with a one-line preview.
 struct ChatThinkingDisclosure: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         let sameContent: Bool
@@ -155,7 +155,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                 .accessibilityValue([expanded ? "已展开" : "已折叠", formattedCount].filter { !$0.isEmpty }.joined(separator: "，"))
                 .accessibilityHint(expanded ? "双击收起思考过程" : "双击展开思考过程")
 
-                if !expanded && !content.isEmpty && isComplete && readingMode == "standard" {
+                if !expanded && !content.isEmpty && isComplete && readingMode == "standard" && !isCurrentTurn {
                     let subtitle = ToolIntentPresenter.cleanedThinkingTail(
                         content, maxChars: 140, knownByteCount: resolvedByteCount
                     )
@@ -216,7 +216,7 @@ struct ChatThinkingDisclosure: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 1)
+        .padding(.vertical, 0)
         .animation(reduceMotion ? nil : DS.Motion.expand, value: expanded)
         .contextMenu {
             Button {
@@ -450,7 +450,7 @@ struct ChatTimelineProcessTool: View {
                 .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
 
-            if let pill = intent.targetPill, let onOpenFile, execState == .succeeded {
+            if let pill = intent.targetPill, !intent.title.contains(pill), let onOpenFile, execState == .succeeded {
                 Button(action: onOpenFile) {
                     Text(pill)
                         .font(DS.Font.metaMono)
@@ -462,6 +462,9 @@ struct ChatTimelineProcessTool: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("预览文件 \(pill)")
+            } else if let pill = intent.targetPill, !intent.title.contains(pill) {
+                Text(pill).font(DS.Font.metaMono).foregroundStyle(DS.Color.inkTertiary)
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 140, alignment: .leading)
             }
         }
     }
@@ -502,6 +505,7 @@ struct ChatTimelineProcessTool: View {
     private var expandedBody: some View {
         let intent = ToolIntentPresenter.present(activity)
         VStack(alignment: .leading, spacing: DS.Space.xs) {
+            ToolIntentExplanation(activity: activity)
             if execState == .failed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
                 HStack(alignment: .top, spacing: DS.Space.xs) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -717,7 +721,11 @@ struct ChatTimelineCompactTool: View {
             Text(intent.title)
                 .font(DS.Font.intentTitle)
                 .foregroundStyle(execState == .failed ? DS.Color.statusDanger : DS.Color.inkSecondary)
-                .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+            if let target = intent.targetPill, !intent.title.contains(target) {
+                Text(target).font(DS.Font.metaMono).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
         }
     }
 
@@ -782,7 +790,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             return "已完成 \(activities.count) 项工具 · \(failedCount) 项失败"
         }
         if completedCount == activities.count {
-            return "已完成 \(activities.count) 项工具 · 全部通过"
+            return ToolIntentPresenter.groupSummary(activities)
         }
         return "已折叠 \(activities.count) 项工具操作"
     }
@@ -842,7 +850,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                             onOpenFile: onOpenFile
                         )
                     } else if let activity = cluster.activities.first {
-                        let isPTCNested = activity.toolName != "run_code" && activity.callId.contains("ptc")
+                        let isPTCNested = activity.parentCallId != nil
                         HStack(alignment: .top, spacing: DS.Space.xs) {
                             if isPTCNested {
                                 Rectangle()

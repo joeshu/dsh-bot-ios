@@ -154,6 +154,7 @@ function apply(ctx) {
     description: 'Find workspace files by glob pattern. Supports *, **, ?, and {a,b} alternatives. Hidden files are included; VCS metadata and node_modules are skipped.',
     output: TOOL_OUTPUT,
     parameters: {
+      purpose: { type: 'string', description: 'Briefly explain what question this search should answer for the user task.' },
       pattern: { type: 'string', required: true, description: 'Glob pattern relative to path or the current workspace.' },
       path: { type: 'string', description: 'Optional workspace directory to search.' },
     },
@@ -179,6 +180,7 @@ function apply(ctx) {
     description: 'Search UTF-8 workspace files with a bounded regular expression (up to 256 characters). Flat non-quantified groups/alternations like (foo|bar) are supported; nested or quantified groups, lookarounds, backreferences, and >2 unbounded quantifiers are blocked to prevent ReDoS.',
     output: TOOL_OUTPUT,
     parameters: {
+      purpose: { type: 'string', description: 'Briefly explain what question this search should answer for the user task.' },
       pattern: { type: 'string', required: true, description: 'JavaScript-compatible regular expression.' },
       path: { type: 'string', description: 'Optional workspace directory to search.' },
       include: { type: 'string', description: 'Optional file glob, for example **/*.{ts,swift}.' },

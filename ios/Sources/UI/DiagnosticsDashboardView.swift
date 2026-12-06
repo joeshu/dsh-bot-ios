@@ -32,12 +32,35 @@ public struct DiagnosticErrorItem: Identifiable, Equatable, Sendable {
     public let detail: String
 }
 
+public struct ToolIntentDiagnosticSummary: Equatable, Sendable {
+    public let total: Int
+    public let supplied: Int
+    public let missing: Int
+    public let generic: Int
+    public let invalid: Int
+    public let averageParseMs: Double
+    public let maxParseMs: Double
+    public let parentLinks: Int
+    public let unresolvedParentLinks: Int
+
+    public static func decode(_ value: Any?) -> Self? {
+        guard let raw = value as? [String: Any], let total = raw["total"] as? Int else { return nil }
+        func count(_ key: String) -> Int { max(0, raw[key] as? Int ?? 0) }
+        return Self(total: max(0, total), supplied: count("supplied"), missing: count("missing"),
+                    generic: count("generic"), invalid: count("invalid"),
+                    averageParseMs: max(0, raw["averageParseMs"] as? Double ?? 0),
+                    maxParseMs: max(0, raw["maxParseMs"] as? Double ?? 0),
+                    parentLinks: count("parentLinks"), unresolvedParentLinks: count("unresolvedParentLinks"))
+    }
+}
+
 /// Batch 3 — Feature 2: Diagnostics Dashboard
 /// Displays tri-engine health, live memory curve (Swift Charts + v4 MemoryGovernor),
 /// tool latency/failure ranking, expandable error logs, and secret-free support bundle export.
 public struct DiagnosticsDashboardView: View {
     @ObservedObject var host: LocalAgentHost
     @ObservedObject private var memoryGovernor = MemoryGovernor.shared
+    @State private var toolIntent: ToolIntentDiagnosticSummary?
     @State private var engines: [EngineHealthRecord] = []
     @State private var memorySeries: [MemorySamplePoint] = []
     @State private var toolRanking: [ToolLatencyStat] = []
@@ -126,6 +149,22 @@ public struct DiagnosticsDashboardView: View {
                 }
             }
 
+            Section("工具用途覆盖与解析性能") {
+                if let stat = toolIntent, stat.total > 0 {
+                    LabeledContent("调用样本", value: "\(stat.total)")
+                    LabeledContent("已提供具体声明", value: "\(stat.supplied)")
+                    LabeledContent("用途缺失", value: "\(stat.missing)（\(Int(Double(stat.missing) / Double(stat.total) * 100))%）")
+                    LabeledContent("空泛说明", value: "\(stat.generic)（\(Int(Double(stat.generic) / Double(stat.total) * 100))%）")
+                    LabeledContent("参数解析失败", value: "\(stat.invalid)")
+                    LabeledContent("解析平均 / 峰值", value: String(format: "%.3f / %.3f ms", stat.averageParseMs, stat.maxParseMs))
+                    LabeledContent("父任务未关联", value: "\(stat.unresolvedParentLinks) / \(stat.parentLinks)")
+                    Text("覆盖统计不代表语义正确率；进程重启后重新计数。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("暂无工具用途样本").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
             Section("最近错误日志（点击展开详情）") {
                 if errors.isEmpty {
                     Text("暂无异常错误记录").font(.caption).foregroundStyle(.secondary)
@@ -201,5 +240,6 @@ public struct DiagnosticsDashboardView: View {
         memorySeries = snap.memorySeries
         toolRanking = snap.toolRanking
         errors = snap.errors
+        toolIntent = snap.toolIntent
     }
 }

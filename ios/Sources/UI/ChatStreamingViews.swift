@@ -119,8 +119,8 @@ private struct StreamingTextSegmentCard: View, Equatable {
             // Zero-jump unified code shell matching DSMarkdownText.codeBlockView gutter & line rhythm
             let codeLines = code.body.isEmpty ? [] : code.body.components(separatedBy: .newlines)
             let lineCount = max(1, codeLines.count)
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                HStack(spacing: DS.Space.xs) {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .font(.caption2)
@@ -143,21 +143,21 @@ private struct StreamingTextSegmentCard: View, Equatable {
                         HStack(alignment: .top, spacing: 8) {
                             Text(verbatim: gutterNumbers)
                                 .font(DSTypographySettings.shared.codeBlockFont)
-                                .lineSpacing(2)
+                                .lineSpacing(1)
                                 .foregroundStyle(.tertiary)
                                 .multilineTextAlignment(.trailing)
                                 .frame(minWidth: 22, alignment: .trailing)
                                 .accessibilityHidden(true)
                             Text(verbatim: code.body)
                                 .font(DSTypographySettings.shared.codeBlockFont)
-                                .lineSpacing(2)
+                                .lineSpacing(1)
                                 .fixedSize(horizontal: true, vertical: true)
                                 .textSelection(.enabled)
                         }
                     }
                 }
             }
-            .padding(DS.Space.sm)
+            .padding(DS.Space.xs)
             .background(DS.Color.codeSurface)
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -168,9 +168,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.xs) {
+        VStack(alignment: .leading, spacing: DS.Space.xxs) {
             ForEach(stableBlocks.indices, id: \.self) { index in
-                DSMarkdownText(stableBlocks[index]).equatable()
+                DSMarkdownText(stableBlocks[index], compactSpacing: true).equatable()
             }
             if !liveTail.isEmpty {
                 evolvingTail
@@ -383,7 +383,7 @@ public struct StreamingTurnRow: View {
 
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: DS.Space.xxs) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
@@ -395,7 +395,7 @@ public struct StreamingTurnRow: View {
                         .lineLimit(2)
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .padding(.vertical, DS.Space.xxs)
                 .background(DS.Color.statusWarning.opacity(0.10))
                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -427,8 +427,8 @@ public struct StreamingTurnRow: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, DS.Space.sm)
-                .padding(.vertical, DS.Space.xs)
-                .frame(minHeight: 28)
+                .padding(.vertical, DS.Space.xxs)
+                .frame(minHeight: 24)
                 .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -461,8 +461,8 @@ public struct StreamingTurnRow: View {
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, DS.Space.xs)
+                .padding(.vertical, DS.Space.xxs)
                 .background(phaseAccent.opacity(0.08))
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -475,7 +475,7 @@ public struct StreamingTurnRow: View {
                 StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: lastProgressDate)
             }
         }
-        .padding(.vertical, DS.Space.xs)
+        .padding(.vertical, DS.Space.xxs)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.segments.isEmpty)
         .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.phase)
         .onChange(of: liveStream.turnId) { _ in
@@ -547,48 +547,77 @@ private struct StreamStallNoticeRow: View {
 /// Anchored directly above the composer so readers inspecting history can approve/deny
 /// without scrolling the transcript or losing context. Zero height when idle.
 
-/// Stays beside the latest transcript content, outside the keyboard/composer stack.
-/// Bytes/sec and provider tokens/sec deliberately retain their actual units.
-struct ChatSessionMetricsStrip: View {
+/// Inline composer telemetry. The compact caption keeps recent context and live rate
+/// visible without taking a separate row from the transcript or keyboard.
+struct ChatSessionMetricsButton: View {
     @ObservedObject var stream: StreamingTurnState
     let metrics: SessionLiveTelemetry?
     let running: Bool
     let onOpen: () -> Void
 
-    private var parts: [String] {
+    private var compactValues: [String] {
         var values: [String] = []
         if let input = metrics?.latestRequestInputTokens {
-            values.append("上下文（最近输入） \(input.formatted()) tok")
+            values.append("上下文\(Self.compactCount(input))")
+        } else {
+            values.append("上下文 —")
         }
         if running, stream.bytesPerSecond > 0 {
             values.append(String(format: "%.1f KiB/s", Double(stream.bytesPerSecond) / 1024))
         } else if !running, let rate = metrics?.tokensPerSecond {
-            values.append(String(format: "平均 %.1f tok/s", rate))
-        }
-        if running, let first = stream.firstTokenMs {
-            values.append(String(format: "首响应 %.1fs", Double(first) / 1000))
+            values.append(String(format: "均%.1f tok/s", rate))
+        } else if running, let first = stream.firstTokenMs {
+            values.append(String(format: "首响 %.1fs", Double(first) / 1000))
+        } else if running {
+            values.append("等待首响")
+        } else {
+            values.append("速率 —")
         }
         return values
     }
 
+    private var accessibleSummary: String {
+        var values: [String] = []
+        if let input = metrics?.latestRequestInputTokens {
+            values.append("最近一次上下文输入 \(input.formatted()) tokens")
+        }
+        if running, stream.bytesPerSecond > 0 {
+            values.append(String(format: "当前输出速率 %.1f KiB/s", Double(stream.bytesPerSecond) / 1024))
+        } else if !running, let rate = metrics?.tokensPerSecond {
+            values.append(String(format: "平均输出速率 %.1f tokens 每秒", rate))
+        }
+        if running, let first = stream.firstTokenMs {
+            values.append(String(format: "首响应 %.1f 秒", Double(first) / 1000))
+        }
+        return values.joined(separator: "，")
+    }
+
+    private static func compactCount(_ count: Int) -> String {
+        if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
+        if count >= 10_000 { return String(format: "%.1fk", Double(count) / 1_000) }
+        if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
+        return count.formatted()
+    }
+
     var body: some View {
-        let values = parts
+        let values = compactValues
         if !values.isEmpty {
             Button(action: onOpen) {
-                HStack(spacing: 6) {
+                HStack(spacing: DS.Space.xxs) {
                     Image(systemName: "chart.bar.xaxis")
+                        .font(.system(size: 9, weight: .semibold))
+                        .accessibilityHidden(true)
                     Text(values.joined(separator: " · "))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption2)
+                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                 }
-                .font(DSTypographySettings.shared.metaCaptionFont.monospacedDigit())
                 .foregroundStyle(DS.Color.inkSecondary)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: 96, minHeight: DS.Space.minTap, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(values.joined(separator: "，"))
+            .accessibilityLabel(accessibleSummary.isEmpty ? values.joined(separator: "，") : accessibleSummary)
             .accessibilityHint("查看上下文用量、缓存命中和速度明细")
         }
     }

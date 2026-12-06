@@ -35,8 +35,8 @@ final class ToolIntentPresenterTests: XCTestCase {
             timestamp: .distantPast, sequence: 3, durationMs: 400
         )
         let pyPres = ToolIntentPresenter.present(py)
-        XCTAssertTrue(pyPres.title.contains("自检"))
-        XCTAssertEqual(pyPres.outcomeSummary, "通过 · 400ms")
+        XCTAssertEqual(pyPres.title, "运行 Python 脚本")
+        XCTAssertEqual(pyPres.outcomeSummary, "执行完成 · 400ms")
     }
 
     func testPurposeIsDecodedAndCacheTracksResultChanges() {
@@ -86,7 +86,7 @@ final class ToolIntentPresenterTests: XCTestCase {
             arguments: ##"{"code":"# purpose: 检查 migu.py 的 URL 拼接\nprint(1)"}"##,
             result: "", timestamp: .distantPast
         )
-        XCTAssertEqual(ToolIntentPresenter.present(activity).title, "正在检查 migu.py 的 URL 拼接")
+        XCTAssertEqual(ToolIntentPresenter.present(activity).title, "检查 migu.py 的 URL 拼接")
         XCTAssertNil(ToolIntentPresenter.present(activity).outcomeSummary)
     }
 
@@ -156,4 +156,107 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(ToolIntentPresenter.shortModelName("deepseek-chat"), "DeepSeek V3")
         XCTAssertEqual(ToolIntentPresenter.shortModelName("deepseek-reasoner"), "DeepSeek R1")
     }
+    func testIndependentIntentSurvivesCompactedArgumentsAndTracksCacheChanges() {
+        var activity = DSHToolActivity(
+            id: "metadata", callId: "c", sessionId: "s", turnId: "t",
+            toolName: "read", phase: "completed", arguments: "{truncated",
+            result: "ok", fileSummary: "files/migu.py", timestamp: .distantPast,
+            intent: DSHToolIntent(summary: "定位分片请求丢失鉴权头的位置", source: "argument")
+        )
+        let presentation = ToolIntentPresenter.present(activity)
+        XCTAssertEqual(presentation.title, "定位分片请求丢失鉴权头的位置")
+        XCTAssertEqual(presentation.purposeSource, "argument")
+        XCTAssertTrue(presentation.operation.contains("migu.py"))
+        activity.intent = DSHToolIntent(summary: "检查重试分支的鉴权传递", source: "argument")
+        XCTAssertEqual(ToolIntentPresenter.present(activity).title, "检查重试分支的鉴权传递")
+    }
+
+    func testNestedContentCannotBecomeAnIntentAndTerminalRetainsActualCommand() {
+        let nested = DSHToolActivity(
+            id: "nested", callId: "c", sessionId: "s", turnId: "t",
+            toolName: "write", phase: "completed",
+            arguments: #"{"path":"a.json","payload":{"purpose":"这是文档内容"}}"#,
+            result: "ok", timestamp: .distantPast
+        )
+        XCTAssertNil(ToolIntentPresenter.present(nested).purpose)
+        let terminal = DSHToolActivity(
+            id: "terminal", callId: "c2", sessionId: "s", turnId: "t",
+            toolName: "terminal_exec", phase: "completed",
+            arguments: #"{"purpose":"检查播放地址的语法","command":"python -m py_compile migu.py"}"#,
+            result: "ok", timestamp: .distantPast
+        )
+        let presentation = ToolIntentPresenter.present(terminal)
+        XCTAssertEqual(presentation.title, "检查播放地址的语法")
+        XCTAssertTrue(presentation.operation.contains("py_compile"))
+    }
+
+    func testDifferentPurposeOrParentDoesNotMergeConsecutiveReads() {
+        let first = DSHToolActivity(
+            id: "first", callId: "c1", sessionId: "s", turnId: "t",
+            toolName: "read", phase: "completed", arguments: "{}", result: "ok",
+            fileSummary: "files/a.py", timestamp: .distantPast,
+            intent: DSHToolIntent(summary: "检查鉴权传递", source: "argument"), parentCallId: "parent-a"
+        )
+        var second = first
+        second.intent = DSHToolIntent(summary: "检查错误处理", source: "argument")
+        XCTAssertEqual(ToolIntentPresenter.cluster([first, second]).count, 2)
+        second.intent = first.intent
+        second.parentCallId = "parent-b"
+        XCTAssertEqual(ToolIntentPresenter.cluster([first, second]).count, 2)
+    }
+
+    func testIntentDecoderRejectsUnknownVersionsAndSources() {
+        XCTAssertNil(DSHToolIntent.decode(["version": 2, "summary": "检查配置", "source": "argument"]))
+        XCTAssertNil(DSHToolIntent.decode(["version": 1, "summary": "检查配置", "source": "inferred"]))
+        XCTAssertEqual(DSHToolIntent.decode(["version": 1, "summary": "检查配置", "source": "argument"])?.summary, "检查配置")
+    }
+
+    func testActionOnlyFileLabelsDoNotBecomeTaskPurposes() {
+        for purpose in ["读取 migu.py", "读取并分析 migu.py", "Read the file migu.py", "运行 Python 脚本"] {
+            let arguments = String(data: try! JSONSerialization.data(withJSONObject: ["purpose": purpose, "path": "migu.py"]), encoding: .utf8)!
+            let activity = DSHToolActivity(id: UUID().uuidString, callId: "c", sessionId: "s", turnId: "t",
+                                           toolName: "read", phase: "completed", arguments: arguments,
+                                           result: "ok", timestamp: .distantPast)
+            XCTAssertNil(ToolIntentPresenter.present(activity).purpose, purpose)
+        }
+    }
+
+    func testMixedToolGroupDoesNotUseTheFirstTaskAsItsSharedPurpose() {
+        let first = DSHToolActivity(id: "first", callId: "c1", sessionId: "s", turnId: "t",
+                                   toolName: "read", phase: "completed", arguments: "{}", result: "ok",
+                                   timestamp: .distantPast, intent: DSHToolIntent(summary: "定位鉴权头丢失位置", source: "argument"))
+        var second = first
+        second.intent = DSHToolIntent(summary: "检查重试条件", source: "argument")
+        XCTAssertEqual(ToolIntentPresenter.groupSummary([first, second]), "2 项工具操作 · 展开查看各步用途")
+        second.intent = first.intent
+        XCTAssertEqual(ToolIntentPresenter.groupSummary([first, second]), "定位鉴权头丢失位置 · 2 步")
+    }
+
+    func testPresentationRevisionInvalidatesOnMutationButDoesNotChangeActivityEquality() {
+        let first = DSHToolActivity(id: "revision", callId: "c", sessionId: "s", turnId: "t",
+                                   toolName: "read", phase: "completed", arguments: "{}", result: "ok",
+                                   fileSummary: "a.py", timestamp: .distantPast)
+        var changed = first
+        let revision = changed.presentationRevision
+        _ = ToolIntentPresenter.present(changed)
+        _ = ToolIntentPresenter.present(changed)
+        XCTAssertEqual(changed.presentationRevision, revision)
+        changed.fileSummary = "b.py"
+        XCTAssertNotEqual(changed.presentationRevision, revision)
+        XCTAssertEqual(ToolIntentPresenter.present(changed).targetPill, "b.py")
+        changed.fileSummary = "a.py"
+        XCTAssertEqual(first, changed, "cache revision must not trigger transcript changes for equal durable records")
+    }
+
+    func testParentTaskMetadataAndDiagnosticsRemainAvailableWithoutTaskTextInCounters() {
+        let parent = DSHToolParent.decode(["activityId": "dsh-tool-12", "summary": "定位鉴权头丢失位置"])
+        XCTAssertEqual(parent?.activityId, "dsh-tool-12")
+        XCTAssertEqual(parent?.summary, "定位鉴权头丢失位置")
+        XCTAssertNil(DSHToolParent.decode(["activityId": "unknown", "summary": "text"]))
+        let stats = ToolIntentDiagnosticSummary.decode(["total": 4, "supplied": 2, "missing": 1,
+                                                       "generic": 1, "averageParseMs": 0.5, "maxParseMs": 1.0])
+        XCTAssertEqual(stats?.total, 4)
+        XCTAssertEqual(stats?.averageParseMs, 0.5)
+    }
+
 }

@@ -1,15 +1,18 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { ChatToolCalls, chatToolID, chatToolOutcome } from '../runtime/chat-tool-outcome.mjs'
+import { ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolParentLinks } from '../runtime/chat-tool-outcome.mjs'
 
 const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
 const start = entry.indexOf('const PTC_TOOL_PAIR_WINDOW')
 const stop = entry.indexOf('async function approvalEventsForHistoryPage(', start)
+const toolActivityArguments = new Function('excerpt',
+  entry.slice(entry.indexOf('function toolActivityArguments('), start) + '\nreturn toolActivityArguments;',
+)(value => (typeof value === 'string' ? value : JSON.stringify(value ?? {})).slice(0, 2400))
 const { eventToolActivities, eventApprovalAudits, PTCToolCalls } = new Function(
-  'ChatToolCalls', 'chatToolID', 'chatToolOutcome', 'fileActivitySummary', 'excerpt', 'toolResultText',
+  'ChatToolCalls', 'chatToolID', 'chatToolOutcome', 'fileActivitySummary', 'excerpt', 'toolResultText', 'toolIntentMetadata', 'toolActivityArguments', 'ToolParentLinks',
   entry.slice(start, stop) + '\nreturn { eventToolActivities, eventApprovalAudits, PTCToolCalls };',
-)(ChatToolCalls, chatToolID, chatToolOutcome, () => undefined, () => '', () => '')
+)(ChatToolCalls, chatToolID, chatToolOutcome, () => undefined, () => '', () => '', toolIntentMetadata, toolActivityArguments, ToolParentLinks)
 
 const begin = { type: 'turn/start', seq: 0, time: 100 }
 const call = (seq, time, callId) => ({ type: 'tool/call', seq, time, data: { callId, turn: 1, step: 0, name: 'fixture-read' } })
@@ -108,8 +111,8 @@ test('PTC tool detail resolves a bounded canonical start and still accepts old r
   const from = entry.indexOf("rpc.handle('session.history.tool',")
   const to = entry.indexOf("rpc.handle('session.history.markdown',", from)
   new Function('rpc', 'runtime', 'nativeHistorySessionId', 'PTCToolCalls', 'PTC_TOOL_PAIR_WINDOW',
-    'chatToolID', 'chatToolOutcome', 'pagedHistoryToolPayload', 'fullToolResultText', entry.slice(from, to))(
-    rpc, runtime, id => id, PTCToolCalls, 500, chatToolID, chatToolOutcome, value => value, () => 'fixture result',
+    'chatToolID', 'chatToolOutcome', 'pagedHistoryToolPayload', 'fullToolResultText', 'toolIntentMetadata', entry.slice(from, to))(
+    rpc, runtime, id => id, PTCToolCalls, 500, chatToolID, chatToolOutcome, value => value, () => 'fixture result', toolIntentMetadata,
   )
   const fetch = handlers.get('session.history.tool')
   for (const sequence of [1, 2]) {
@@ -129,4 +132,29 @@ test('a PTC approval decorates its exact dispatch start, not its parent or a col
   assert.equal(audit.toolActivityId, 'dsh-tool-2')
   const [collision] = eventApprovalAudits([begin, call(1, 120, 'parent:ptc:1'), sub, pending, settled], 'fixture')
   assert.equal(collision.toolActivityId, undefined)
+})
+
+
+test('history replay preserves task metadata independently of clipped argument payloads', () => {
+  const invocation = call(1, 100, 'late-intent')
+  invocation.data.name = 'python_exec'
+  invocation.data.arguments = JSON.stringify({ code: 'x'.repeat(30_000), purpose: '核对鉴权头传递' })
+  const [row] = eventToolActivities([begin, invocation, result(2, 200, 'late-intent', 1)], 'fixture')
+  assert.equal(row.intent.summary, '核对鉴权头传递')
+  assert.equal(row.intent.source, 'argument')
+  const compact = JSON.parse(JSON.stringify({ ...row, arguments: row.arguments.slice(0, 10), result: '' }))
+  assert.equal(compact.intent.summary, row.intent.summary)
+  assert.equal(compact.id, 'dsh-tool-1')
+})
+
+test('paged PTC replay keeps the exact parent purpose without inheriting it as the child purpose', () => {
+  const parent = {type:'tool/call',seq:1,time:101,data:{turn:1,step:0,callId:'root',name:'run_code',arguments:JSON.stringify({description:'定位鉴权传递路径'})}}
+  const child = {type:'tool/ptc-dispatch-start',seq:2,time:102,data:{rootCallId:'root',parentCallId:'root',subCallId:'child',name:'read',arguments:{path:'a.py'}}}
+  const rows = eventToolActivities([begin,parent,child], 'fixture', Infinity, 30, 2)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].parentTask.activityId, 'dsh-tool-1')
+  assert.equal(rows[0].parentTask.summary, '定位鉴权传递路径')
+  assert.equal(rows[0].intent, undefined, 'parent context is not the child declaration')
+  const [orphan] = eventToolActivities([child], 'fixture')
+  assert.equal(orphan.parentTask, undefined, 'a parent outside loaded context stays unknown')
 })

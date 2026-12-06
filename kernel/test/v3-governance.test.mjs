@@ -76,7 +76,9 @@ test('v3 governance: dsh-ios-entry.mjs enforces Memory Freeze, empty-output norm
   assert.match(source, /runtime\.health/, 'Missing runtime.health RPC')
   assert.match(source, /flush\(\{\s*truncate:\s*true\s*\}\)/, 'Missing WAL TRUNCATE flush on agent.suspend')
   assert.match(source, /export function flattenToolSchema/, 'Missing exported flattenToolSchema')
-  assert.match(source, /模型返回空响应/, 'Missing empty-output normalization')
+  assert.match(source, /if \(!hasFinalText\) \{\s*status = 'incomplete'/, 'Missing final-output normalization')
+  assert.match(source, /lastAssistantRow\.incomplete = true/, 'Reasoning-only output must remain visibly incomplete')
+  assert.match(source, /本轮没有生成最终答复/, 'Missing recovery feedback when no answer was produced')
 })
 
 test('v3 governance: sqlite-session-persistence.mjs supports WAL TRUNCATE checkpoint mode and iOS memory pragmas', () => {

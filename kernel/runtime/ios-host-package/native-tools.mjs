@@ -296,6 +296,7 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
       maxActive: runtime?.liveConfig?.subagentMaxActive ?? 3,
     },
     toolCount,
+    toolIntent: runtime?.toolIntentDiagnostics?.snapshot?.() ?? null,
     skills: {
       count: mergedSkillNames.length,
       registeredCount: skillNames.length,
@@ -428,7 +429,7 @@ function apply(context) {
     defineTool({
       ...common, name: 'js_eval',
       description: 'Evaluate a short calculation or data transform in the iOS JavaScript sandbox. No filesystem, network, or process access.',
-      parameters: { script: { type: 'string', required: true, description: 'JavaScript expression or short script.' } }, timeoutMs: 5_000,
+      parameters: { purpose: { type: 'string', description: 'Briefly explain the task goal for this calculation in the user language.' }, script: { type: 'string', required: true, description: 'JavaScript expression or short script.' } }, timeoutMs: 5_000,
       execute: (args, exec) => bridge('js_eval', args, exec),
     }),
     defineTool({
@@ -520,6 +521,7 @@ function apply(context) {
       ...common, name: 'terminal_session',
       description: 'Manage a persistent, stateful ARM64 Alpine Linux PTY shell session across turns (POSIX TZ synced, `/workspace/bin` on `PATH`, `/dev/fd` & `/dev/shm` ready). Actions: "open" (returns terminalId), "exec" (non-interactive command with </dev/null), "send" (raw stdin e.g. "y\\n" or "\\u0003"), "read" (drain output), "close", "close_all" (reclaim all PTY slots), "status" (live active/max PTY slots), "list", "apk_install" (iOS host downloads Alpine v3.23 aarch64 packages + deps into `/workspace/.apk-cache/` and installs them offline in iSH via `apk add --no-network`).',
       parameters: {
+        purpose: { type: 'string', description: 'Briefly explain why this operation is needed for the current user task.' },
         action: { type: 'string', required: true, enum: ['open', 'exec', 'send', 'read', 'close', 'close_all', 'status', 'list', 'apk_install'], description: 'Session lifecycle or offline toolbox action.' },
         terminalId: { type: 'string', description: 'Target terminalId returned by action="open" (required for exec/send/read/close).' },
         command: { type: 'string', description: 'Shell command to run when action="exec".' },

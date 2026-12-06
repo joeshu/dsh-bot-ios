@@ -322,7 +322,7 @@ struct ChatTrajectoryView: View {
     }
 
     private func stepTitle(_ item: DSHToolActivity) -> some View {
-        Text(item.displayLabel)
+        Text(ToolIntentPresenter.present(item).title)
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)

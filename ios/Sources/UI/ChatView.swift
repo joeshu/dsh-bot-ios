@@ -1238,16 +1238,10 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: DS.Space.xs) {
+            LazyVStack(alignment: .leading, spacing: DS.Space.xxs) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
-                ChatSessionMetricsStrip(
-                    stream: host.liveStream(for: activeSessionId),
-                    metrics: host.telemetryBySession[activeSessionId],
-                    running: host.isSessionStreaming(activeSessionId),
-                    onOpen: { activeSheet = .statistics }
-                )
                 Color.clear.frame(height: 1).id("chat_bottom")
                     .background {
                         GeometryReader { tail in
@@ -1257,7 +1251,8 @@ public struct ChatView: View {
                         }
                     }
             }
-            .padding()
+            .padding(.horizontal, DS.Space.s12)
+            .padding(.vertical, DS.Space.xxs)
             .background(ChatScrollPositionProbe(controller: scrollPosition))
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -1578,6 +1573,12 @@ public struct ChatView: View {
     @ViewBuilder
     private func conversationTranscriptSection(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let ownerSession = activeSessionId
+        let locateToolParent: (String) -> Void = { parentID in
+            guard activeSessionId == ownerSession, !isLocked,
+                  let entry = ChatProcessEntry.entries(in: timeline).first(where: { $0.id == "tool-" + parentID }) else { return }
+            ChatPresentationState.shared.setExpanded(true, session: ownerSession, item: parentID)
+            locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
+        }
         ForEach(timeline.rows) { row in
             switch row {
             case .message(let msg):
@@ -1649,6 +1650,7 @@ public struct ChatView: View {
                 DSHApprovalAuditCard(audit: audit).id(audit.id)
             }
         }
+        .environment(\.toolParentLocator, locateToolParent)
 
         if host.isSessionStreaming(activeSessionId) {
             let live = host.liveStream(for: activeSessionId)
@@ -1675,6 +1677,7 @@ public struct ChatView: View {
                 scrollToBottomIfFollowing(proxy: proxy)
             }
             .id("stream-\(ownerSession)-\(live.turnId ?? "active")")
+            .environment(\.toolParentLocator, locateToolParent)
         }
     }
 
@@ -2043,7 +2046,13 @@ public struct ChatView: View {
     private func messageRow(_ msg: ChatMessageItem, stepNumbers: [String: Int],
                             showsIdentity: Bool, showsReplyActions: Bool) -> some View {
         let isUser = msg.role == "user"
-        VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: DS.Space.xs) {
+        let reasoningOnlyTail = !isUser
+            && msg.id == sessionMessages.last?.id
+            && !host.isSessionStreaming(activeSessionId)
+            && msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !msg.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let needsContinuation = (msg.incomplete == true || reasoningOnlyTail) && msg.retried != true
+        VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: DS.Space.xxs) {
             if isUser {
                 HStack(spacing: DS.Space.xs) {
                     Text("你")
@@ -2057,15 +2066,19 @@ public struct ChatView: View {
                 ChatAssistantIdentity(name: liveBot.name, timestamp: msg.timestamp)
             }
 
-            if msg.incomplete == true && msg.retried != true {
+            if needsContinuation {
                 HStack(spacing: DS.Space.s8) {
-                    DSStatusBadge("回复未完成", color: DS.Color.statusWarning, icon: "exclamationmark.circle")
+                    DSStatusBadge(
+                        reasoningOnlyTail ? "思考结束 · 未生成答复" : "回复未完成",
+                        color: DS.Color.statusWarning,
+                        icon: "exclamationmark.circle"
+                    )
                     if !isUser && !host.isSessionStreaming(activeSessionId) && msg.id == sessionMessages.last?.id {
                         Button {
                             DSHaptics.impact(.soft)
                             fillContinuationPrompt(after: msg)
                         } label: {
-                            Label("填入续写提示", systemImage: "play.circle.fill")
+                            Label(reasoningOnlyTail ? "续写答复" : "填入续写提示", systemImage: "play.circle.fill")
                                 .dsFont(.captionSemibold)
                         }
                         .buttonStyle(.bordered)
@@ -2178,7 +2191,7 @@ public struct ChatView: View {
                     }
                 }
                 .padding(.horizontal, isUser ? (host.useBubbleLayout ? 14 : 4) : 0)
-                .padding(.vertical, isUser ? (host.useBubbleLayout ? 11 : 4) : 0)
+                .padding(.vertical, isUser ? (host.useBubbleLayout ? 6 : 2) : 0)
                 .background(
                     host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.14) : Color.clear
                 )
@@ -2219,7 +2232,7 @@ public struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: isUser && host.useBubbleLayout ? .trailing : .leading)
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .background {
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                 .fill(searchResultMessageID == msg.id ? DS.Color.accent.opacity(0.10) : .clear)
@@ -2235,7 +2248,7 @@ public struct ChatView: View {
     @ViewBuilder
     private func messageBody(_ message: ChatMessageItem, isUser: Bool, stepNumbers: [String: Int]) -> some View {
         if !isUser, let slices = message.assistantSlices() {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: DS.Space.xxs) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {

@@ -36,7 +36,7 @@ import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { capabilityCatalogPage } from './capability-catalog.mjs'
-import { ChatToolCalls, chatToolID, chatToolOutcome } from './chat-tool-outcome.mjs'
+import { ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
 import { ToolSearchEngine, buildDeferredDeclarations } from './tool-search.mjs'
@@ -174,6 +174,7 @@ function workerWire() {
 const wire = workerData?.supervised ? workerWire() : new net.Socket({ fd: IPC_FD, readable: true, writable: true })
 const rpc = new IPCRpcEndpoint(wire)
 const runtime = {
+  toolIntentDiagnostics: new ToolIntentDiagnostics(),
   persistence: undefined,
   apiBaseURL: API_BASE,
   providerBaseURL: undefined,
@@ -457,7 +458,7 @@ function eventMessages(events, botId, retried = retriedAttemptSequences(events))
 }
 
 function fileActivitySummary(toolName, rawArguments) {
-  if (!['write', 'edit', 'apply_patch', 'patch', 'delete'].includes(toolName)) return undefined
+  if (!['read', 'workspace_read', 'workspace_write', 'workspace_edit', 'write', 'edit', 'apply_patch', 'patch', 'delete'].includes(toolName)) return undefined
   let args = rawArguments
   if (typeof rawArguments === 'string') {
     try { args = JSON.parse(rawArguments) } catch { return toolName === 'apply_patch' || toolName === 'patch' ? '多文件 patch' : undefined }
@@ -465,7 +466,7 @@ function fileActivitySummary(toolName, rawArguments) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
   const path = typeof args.file_path === 'string' ? args.file_path : typeof args.path === 'string' ? args.path : undefined
   if (path) return path.slice(0, 800)
-  const patch = typeof args.patch === 'string' ? args.patch : typeof args.patch_text === 'string' ? args.patch_text : ''
+  const patch = typeof args.patch === 'string' ? args.patch : typeof args.patch_text === 'string' ? args.patch_text : typeof args.input === 'string' ? args.input : ''
   const paths = patch.split(/\r?\n/).flatMap((line) => {
     for (const prefix of ['*** Add File: ', '*** Update File: ', '*** Delete File: ']) {
       if (line.startsWith(prefix)) return [line.slice(prefix.length).slice(0, 800)]
@@ -474,6 +475,21 @@ function fileActivitySummary(toolName, rawArguments) {
   })
   return paths.length > 0 ? `${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ' …' : ''}`
     : toolName === 'apply_patch' || toolName === 'patch' ? '多文件 patch' : undefined
+}
+
+// Keep explicit intent ahead of large scripts in bounded UI previews. Full
+// arguments remain unchanged in the canonical session log and detail endpoint.
+function toolActivityArguments(raw) {
+  let args = raw
+  if (typeof raw === 'string') {
+    try { args = JSON.parse(raw) } catch { return excerpt(raw) }
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return excerpt(raw)
+  const purpose = typeof args.purpose === 'string' ? args.purpose : undefined
+  const description = typeof args.description === 'string' ? args.description : undefined
+  const { purpose: _purpose, description: _description, ...rest } = args
+  return excerpt({ ...(purpose ? { purpose: purpose.slice(0, 160) } : {}),
+    ...(description ? { description: description.slice(0, 160) } : {}), ...rest })
 }
 
 const PTC_TOOL_PAIR_WINDOW = 500
@@ -528,8 +544,11 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
   const activities = new Map()
   const calls = new ChatToolCalls()
   const ptc = new PTCToolCalls()
+  const parentLinks = new ToolParentLinks()
   for (const event of events) {
     const data = event?.data
+    const parentTask = parentLinks.resolve(data)
+    parentLinks.note(event)
     const ptcStart = ptc.note(event)
     if (event?.type === 'tool/ptc-dispatch-start' || event?.type === 'tool/ptc-dispatch') {
       const parentCallId = String(data?.parentCallId ?? '')
@@ -549,7 +568,9 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
         toolName: String(data?.name ?? 'DSH tool'),
         fileSummary: fileActivitySummary(String(data?.name ?? ''), source.data?.arguments),
         phase: isStart ? 'unknown' : chatToolOutcome(data, String(data?.name ?? '')),
-        arguments: excerpt(source.data?.arguments),
+        intent: toolIntentMetadata(source.data?.arguments, String(data?.name ?? '')),
+        parentCallId, parentTask,
+        arguments: toolActivityArguments(source.data?.arguments),
         result: isStart ? '工具结果未写入历史；这次调用可能在执行期间中断。'
           : toolResultText({ content: data?.content, isError: data?.isError === true }, data?.error),
         timestamp: startedAt ?? finishedAt ?? 0,
@@ -572,7 +593,8 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
         id, callId, sessionId: botId, turnId: `dsh-history-${turn}`,
         toolName: String(data?.name ?? 'DSH tool'), phase: 'unknown',
         fileSummary: fileActivitySummary(String(data?.name ?? ''), data?.arguments),
-        arguments: excerpt(data?.arguments), result: '工具结果未写入历史；这次调用可能在执行期间中断。',
+        intent: toolIntentMetadata(data?.arguments, String(data?.name ?? '')),
+        arguments: toolActivityArguments(data?.arguments), result: '工具结果未写入历史；这次调用可能在执行期间中断。',
         timestamp: Number.isSafeInteger(event.time) ? event.time : 0,
         startedAt: Number.isSafeInteger(event.time) ? event.time : undefined,
         sequence: Number.isSafeInteger(event.seq) ? event.seq : 0,
@@ -1167,7 +1189,8 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           order: 840,
           text: [
             '## Local Execution Engine Routing (Shared Workspace: `files/`)',
-            '- **Execution intent**: For Python, JavaScript and terminal calls, provide a brief concrete task and target in the user language using `purpose` before `code`/`command` when supported. For `run_code` (which has a fixed schema), put `# purpose: <task and target>` as the first Python line. Describe the intended action; never claim validation success before the result.',
+            '- **Workspace file intent**: For every `read`, `write`, `edit`, and `apply_patch` call, fill the `purpose` field with one short, concrete explanation in the user’s language: why this exact file or range is relevant to the requested task and what the operation will establish or change. Name the task goal, not just “read file” or “write code”. Keep read-only inspection distinct from edits; do not claim an edit or check succeeded before its result. Use a concise factual label when intent is unavailable; do not interrupt execution to request a display label.',
+            '- **Execution intent**: For Python, JavaScript and terminal calls, provide a brief concrete task and target in the user language using `purpose` before `code`/`command` when supported. For `run_code`, use its existing `description` field for the concrete task purpose. Describe the intended action; never claim validation success before the result.',
             '- **`js_eval`**: Ultra-fast zero-IO QuickJS (16 MiB, 2s) for tiny math/regex/JSON snippets (supports expressions & top-level `return`).',
             '- **`node_exec` / `node_job_start`**: Isolated Node.js 24 Worker (~64–99 MB V8 JS heap limit, off-heap Buffers separate, ESM + native TypeScript `language:"ts"`, no `require()` or `WebAssembly`, `openSQLite()` via `node:sqlite`, WebCrypto, scoped `workspace` API on `files/`: `read`/`readText`/`readBytes`/`readJSON`/`write`/`writeText`/`writeBytes`/`writeJSON`/`append`/`stat`/`list`/`exists`/`mkdir`/`remove`). Prefer for CSV/JSON/SQLite analysis and generating interactive HTML/SVG charts into `files/`.',
             '- **`python_exec` / `python_job_start` / `python_pkg`**: Native CPython 3.15 (Route C) with cwd=`files/` (`os.getcwd()` / `os.environ["WORKSPACE"]`), pre-installed `import dsbot_toolkit as dt` (`dt.http_request`, `dt.http_head`, `dt.dir_probe`, `dt.dns_resolve`, `dt.tcp_probe`, `dt.resolve_path`, `dt.local_time`), AST final-expression auto-printing, stateful REPL (`stateful:true` default, `reset:true` to clear), pure-Python wheels via `python_pkg`, and **host outbound TCP/HTTP/HTTPS** (the toolkit requires certificate verification and reports structured error categories). API keys are intentionally NOT injected into Python `os.environ` for secret isolation.',
@@ -1250,13 +1273,19 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         reasoningDisposer = agentCtx.systemPrompt.section({
           name: 'dsbot-ios-reasoning-effort',
           order: 870,
-          text: '推理等级：低（快速模式）。请保持思考精炼，直接给出清晰结论与可执行步骤。',
+          text: '推理等级：低（快速模式）。请保持思考精炼，直接给出清晰结论与可执行步骤；完成后必须输出面向用户的最终答复。',
+        })
+      } else if (normalized === 'medium') {
+        reasoningDisposer = agentCtx.systemPrompt.section({
+          name: 'dsbot-ios-reasoning-effort',
+          order: 870,
+          text: '推理等级：中（均衡模式）。完成必要分析后，必须给出面向用户的最终答复；不要以思考过程代替答复。',
         })
       } else if (normalized === 'high') {
         reasoningDisposer = agentCtx.systemPrompt.section({
           name: 'dsbot-ios-reasoning-effort',
           order: 870,
-          text: '推理等级：高（深度模式）。请在回答与工具调用前充分推演边界条件、依赖与潜在风险，确保方案严谨完整。',
+          text: '推理等级：高（深度模式）。请检查关键边界、依赖与风险，并保持推演相关、适度；分析完成后必须给出面向用户的最终答复。',
         })
       }
     }
@@ -1454,19 +1483,6 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       if (!turn) return 0
       return deltaRelay.flush(turn.turnId, forceFinal)
     }
-    function extractPartialToolPreview(raw) {
-      if (!raw || typeof raw !== 'string') return ''
-      const match = raw.match(/"(?:command|cmd|code|script|file_path|path|url|query|pattern|title|action)"\s*:\s*"((?:\\.|[^"\\]){1,90})/)
-      if (match && match[1]) {
-        return match[1]
-          .replace(/\\n/g, ' ')
-          .replace(/\\t/g, ' ')
-          .replace(/\\"/g, '"')
-          .replace(/\\\\/g, '\\')
-          .trim()
-      }
-      return ''
-    }
     // The official loop can retry its current model step only while this waterfall is open.
     agentCtx.on('agent/request-error', async ({ agent, failure, signal, turn, step }, next) => {
       const downstream = await next()
@@ -1498,15 +1514,17 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         rpc.notify('chat.retryAvailable', { sessionId: botId, turnId: active.turnId, requestId })
       })
     })
+    const toolDrafts = new ToolDraftTracker()
     agentCtx.on('agent/assistant-stream', ({ frame }) => {
-      if (frame?.type !== 'chunk') return
+      if (frame?.type !== 'chunk') {
+        if (frame?.type === 'start' || frame?.type === 'end') toolDrafts.clear(frame.revision)
+        return
+      }
       const active = runtime.activeTurns.get(id)
       if (!active || active.done) return
       active.flushDelta = flushPendingDeltas
       const chunk = frame.chunk
       if (chunk.type === 'text-delta' && chunk.text) {
-        active.draftToolName = ''
-        active.draftToolArgs = ''
         const separator = active.needsParagraphBreak && !chunk.text.startsWith('\n') ? '\n\n' : ''
         active.needsParagraphBreak = false
         active.hasStreamedContentInStep = true
@@ -1519,26 +1537,10 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         || chunk.type === 'tool-input-delta'
         || chunk.type === 'tool-call-delta'
       ) {
-        const name = String(chunk.toolName ?? chunk.name ?? active.draftToolName ?? '').trim()
-        if (name) active.draftToolName = name
-        const deltaText = String(chunk.inputTextDelta ?? chunk.argsTextDelta ?? chunk.delta ?? chunk.text ?? '')
-        if (deltaText) {
-          active.draftToolArgs = ((active.draftToolArgs ?? '') + deltaText).slice(0, 1024)
-        }
-        const now = Date.now()
-        const isStart = chunk.type === 'tool-input-start' || chunk.type === 'tool-call-streaming-start'
-        if (isStart) {
+        const draft = toolDrafts.push(frame)
+        if (draft) {
           flushPendingDeltas()
-        }
-        if (active.draftToolName && (isStart || now - (active.lastToolDraftNotifiedAt ?? 0) >= 120)) {
-          active.lastToolDraftNotifiedAt = now
-          rpc.notify('chat.tool_draft', {
-            sessionId: botId,
-            turnId: active.turnId,
-            toolName: active.draftToolName,
-            argChars: (active.draftToolArgs ?? '').length,
-            preview: extractPartialToolPreview(active.draftToolArgs ?? ''),
-          })
+          rpc.notify('chat.tool_draft', { sessionId: botId, turnId: active.turnId, ...draft })
         }
         return
       } else {
@@ -1574,6 +1576,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
     const approvalToolsById = new Map()
     const approvalToolLocator = new ApprovalToolLocator(true)
     const livePTC = new PTCToolCalls()
+    const liveParentLinks = new ToolParentLinks()
     agentCtx.on('session/event', (session, event) => {
       if (session?.id !== id) return
       const active = runtime.activeTurns.get(id)
@@ -1608,15 +1611,17 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           }
         }
       }
+      const parentTask = liveParentLinks.resolve(event.data)
+      liveParentLinks.note(event)
       approvalToolLocator.note(event)
       const ptcStart = livePTC.note(event)
       if (event?.type === 'turn/end') {
+        toolDrafts.clear()
         liveToolCalls.clear()
         approvalToolsById.clear()
       }
       if (event?.type === 'tool/call') {
-        active.draftToolName = ''
-        active.draftToolArgs = ''
+        toolDrafts.complete(event.data?.callId)
         if (active.hasStreamedContentInStep) {
           active.needsParagraphBreak = true
           active.hasStreamedContentInStep = false
@@ -1654,14 +1659,17 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         const source = ptcStart ?? event
         const startedAt = (ptcStart || isStart) && Number.isSafeInteger(source.time) ? source.time : undefined
         const finishedAt = !isStart && Number.isSafeInteger(event.time) ? event.time : undefined
+        if (isStart) runtime.toolIntentDiagnostics.recordParentLink(Boolean(parentTask))
         rpc.notify('dsh.tool.event', {
           sessionId: botId, turnId: active.turnId, callId,
           activityId: chatToolID(source.seq),
-          parentCallId,
+          parentCallId, parentTask,
           toolName: String(data.name ?? 'DSH tool'),
           fileSummary: fileActivitySummary(String(data.name ?? ''), source.data?.arguments),
           phase: isStart ? 'started' : chatToolOutcome(data, String(data?.name ?? '')),
-          arguments: excerpt(source.data?.arguments),
+          intent: isStart ? runtime.toolIntentDiagnostics.record(source.data?.arguments, String(data?.name ?? ''))
+            : toolIntentMetadata(source.data?.arguments, String(data?.name ?? '')),
+          arguments: toolActivityArguments(source.data?.arguments),
           ...(!isStart ? { result: toolResultText({ content: data.content, isError: data.isError === true }, data.error) } : {}),
           timestamp: startedAt ?? finishedAt, startedAt, finishedAt,
           durationMs: startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt
@@ -1680,7 +1688,8 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         rpc.notify('dsh.tool.event', {
           sessionId: botId, turnId: active.turnId, callId, toolName,
           activityId: chatToolID(event.seq), callSequence: event.seq,
-          phase: 'started', arguments: excerpt(event.data?.arguments),
+          phase: 'started', intent: runtime.toolIntentDiagnostics.record(event.data?.arguments, toolName),
+          arguments: toolActivityArguments(event.data?.arguments),
           fileSummary: fileActivitySummary(toolName, event.data?.arguments),
           timestamp: event.time, startedAt: event.time, sequence: event.seq,
         })
@@ -1700,12 +1709,16 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         activityId: call ? chatToolID(call.seq) : chatToolID(event.seq, { orphan: true }),
         ...(call ? { callSequence: call.seq } : {}),
         phase: chatToolOutcome(event.data, toolName),
+        intent: toolIntentMetadata(call?.data?.arguments, toolName),
+        fileSummary: fileActivitySummary(toolName, call?.data?.arguments),
         result: toolResultText(message, event.data?.error),
         timestamp: startedAt ?? event.time, startedAt, finishedAt: event.time, sequence: event.seq,
         ...(durationMs !== undefined ? { durationMs } : {}),
       })
     })
     agentCtx.effect(() => () => {
+      toolDrafts.clear()
+      liveParentLinks.clear()
       deltaRelay.discard()
       personaDisposer?.(); redteamPromptDisposer?.(); toolRestriction?.(); toolGuard?.(); redteamPreExecuteDisposer?.()
     }, 'dsbot-ios.persona')
@@ -3087,6 +3100,7 @@ rpc.handle('privacy.clear', async ({ scope = 'all', confirmPhrase = '' } = {}) =
 
 // Batch 3 Feature 2: Diagnostics Dashboard RPCs
 rpc.handle('diagnostics.snapshot', async () => ({
+  toolIntent: runtime.toolIntentDiagnostics.snapshot(),
   engines: batch3Diagnostics.getEngineHealthSnapshot(),
   memorySeries: batch3Diagnostics.getMemorySeries(60),
   toolRanking: batch3Diagnostics.getToolLatencyRanking(15),
@@ -3525,7 +3539,7 @@ async function startTurn(params, preparation) {
   }
   const rawEffort = typeof params.reasoningEffort === 'string' ? params.reasoningEffort : 'medium'
   const requestedEffort = ['low', 'medium', 'high'].includes(rawEffort) ? rawEffort : 'medium'
-  const dshReasoningEffort = rawEffort === 'low' ? 'low' : (rawEffort === 'max' ? 'max' : 'high')
+  const dshReasoningEffort = requestedEffort
   const disabledTools = Array.isArray(params.disabledTools) ? params.disabledTools.map(String).filter(Boolean) : []
   const options = {
     provider: 'deepseek-official',
@@ -3702,17 +3716,20 @@ async function startTurn(params, preparation) {
         status = reason?.kind === 'aborted' ? 'aborted' : reason?.kind === 'error' ? 'error' : 'incomplete'
         if (typeof reason?.error?.message === 'string') error = reason.error.message
       } else {
-        const hasAssistantOutput = turnEvents.some((event) => {
-          if (event.type === 'assistant/message') {
-            const blocks = event.data?.message?.content
-            if (typeof blocks === 'string' && blocks.trim().length > 0) return true
-            if (Array.isArray(blocks) && blocks.some((b) => (b?.type === 'text' && b.text?.trim()) || (b?.type === 'thinking' && b.thinking?.trim()) || b?.type === 'tool_use')) return true
+        const finalAssistantEvent = turnEvents.findLast((event) => event.type === 'assistant/message')
+        const finalBlocks = finalAssistantEvent?.data?.message?.content
+        const hasFinalText = typeof finalBlocks === 'string'
+          ? finalBlocks.trim().length > 0
+          : Array.isArray(finalBlocks) && finalBlocks.some((block) =>
+            block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0)
+        if (!hasFinalText) {
+          status = 'incomplete'
+          const lastAssistantRow = persistedAssistantMessages.at(-1)
+          if (lastAssistantRow) {
+            lastAssistantRow.incomplete = true
+          } else {
+            error = '本轮没有生成最终答复，请点击“续写”继续。'
           }
-          return event.type === 'tool/call' || event.type === 'tool/result'
-        })
-        if (!hasAssistantOutput) {
-          status = 'error'
-          error = '模型返回空响应（0 输出），请重试或切换模型。'
         }
       }
       let inputTokens = 0
@@ -4426,6 +4443,8 @@ rpc.handle('session.history.tool', async ({ sessionId, sequence, argumentsFrom =
         callSequence: sequence,
         callId: subCallId,
         toolName: String(data.name ?? 'DSH tool'),
+        intent: toolIntentMetadata(data.arguments, String(data.name ?? '')),
+        parentCallId,
         arguments: typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments ?? {}),
         result: settled ? fullToolResultText({ content: result?.content, isError: result?.isError === true }, result?.error)
           : '工具结果未写入历史；这次调用可能在执行期间中断。',
@@ -4463,6 +4482,7 @@ rpc.handle('session.history.tool', async ({ sessionId, sequence, argumentsFrom =
       callSequence: sequence,
       callId,
       toolName: String(resultMessage?.source?.toolName ?? call.data?.name ?? 'DSH tool'),
+      intent: toolIntentMetadata(call.data?.arguments, String(call.data?.name ?? '')),
       arguments: args,
       result: resultText || (errorValue === undefined ? undefined : String(errorValue))
         || (resultMessage?.isError ? '工具调用失败。' : resultEvent ? '工具已完成。' : '工具结果未写入历史；这次调用可能在执行期间中断。'),
@@ -4620,7 +4640,7 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
       const after = end < to ? (await handle.read(end, to - end)).events : []
       // Keep the normal tool look-ahead's explicitly matched results and
       // add surrounding events solely to complete PTC call/turn association.
-      const contextType = (event) => ['turn/start', 'turn/end', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch'].includes(event.type)
+      const contextType = (event) => ['turn/start', 'turn/end', 'tool/call', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch'].includes(event.type)
       toolContext = [...before.filter(contextType), ...activityEvents, ...after.filter(contextType)]
         .sort((left, right) => left.seq - right.seq)
     }

@@ -117,6 +117,21 @@ def relax_loopback_cookie_samesite_for_ios_wkwebview(path):
     path.write_text(source.replace(needle, replacement, 1), encoding="utf-8")
 
 
+def add_file_tool_purpose(path):
+    """Extend original registrations, preserving their scope and validators."""
+    source = path.read_text(encoding="utf-8")
+    marker = "dsbot-file-purpose-v1"
+    if marker in source:
+        return
+    for name in ("read", "write", "edit", "apply_patch"):
+        pattern = r'(name: "' + name + r'",\s*description: [^\n]+\n\s*parameters: \{)'
+        field = '\n\t\t\tpurpose: { type: "string", description: "Explain why this operation is needed for the current user task; describe the intended change or question, not merely the file action." },'
+        source, count = re.subn(pattern, lambda m: m.group(1) + field, source)
+        if count != 1:
+            raise SystemExit(f"Unexpected {name} tool schema; review purpose compatibility patch")
+    path.write_text("// " + marker + "\n" + source, encoding="utf-8")
+
+
 def main():
     lockfile = SOURCE / "package-lock.json"
     node_modules = SOURCE / "node_modules"
@@ -146,6 +161,8 @@ def main():
     # (its profileContext lacks `overlayPaths`) and the entry now boots via
     # kernel/runtime/v4-profile-boot.mjs instead. The vendor dir stays in the
     # repo only as the reference the v4 boot's ports were taken from.
+    file_tool_module = DESTINATION / "node_modules" / "@deepseek-ai" / "dsh-tool-fs" / "lib" / "index.js"
+    add_file_tool_purpose(file_tool_module)
     profile_loader = DESTINATION / "node_modules" / "@deepseek-ai" / "dsh-app-boot" / "lib" / "index.js"
     add_ios_platform_to_official_profile_loader(profile_loader)
     # The SameSite session-cookie code moved upstream: in 0.2.3-alpha.2 it lives
@@ -173,6 +190,12 @@ def main():
             "replacedBecause": "vendored profileContext lacks overlayPaths required by installed dsh-app-boot readProfilePatches()",
             "license": "MIT",
             "desktopDependenciesExcluded": True,
+        },
+        "fileToolPurposePatch": {
+            "version": 1,
+            "package": f"@deepseek-ai/dsh-tool-fs@{DSH_VERSION}",
+            "sha256": digest(file_tool_module),
+            "tools": ["read", "write", "edit", "apply_patch"],
         },
         "iosPlatformLoaderPatch": {
             "package": f"@deepseek-ai/dsh-app-boot@{DSH_VERSION}",
