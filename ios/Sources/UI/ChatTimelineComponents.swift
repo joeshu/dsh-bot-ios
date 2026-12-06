@@ -765,17 +765,22 @@ struct ChatTimelineCompactTool: View {
 
     var body: some View {
         Button(action: onOpen) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: DS.Space.xs) {
-                    leadingContent
-                    Spacer(minLength: 6)
-                    trailingStatus
+            Group {
+                if !dynamicType.isAccessibilitySize {
+                    HStack(alignment: .center, spacing: DS.Space.xs) {
+                        leadingContent
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        trailingStatus
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        leadingContent
+                        trailingStatus
+                    }
+                    .padding(.vertical, 4)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    leadingContent
-                    trailingStatus
-                }
-                .padding(.vertical, 4)
             }
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
             .contentShape(Rectangle())
@@ -808,8 +813,14 @@ struct ChatTimelineCompactTool: View {
                 .foregroundStyle(execState == .failed ? DS.Color.statusDanger : DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
             if let target = intent.targetPill, !intent.title.contains(target) {
-                Text(target).font(DS.Font.metaMono).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
+                Text(target)
+                    .font(DS.Font.metaMono)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             }
         }
     }

@@ -38,7 +38,7 @@ extension ChatView {
                 }
             }
             .foregroundStyle(DS.Color.inkSecondary)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .frame(minHeight: 28)
             .background(DS.Color.surface, in: Capsule())
             .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
@@ -46,6 +46,7 @@ extension ChatView {
             .contentShape(Rectangle())
         }
         .buttonStyle(DSPressableButtonStyle())
+        .layoutPriority(1)
         .disabled(historyChangeInFlight.contains(activeSessionId))
         .accessibilityLabel("选择会话模型")
         .accessibilityValue(modelName)
@@ -67,7 +68,7 @@ extension ChatView {
                 }
             }
             .foregroundStyle(DS.Color.inkSecondary)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .frame(minHeight: 28)
             .background(DS.Color.surface, in: Capsule())
             .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
@@ -395,7 +396,7 @@ extension ChatView {
                             Text("命令").dsFont(.microBadge)
                         }
                         .foregroundStyle(DS.Color.accent)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .frame(minHeight: 28)
                         .background(DS.Color.accent.opacity(0.08), in: Capsule())
                         .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.18), lineWidth: DS.Border.hairline))
@@ -424,7 +425,7 @@ extension ChatView {
                             Text("计划").dsFont(.microBadge)
                         }
                         .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, 6)
                         .frame(minHeight: 28)
                         .background(isPlanMode ? DS.Color.accent : DS.Color.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
@@ -513,6 +514,7 @@ extension ChatView {
                                     attachments: names
                                 ) != nil {
                                     input = ""
+                                    actionStatus = ""
                                     attachedFiles.removeAll()
                                     if referencesBySession[activeSessionId]?.sourceSessionID == queuedReference { referencedBot = nil }
                                     DSHaptics.impact(.light)
@@ -597,6 +599,7 @@ extension ChatView {
                             let referenceID = referencesBySession[sessionId]?.sourceSessionID
                             let model = selectedModel
                             guard submittingSessionIDs.insert(sessionId).inserted else { return }
+                            actionStatus = ""
                             DSHaptics.impact(.light)
                             followsLiveOutput = true
                             Task {

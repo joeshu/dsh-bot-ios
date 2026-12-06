@@ -557,6 +557,23 @@ public struct DSHToolBurstCard: View, Equatable {
         ToolIntentPresenter.groupSummary(activities)
     }
 
+    private var compactBurstSubtitle: String? {
+        if let failed = activities.last(where: { $0.phase == "failed" }) {
+            let title = ToolIntentPresenter.present(failed).title
+            if let err = ToolCardPreviewSummary.result(failed), !err.isEmpty {
+                return "失败：\(title) · \(err)"
+            }
+            return "失败：\(title)"
+        }
+        let summary = compactToolSummary
+        if !summary.isEmpty && !summary.contains("展开查看各步用途") && summary != compactBurstTitle {
+            return summary
+        }
+        let pills = toolSummaryPills.prefix(3).map { $0.count > 1 ? "\($0.name) ×\($0.count)" : $0.name }
+        guard !pills.isEmpty else { return nil }
+        return pills.joined(separator: " · ")
+    }
+
     private var statusTint: Color {
         let stats = burstStats
         if stats.running != nil { return DS.Color.accent }
@@ -692,10 +709,10 @@ public struct DSHToolBurstCard: View, Equatable {
                         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
 
-                    if compact && !isExpanded && recentActionSteps.isEmpty && !compactToolSummary.isEmpty {
-                        Text(compactToolSummary)
+                    if compact && !isExpanded && recentActionSteps.isEmpty, let subtitle = compactBurstSubtitle {
+                        Text(subtitle)
                             .dsFont(.captionRegular)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .padding(.leading, 22)
