@@ -118,6 +118,7 @@ public struct ChatView: View {
     @State var installingChipIDs: Set<String> = []
     @State var isPlanMode = false
     @State var queueExpanded = false
+    @State var dismissedCancelledBannerSession: String? = nil
     @State var activeSectionTitle = ""
     @State var isPrivateUnlocked = false
     @State var historyError: String?
@@ -1315,8 +1316,10 @@ public struct ChatView: View {
                 return
             }
             guard !restoringReaderPosition, pendingReaderMessageID == nil else { return }
-            visibleReaderMessageID = candidate.id
-            ChatPublicReadingPositions.shared.remember(candidate.id, for: targetId, top: candidate.top)
+            if visibleReaderMessageID != candidate.id {
+                visibleReaderMessageID = candidate.id
+                ChatPublicReadingPositions.shared.remember(candidate.id, for: targetId, top: candidate.top)
+            }
         }
         .initialChatAnchor(
             searching: pendingSearchMessageID != nil
@@ -1361,6 +1364,7 @@ public struct ChatView: View {
         .task(id: targetId) {
             bottomDistance = nil
             newProgressWhileReading = false
+            dismissedCancelledBannerSession = nil
             pendingTailScroll?.cancel()
             pendingTailScroll = nil
             cancelHeadingScroll()
@@ -1420,7 +1424,7 @@ public struct ChatView: View {
             if followsLiveOutput { requestTailScroll(using: proxy) }
             else if host.isSessionStreaming(targetId) { newProgressWhileReading = true }
         }
-        .onChange(of: timeline.sessionActivities.lazy.compactMap(\.sequence).max()) { _ in
+        .onChange(of: timeline.maxActivitySequence) { _ in
             if activeSessionId == targetId, !followsLiveOutput, host.isSessionStreaming(targetId) {
                 newProgressWhileReading = true
             }
@@ -1440,14 +1444,14 @@ public struct ChatView: View {
             guard focused, activeSessionId == targetId, followsLiveOutput,
                   pendingSearchMessageID == nil, pendingReaderMessageID == nil else { return }
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 140_000_000)
-                guard !Task.isCancelled, composerFocused, activeSessionId == targetId, followsLiveOutput else { return }
-                // The keyboard already animates the safe-area resize. Avoid an
-                // additional full-transcript scroll animation on top of live layout.
-                var transaction = Transaction()
-                transaction.animation = nil
-                withTransaction(transaction) {
-                    proxy.scrollTo("chat_bottom", anchor: .bottom)
+                for delayNs in [UInt64(150_000_000), UInt64(140_000_000)] {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    guard !Task.isCancelled, composerFocused, activeSessionId == targetId, followsLiveOutput else { return }
+                    var transaction = Transaction()
+                    transaction.animation = nil
+                    withTransaction(transaction) {
+                        proxy.scrollTo("chat_bottom", anchor: .bottom)
+                    }
                 }
             }
         }
@@ -1595,6 +1599,21 @@ public struct ChatView: View {
             locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
         }
         ForEach(timeline.rows) { row in
+            if let dayLabel = timeline.dayDividerLabelsByRowID[row.id] {
+                HStack(spacing: DS.Space.xs) {
+                    Rectangle().fill(DS.Color.hairline).frame(height: DS.Border.hairline)
+                    Text(dayLabel)
+                        .dsFont(.microBadge)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(DS.Color.surface.opacity(0.7), in: Capsule())
+                        .fixedSize()
+                    Rectangle().fill(DS.Color.hairline).frame(height: DS.Border.hairline)
+                }
+                .padding(.vertical, DS.Space.xs)
+                .accessibilityLabel("日期分组：\(dayLabel)")
+            }
             switch row {
             case .message(let msg):
                 messageRow(msg, stepNumbers: timeline.stepNumbers,
@@ -1613,7 +1632,7 @@ public struct ChatView: View {
                     if timeline.toolStepNumbers[activity.id] != nil {
                         ChatTimelineProcessTool(
                             activity: activity,
-                            approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
+                            approval: timeline.approvalSummariesByToolID[activity.id],
                             sessionID: ownerSession,
                             isCurrentTurn: true,
                             onOpen: {
@@ -1622,16 +1641,18 @@ public struct ChatView: View {
                             },
                             onOpenFile: timelineToolFileAction(for: activity)
                         )
+                        .equatable()
                     } else {
                         ChatTimelineCompactTool(
                             activity: activity,
-                            approval: timeline.linkedAuditsByToolID[activity.id]?.map(\.outcomeLabel).joined(separator: " · "),
+                            approval: timeline.approvalSummariesByToolID[activity.id],
                             onOpen: {
                                 guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                                 activeSheet = .history(.tool(activity))
                             },
                             onOpenFile: timelineToolFileAction(for: activity)
                         )
+                        .equatable()
                     }
                 }
                 .background { readerGeometry(id: row.id) }
@@ -1639,13 +1660,7 @@ public struct ChatView: View {
             case .toolBurst(let burst):
                 DSHToolBurstCard(
                     activities: burst,
-                    approvalSummaries: Dictionary(
-                        burst.compactMap { activity in
-                            guard let audits = timeline.linkedAuditsByToolID[activity.id], !audits.isEmpty else { return nil }
-                            return (activity.id, audits.map(\.outcomeLabel).joined(separator: " · "))
-                        },
-                        uniquingKeysWith: { first, _ in first }
-                    ),
+                    approvalSummaries: timeline.approvalSummariesByToolID,
                     onViewFull: { activity in
                         guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                         activeSheet = .history(.tool(activity))
@@ -1675,9 +1690,7 @@ public struct ChatView: View {
                 liveStream: live,
                 activeTurnActivities: timeline.liveActivities,
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
-                hasRunningTurnToolInTimeline: timeline.sessionActivities.contains {
-                    $0.turnId == live.turnId && $0.phase == "started"
-                },
+                hasRunningTurnToolInTimeline: live.turnId.map { timeline.runningTurnIDs.contains($0) } ?? false,
                 onViewToolFull: { activity in
                     guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                     activeSheet = .history(.tool(activity))
@@ -1695,6 +1708,7 @@ public struct ChatView: View {
                 guard activeSessionId == ownerSession else { return }
                 scrollToBottomIfFollowing(proxy: proxy)
             }
+            .equatable()
             .id("stream-\(ownerSession)-\(live.turnId ?? "active")")
             .environment(\.toolParentLocator, locateToolParent)
         }
@@ -1702,7 +1716,7 @@ public struct ChatView: View {
 
     private func timelineToolFileAction(for activity: DSHToolActivity) -> (() -> Void)? {
         guard !liveBot.isPrivate, activity.phase == "completed",
-              ["read", "workspace_read", "write", "workspace_write", "edit", "workspace_edit"].contains(activity.toolName),
+              ["read", "workspace_read", "write", "workspace_write", "edit", "workspace_edit", "apply_patch", "patch"].contains(activity.toolName),
               let path = activity.fileSummary ?? activity.actionSummary,
               let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: encoded) else { return nil }
@@ -1812,10 +1826,6 @@ public struct ChatView: View {
             flowStatusRow("引擎正在恢复，原请求不会自动重发", icon: "arrow.clockwise", tint: DS.Color.statusWarning)
         } else if host.unconfirmedSubmissionSessions.contains(sessionId) {
             flowStatusRow("发送回执未到，请勿重复发送", icon: "clock", tint: DS.Color.statusWarning)
-        } else if running {
-            // Live phase, including the initial connection state, is rendered
-            // inline with the active turn instead of reserving space above the composer.
-            EmptyView()
         } else if let requestId = host.retryRequests[sessionId] {
             let submitting = host.submittingRetryIDs.contains(requestId)
             flowStatusRow(
@@ -1825,6 +1835,10 @@ public struct ChatView: View {
                 title: submitting ? nil : "重试本步",
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
+        } else if running {
+            // Live phase, including the initial connection state, is rendered
+            // inline with the active turn instead of reserving space above the composer.
+            EmptyView()
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
@@ -1837,30 +1851,45 @@ public struct ChatView: View {
         } else if host.deferredChatHistoryRepair[sessionId] != nil {
             flowStatusRow("部分会话历史待补读", icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
-        } else if host.lastCancelledSessionId == sessionId {
-            compactFlowStatusChip("已停止生成", icon: "stop.circle", tint: DS.Color.inkTertiary)
+        } else if host.lastCancelledSessionId == sessionId && dismissedCancelledBannerSession != sessionId {
+            compactFlowStatusChip("已停止生成", icon: "stop.circle", tint: DS.Color.inkTertiary) {
+                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                    dismissedCancelledBannerSession = sessionId
+                }
+            }
+            .task(id: host.lastCancelledSessionId) {
+                guard host.lastCancelledSessionId == sessionId else { return }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled, host.lastCancelledSessionId == sessionId else { return }
+                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                    dismissedCancelledBannerSession = sessionId
+                }
+            }
         }
     }
 
     private func flowStatusRow(_ text: String, icon: String, tint: Color,
                                title: String? = nil, action: (() -> Void)? = nil) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                flowStatusLabel(text, icon: icon)
-                flowStatusAction(title, action: action)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 2) {
-                flowStatusLabel(text, icon: icon)
-                flowStatusAction(title, action: action)
+        Group {
+            if !dynamicType.isAccessibilitySize {
+                HStack(spacing: DS.Space.xs) {
+                    flowStatusLabel(text, icon: icon)
+                    Spacer(minLength: 4)
+                    flowStatusAction(title, action: action)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    flowStatusLabel(text, icon: icon)
+                    flowStatusAction(title, action: action)
+                }
             }
         }
         .font(.footnote)
         .foregroundStyle(tint)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .frame(minHeight: 54)
+        .padding(.vertical, 6)
+        .frame(minHeight: 40)
         .background(tint.opacity(0.08))
     }
 
@@ -1875,19 +1904,31 @@ public struct ChatView: View {
         if let title, let action {
             Button(title, action: action)
                 .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 6)
-                .frame(minHeight: 44)
-                .buttonStyle(.borderless)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(DS.Color.surfaceElevated, in: Capsule())
+                .frame(minHeight: 36)
+                .buttonStyle(.plain)
         }
     }
 
-    private func compactFlowStatusChip(_ text: String, icon: String, tint: Color) -> some View {
+    private func compactFlowStatusChip(_ text: String, icon: String, tint: Color, onDismiss: (() -> Void)? = nil) -> some View {
         HStack {
             HStack(spacing: DS.Space.xxs) {
                 Image(systemName: icon)
                     .font(.system(size: 10.5, weight: .semibold))
                 Text(text)
                     .dsFont(.microBadge)
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .padding(.leading, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                }
             }
             .foregroundStyle(tint)
             .padding(.horizontal, DS.Space.sm)
@@ -1942,10 +1983,10 @@ public struct ChatView: View {
             .padding(.bottom, 6)
             .task(id: actionStatus) {
                 let current = actionStatus
-                let isTransient = current.hasPrefix("已附加")
-                    || current.hasPrefix("已添加")
-                    || current.hasPrefix("已保存")
-                    || current.hasPrefix("已存入")
+                let isTransient = current.hasPrefix("已")
+                    && !current.contains("失败")
+                    && !current.contains("错误")
+                    && !current.contains("异常")
                 guard isTransient else { return }
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 guard !Task.isCancelled, actionStatus == current else { return }
@@ -2205,6 +2246,12 @@ public struct ChatView: View {
                             .strokeBorder(DS.Color.accent.opacity(0.20), lineWidth: 0.7)
                     }
                 }
+                .frame(
+                    maxWidth: (host.useBubbleLayout && isUser && !dynamicType.isAccessibilitySize)
+                        ? max(240, min(520, (conversationWidth > 0 ? conversationWidth : 390) * 0.84))
+                        : nil,
+                    alignment: isUser && host.useBubbleLayout ? .trailing : .leading
+                )
             }
 
             if needsContinuation {
@@ -2236,7 +2283,7 @@ public struct ChatView: View {
                     .foregroundStyle(DS.Color.statusWarning)
                     .accessibilityAddTraits(.isHeader)
             }
-            if !isUser && !liveBot.isPrivate {
+            if !isUser && !liveBot.isPrivate && msg.content.contains("files/") {
                 MessageWorkspaceFileCards(text: msg.content, workspace: host.workspace)
             }
             if isUser {

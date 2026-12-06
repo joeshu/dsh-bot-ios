@@ -927,7 +927,8 @@ public final class StreamingTurnState: ObservableObject {
     private var renderTrailingCR = false
     private var activeTextControlScanTail = ""
     private var activeTextContainsControlMarkers = false
-    private var activeThinkingStartedAt: Date? = nil
+    public private(set) var activeThinkingStartedAt: Date? = nil
+    public private(set) var activeStepStartedAt: Date? = nil
     private var recordedToolCallIDs: Set<String> = []
     private var nextSegmentCounter: Int = 0
 
@@ -950,6 +951,7 @@ public final class StreamingTurnState: ObservableObject {
             self.elapsedSeconds = 0
             let now = Date()
             self.startedAt = now
+            self.activeStepStartedAt = now
             self.lastProgressDate = now
             self.recentSteerNote = steerNote
             if self.liveToolSummary != nil { self.liveToolSummary = nil }
@@ -974,6 +976,7 @@ public final class StreamingTurnState: ObservableObject {
             renderTrailingCR = false
             resetActiveTextControlScan()
             activeThinkingStartedAt = nil
+            activeStepStartedAt = Date()
             if liveToolSummary != nil { liveToolSummary = nil }
             if phase == .generating || phase == .thinking {
                 phase = .connecting
@@ -999,7 +1002,9 @@ public final class StreamingTurnState: ObservableObject {
                 activeThinkingStartedAt = nil
                 var segment = segments[lastIndex]
                 segment.kind = .thinking(text: text, isComplete: true, durationSeconds: dur)
-                segment.characterCount = text.count
+                if segment.characterCount == 0 && !text.isEmpty {
+                    segment.characterCount = text.count
+                }
                 segments[lastIndex] = segment
             }
         case .text(let text, var blocks, let tail, let isComplete):
@@ -1010,7 +1015,9 @@ public final class StreamingTurnState: ObservableObject {
                 }
                 var segment = segments[lastIndex]
                 segment.kind = .text(text: text, stableBlocks: blocks, liveTail: "", isComplete: true)
-                segment.characterCount = text.count
+                if segment.characterCount == 0 && !text.isEmpty {
+                    segment.characterCount = text.count
+                }
                 segments[lastIndex] = segment
                 markdown = SegmentMarkdownParser()
             }

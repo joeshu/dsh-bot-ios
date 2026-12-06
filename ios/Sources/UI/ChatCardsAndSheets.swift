@@ -167,17 +167,44 @@ struct ToolIntentExplanation: View {
     var precomputedIntent: ToolIntentPresenter.IntentPresentation? = nil
     var body: some View {
         let intent = precomputedIntent ?? ToolIntentPresenter.present(activity)
-        VStack(alignment: .leading, spacing: 3) {
-            if let purpose = intent.purpose {
-                Text("本步目的：\(purpose)")
-                Text(intent.purposeSource == "explicitComment" ? "来源：脚本首行用途说明" : "来源：模型随调用提供")
-                    .foregroundStyle(.secondary)
+        let cleanOp = ToolIntentPresenter.cleanDisplayOperation(intent.operation)
+        VStack(alignment: .leading, spacing: 4) {
+            if precomputedIntent != nil {
+                HStack(spacing: DS.Space.xs) {
+                    Text(activity.displayLabel)
+                        .dsFont(.microBadge)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(DS.Color.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                    if !cleanOp.isEmpty && cleanOp != intent.title {
+                        Text(cleanOp)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(2)
+                    }
+                }
             } else {
-                Text("本次调用未提供具体目的说明").foregroundStyle(.secondary)
+                if let purpose = intent.purpose {
+                    Text("目的：\(purpose)")
+                }
+                if !cleanOp.isEmpty {
+                    Text("操作：\(cleanOp)")
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
             }
-            Text("具体操作：\(intent.operation)")
-            if let path = activity.fileSummary {
-                Text(path).font(.caption.monospaced()).textSelection(.enabled)
+            if let path = activity.fileSummary, !path.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                    Text(path)
+                        .font(DS.Font.metaMono)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
             }
             if let parent = activity.parentTask {
                 if let locateParent {
@@ -430,6 +457,7 @@ public struct DSHToolBurstCard: View, Equatable {
     private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPresentationSession) private var session
+    @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var isExpanded = false
     @State private var visibleActivityCount = 12
 
@@ -520,6 +548,93 @@ public struct DSHToolBurstCard: View, Equatable {
         return order.map { ($0, counts[$0] ?? 1) }
     }
 
+    private var localizedToolPills: [(label: String, icon: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        var icons: [String: String] = [:]
+        var order: [String] = []
+        for item in activities {
+            let badge = ToolIntentPresenter.localizedToolBadge(for: item.toolName)
+            if counts[badge.label] == nil {
+                order.append(badge.label)
+                icons[badge.label] = badge.icon
+            }
+            counts[badge.label, default: 0] += 1
+        }
+        return order.map { ($0, icons[$0] ?? "wrench.and.screwdriver", counts[$0] ?? 1) }
+    }
+
+    private var burstDiffCounts: (added: Int, removed: Int)? {
+        var added = 0
+        var removed = 0
+        for item in activities {
+            if let counts = ToolIntentPresenter.editDiffCounts(for: item) {
+                added += counts.added
+                removed += counts.removed
+            }
+        }
+        guard added > 0 || removed > 0 else { return nil }
+        return (added, removed)
+    }
+
+    private struct CollapsedPreviewStep: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let repeatCount: Int
+        let duration: String?
+        let isFailed: Bool
+        let isRunning: Bool
+        let errorSnippet: String?
+    }
+
+    private var collapsedPreviewSteps: (items: [CollapsedPreviewStep], omittedCount: Int) {
+        var grouped: [(step: DSHToolActivity, title: String, icon: String, repeatCount: Int, totalMs: Int, isFailed: Bool, isRunning: Bool, err: String?)] = []
+        for item in activities {
+            let pres = ToolIntentPresenter.present(item)
+            let isFailed = item.phase == "failed"
+            let isRunning = item.phase == "started"
+            let err = isFailed ? (pres.errorSnippet ?? ToolCardPreviewSummary.result(item)) : nil
+            if let lastIdx = grouped.indices.last,
+               grouped[lastIdx].title == pres.title,
+               grouped[lastIdx].isFailed == isFailed,
+               grouped[lastIdx].isRunning == isRunning {
+                grouped[lastIdx].repeatCount += 1
+                grouped[lastIdx].totalMs += max(0, item.durationMs ?? 0)
+            } else {
+                grouped.append((item, pres.title, isFailed ? "exclamationmark.circle.fill" : pres.icon, 1, max(0, item.durationMs ?? 0), isFailed, isRunning, err))
+            }
+        }
+        func makeItem(_ g: (step: DSHToolActivity, title: String, icon: String, repeatCount: Int, totalMs: Int, isFailed: Bool, isRunning: Bool, err: String?)) -> CollapsedPreviewStep {
+            CollapsedPreviewStep(
+                id: g.step.id,
+                icon: g.icon,
+                title: g.title,
+                repeatCount: g.repeatCount,
+                duration: g.totalMs > 0 ? ToolIntentPresenter.formatCompactDuration(ms: g.totalMs) : nil,
+                isFailed: g.isFailed,
+                isRunning: g.isRunning,
+                errorSnippet: g.err
+            )
+        }
+        if grouped.count <= 3 {
+            return (grouped.map(makeItem), 0)
+        }
+        if failedCount > 0 || runningActivity != nil {
+            let priority = grouped.filter { $0.isFailed || $0.isRunning }
+            var selected = Array(priority.prefix(2))
+            if selected.count < 3 {
+                for g in grouped where !selected.contains(where: { $0.step.id == g.step.id }) {
+                    selected.append(g)
+                    if selected.count == 3 { break }
+                }
+            }
+            let omitted = max(0, grouped.count - selected.count)
+            return (selected.map(makeItem), omitted)
+        }
+        let chosen = [grouped[0], grouped[1], grouped[grouped.count - 1]]
+        return (chosen.map(makeItem), grouped.count - 3)
+    }
+
     private var recentActionSteps: [DSHToolActivity] {
         // Repeated calls to one tool are summarized by the count pill; leave
         // individual arguments and receipts available after the user expands.
@@ -543,7 +658,7 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     private var compactBurstTitle: String {
-        if let runningActivity { return ToolIntentPresenter.present(runningActivity).title }
+        if runningActivity != nil { return "正在执行 · 第 \(activities.count) 步" }
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
         if isExpanded { return "\(activities.count) 项工具操作 · 点击收起" }
         let summary = ToolIntentPresenter.groupSummary(activities)
@@ -569,7 +684,7 @@ public struct DSHToolBurstCard: View, Equatable {
         if !summary.isEmpty && !summary.contains("展开查看各步用途") && summary != compactBurstTitle {
             return summary
         }
-        let pills = toolSummaryPills.prefix(3).map { $0.count > 1 ? "\($0.name) ×\($0.count)" : $0.name }
+        let pills = localizedToolPills.prefix(3).map { $0.count > 1 ? "\($0.label) ×\($0.count)" : $0.label }
         guard !pills.isEmpty else { return nil }
         return pills.joined(separator: " · ")
     }
@@ -582,40 +697,117 @@ public struct DSHToolBurstCard: View, Equatable {
         return allCompleted ? DS.Color.statusSuccess : .secondary
     }
 
-    private var compactHeader: some View {
+    private var compactHeaderLeading: some View {
         HStack(spacing: DS.Space.xs) {
-            if runningActivity != nil && !reduceMotion {
-                ProgressView().controlSize(.mini).accessibilityHidden(true)
-            } else {
-                Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(statusTint)
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(allCompleted ? DS.Color.surface : statusTint.opacity(0.14))
+                if runningActivity != nil && !reduceMotion {
+                    ProgressView().controlSize(.mini).tint(DS.Color.statusRunning).accessibilityHidden(true)
+                } else {
+                    Image(systemName: runningActivity != nil ? "gearshape" : (allCompleted ? "square.stack.3d.up" : "exclamationmark.triangle.fill"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(allCompleted ? DS.Color.inkSecondary : statusTint)
+                }
             }
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+
             Text(compactBurstTitle)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Spacer(minLength: DS.Space.xxs)
-            if !outcomeSummary.isEmpty {
+                .font(DS.Font.intentTitle)
+                .foregroundStyle(DS.Color.inkPrimary)
+                .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
+        }
+    }
+
+    private var compactCategoryStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(localizedToolPills, id: \.label) { pill in
+                    HStack(spacing: 3) {
+                        Image(systemName: pill.icon)
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(pill.count > 1 ? "\(pill.label) ×\(pill.count)" : pill.label)
+                            .dsFont(.microBadge)
+                    }
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(DS.Color.surface, in: Capsule())
+                }
+            }
+        }
+        .padding(.leading, 28)
+    }
+
+    private var previewRailColor: Color {
+        if failedCount > 0 { return DS.Color.statusDanger.opacity(0.45) }
+        if runningActivity != nil { return DS.Color.statusRunning.opacity(0.45) }
+        return DS.Color.hairline
+    }
+
+    private var compactHeaderTrailing: some View {
+        HStack(spacing: 4) {
+            if !allCompleted && !outcomeSummary.isEmpty {
                 Text(outcomeSummary)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(statusTint)
                     .lineLimit(1)
+            } else if allCompleted, !dynamicType.isAccessibilitySize, let diff = burstDiffCounts {
+                HStack(spacing: 3) {
+                    if diff.added > 0 {
+                        Text("+\(diff.added)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusSuccess)
+                    }
+                    if diff.removed > 0 {
+                        Text("-\(diff.removed)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
+                }
             }
             if let duration = totalDurationLabel {
                 Text(duration.replacingOccurrences(of: "累计 ", with: ""))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .font(DS.Font.metaMono)
+                    .foregroundStyle(DS.Color.inkTertiary)
                     .lineLimit(1)
             }
+            if allCompleted {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(DS.Color.statusSuccess)
+                    .accessibilityHidden(true)
+            }
             Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(DS.Color.inkTertiary)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var compactHeader: some View {
+        Group {
+            if !dynamicType.isAccessibilitySize {
+                HStack(spacing: DS.Space.xs) {
+                    compactHeaderLeading
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    compactHeaderTrailing
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    compactHeaderLeading
+                    compactHeaderTrailing
+                }
+            }
         }
         .frame(minHeight: DS.Space.minTap)
     }
 
     public var body: some View {
+        let preview = collapsedPreviewSteps
         VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
             Button {
                 isExpanded.toggle()
@@ -624,6 +816,9 @@ public struct DSHToolBurstCard: View, Equatable {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {
                         compactHeader
+                        if !isExpanded && !localizedToolPills.isEmpty {
+                            compactCategoryStrip
+                        }
                     } else {
                         HStack(spacing: 8) {
                             if runningActivity != nil && !reduceMotion {
@@ -664,7 +859,7 @@ public struct DSHToolBurstCard: View, Equatable {
                         }
                     }
 
-                    if !isExpanded && !recentActionSteps.isEmpty {
+                    if !compact && !isExpanded && !recentActionSteps.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(recentActionSteps) { step in
                                 VStack(alignment: .leading, spacing: 1.5) {
@@ -704,29 +899,87 @@ public struct DSHToolBurstCard: View, Equatable {
                             }
                         }
                         .padding(.horizontal, 8)
-                        .padding(.vertical, compact ? DS.Space.xxs : 6)
+                        .padding(.vertical, 6)
                         .background(DS.Color.canvas.opacity(0.68))
                         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
 
-                    if compact && !isExpanded && recentActionSteps.isEmpty, let subtitle = compactBurstSubtitle {
+                    if compact && !isExpanded && !preview.items.isEmpty {
+                        HStack(alignment: .top, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                                .fill(previewRailColor)
+                                .frame(width: 1.5)
+                                .padding(.leading, 9)
+                                .padding(.vertical, 2)
+                                .accessibilityHidden(true)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(preview.items) { step in
+                                    VStack(alignment: .leading, spacing: 1.5) {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: step.icon)
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isRunning ? DS.Color.statusRunning : DS.Color.inkTertiary))
+                                                .frame(width: 12)
+                                            Text(step.title)
+                                                .dsFont(.captionRegular)
+                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isRunning ? DS.Color.inkPrimary : DS.Color.inkSecondary))
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            if step.repeatCount > 1 {
+                                                Text("×\(step.repeatCount)")
+                                                    .dsFont(.microBadge)
+                                                    .foregroundStyle(DS.Color.inkTertiary)
+                                            }
+                                            Spacer(minLength: 4)
+                                            if step.isRunning, let running = runningActivity {
+                                                ToolElapsedLabel(startedAt: running.startedAt ?? running.timestamp)
+                                                    .font(DS.Font.metaMono)
+                                                    .foregroundStyle(DS.Color.statusRunning)
+                                            } else if let dur = step.duration {
+                                                Text(dur)
+                                                    .font(DS.Font.metaMono)
+                                                    .foregroundStyle(DS.Color.inkTertiary)
+                                            }
+                                        }
+                                        if step.isFailed, let err = step.errorSnippet, !err.isEmpty {
+                                            Text("↳ \(err)")
+                                                .dsFont(.navMeta)
+                                                .foregroundStyle(DS.Color.statusDanger)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                                .padding(.leading, 17)
+                                        }
+                                    }
+                                }
+                                if preview.omittedCount > 0 {
+                                    Text("… 另有 \(preview.omittedCount) 步操作")
+                                        .dsFont(.navMeta)
+                                        .foregroundStyle(DS.Color.inkTertiary)
+                                        .padding(.leading, 17)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.bottom, 4)
+                    } else if compact && !isExpanded && recentActionSteps.isEmpty, let subtitle = compactBurstSubtitle {
                         Text(subtitle)
                             .dsFont(.captionRegular)
                             .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .padding(.leading, 22)
+                            .padding(.leading, 26)
                     }
 
                     if !compact {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                ForEach(toolSummaryPills, id: \.name) { pill in
+                                ForEach(localizedToolPills, id: \.label) { pill in
                                     HStack(spacing: 4) {
-                                        Circle()
-                                            .fill(statusTint.opacity(0.8))
-                                            .frame(width: 5, height: 5)
-                                        Text(pill.count > 1 ? "\(pill.name) ×\(pill.count)" : pill.name)
+                                        Image(systemName: pill.icon)
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .foregroundStyle(statusTint.opacity(0.85))
+                                        Text(pill.count > 1 ? "\(pill.label) ×\(pill.count)" : pill.label)
                                             .font(DSTypographySettings.shared.toolPillFont)
                                             .foregroundStyle(.secondary)
                                     }
@@ -752,39 +1005,51 @@ public struct DSHToolBurstCard: View, Equatable {
             .accessibilityHint(isExpanded ? "双击收起工具记录" : "双击展开工具记录")
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                    ForEach(Array(activities.prefix(visibleActivityCount))) { activity in
-                        ChatTimelineProcessTool(
-                            activity: activity,
-                            approval: approvalSummaries[activity.id],
-                            sessionID: session,
-                            isCurrentTurn: false,
-                            onOpen: { onViewFull(activity) },
-                            onOpenFile: activity.fileSummary.flatMap { path in
-                                onOpenFile.map { fn in { fn(path) } }
-                            }
-                        )
-                    }
-                    if visibleActivityCount < activities.count {
-                        Button("再显示 \(min(12, activities.count - visibleActivityCount)) 项工具") {
-                            visibleActivityCount += 12
+                Divider()
+                    .opacity(0.6)
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(DS.Color.hairline)
+                        .frame(width: 1.5)
+                        .padding(.leading, 9)
+                        .padding(.vertical, 4)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                        ForEach(Array(activities.prefix(visibleActivityCount))) { activity in
+                            ChatTimelineProcessTool(
+                                activity: activity,
+                                approval: approvalSummaries[activity.id],
+                                sessionID: session,
+                                isCurrentTurn: false,
+                                onOpen: { onViewFull(activity) },
+                                onOpenFile: activity.fileSummary.flatMap { path in
+                                    onOpenFile.map { fn in { fn(path) } }
+                                }
+                            )
+                            .equatable()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        if visibleActivityCount < activities.count {
+                            Button("再显示 \(min(12, activities.count - visibleActivityCount)) 项工具") {
+                                visibleActivityCount += 12
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.top, 2)
             }
         }
         .padding(.horizontal, compact ? DS.Space.sm : 12)
         .padding(.vertical, compact ? DS.Space.xxs : 10)
-        .background(DS.Color.surface.opacity(0.75))
+        .background(DS.Color.surfaceElevated.opacity(0.55))
         .overlay(
-            RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
-                .strokeBorder(statusTint.opacity(0.24), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.34) : DS.Color.hairline, lineWidth: DS.Border.hairline)
         )
-        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-
+        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
     }
 }
 

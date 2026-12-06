@@ -21,22 +21,22 @@ extension ChatView {
                         showsLiveTelemetry.toggle()
                     }
                     DSHaptics.impact(.soft)
-                    if showsLiveTelemetry {
-                        Task { @MainActor in
-                            try? await Task.sleep(nanoseconds: 3_500_000_000)
-                            withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
-                                showsLiveTelemetry = false
-                            }
-                        }
-                    }
                 } label: {
-                    Circle()
-                        .fill(DS.Color.statusRunning)
-                        .frame(width: 6, height: 6)
+                    StreamPhaseIndicatorDot(streamMetrics: host.liveStream(for: activeSessionId).liveMetrics)
+                        .scaleEffect(1.2)
                         .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("查看实时流式遥测")
+                .task(id: showsLiveTelemetry) {
+                    guard showsLiveTelemetry else { return }
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    guard !Task.isCancelled, showsLiveTelemetry else { return }
+                    withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                        showsLiveTelemetry = false
+                    }
+                }
             }
             Button { dispatchSessionAction(.topics) } label: {
                 HStack(spacing: 3) {

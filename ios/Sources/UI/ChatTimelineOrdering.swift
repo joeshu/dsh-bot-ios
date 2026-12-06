@@ -170,6 +170,10 @@ final class ChatTranscriptProjection {
         let sessionAudits: [DSHApprovalAudit]
         let liveActivities: [DSHToolActivity]
         let linkedAuditsByToolID: [String: [DSHApprovalAudit]]
+        let approvalSummariesByToolID: [String: String]
+        let maxActivitySequence: Int?
+        let runningTurnIDs: Set<String>
+        let dayDividerLabelsByRowID: [String: String]
         let turnCount: Int
         let steps: [ChatTimelineStep]
         let stepNumbers: [String: Int]
@@ -298,6 +302,13 @@ final class ChatTranscriptProjection {
             if let tool = $0.toolActivityId { return knownTools.contains(tool) && $0.outcome != "unknown" }
             return false
         }
+        let linkedAudits = Dictionary(grouping: decoratedAudits) { $0.toolActivityId ?? "" }
+        let approvalSummaries = linkedAudits.mapValues { $0.map(\.outcomeLabel).joined(separator: " · ") }
+        let maxSeq = sessionActivities.lazy.compactMap(\.sequence).max()
+        let runningTurns = Set(sessionActivities.lazy.filter { $0.phase == "started" }.compactMap(\.turnId))
+        let dayDividers: [String: String] = reusedStepLayout
+            ? previous?.snapshot.dayDividerLabelsByRowID ?? Self.computeDayDividers(rows: rows)
+            : Self.computeDayDividers(rows: rows)
         let steps = reusedStepLayout ? previous?.snapshot.steps ?? [] : ChatTimelineStep.latestTurn(in: rows)
         let stepNumbers: [String: Int] = reusedStepLayout ? previous?.snapshot.stepNumbers ?? [:]
             : Dictionary(steps.map { ($0.id, $0.number) }, uniquingKeysWith: { first, _ in first })
@@ -306,7 +317,11 @@ final class ChatTranscriptProjection {
                          uniquingKeysWith: { first, _ in first })
         let result = Snapshot(rows: rows, sessionActivities: sessionActivities, sessionAudits: sessionAudits,
                               liveActivities: live,
-                              linkedAuditsByToolID: Dictionary(grouping: decoratedAudits) { $0.toolActivityId ?? "" },
+                              linkedAuditsByToolID: linkedAudits,
+                              approvalSummariesByToolID: approvalSummaries,
+                              maxActivitySequence: maxSeq,
+                              runningTurnIDs: runningTurns,
+                              dayDividerLabelsByRowID: dayDividers,
                               turnCount: count, steps: steps, stepNumbers: stepNumbers,
                               toolStepNumbers: toolStepNumbers,
                               replyChrome: reusedStepLayout ? previous?.snapshot.replyChrome ?? .init(rows: rows)
@@ -314,6 +329,42 @@ final class ChatTranscriptProjection {
         // Never retain another copy of a private transcript past this render.
         prior = cache ? (input, settled, result) : nil
         return result
+    }
+
+    private static func computeDayDividers(rows: [ChatTranscriptRow]) -> [String: String] {
+        let cal = Calendar.current
+        let nowYear = cal.component(.year, from: Date())
+        var uniqueDays = Set<Date>()
+        var firstRowForDay: [(rowID: String, day: Date)] = []
+        var lastDay: Date?
+        for row in rows {
+            guard case .message(let msg) = row, msg.timestamp > .distantPast else { continue }
+            let day = cal.startOfDay(for: msg.timestamp)
+            if day != lastDay {
+                firstRowForDay.append((row.id, day))
+                uniqueDays.insert(day)
+                lastDay = day
+            }
+        }
+        guard uniqueDays.count >= 2 || (uniqueDays.count == 1 && !cal.isDateInToday(firstRowForDay[0].day)) else {
+            return [:]
+        }
+        var out: [String: String] = [:]
+        out.reserveCapacity(firstRowForDay.count)
+        for entry in firstRowForDay {
+            let label: String
+            if cal.isDateInToday(entry.day) {
+                label = "今天"
+            } else if cal.isDateInYesterday(entry.day) {
+                label = "昨天"
+            } else if cal.component(.year, from: entry.day) == nowYear {
+                label = entry.day.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
+            } else {
+                label = entry.day.formatted(.dateTime.year().month(.defaultDigits).day(.defaultDigits))
+            }
+            out[entry.rowID] = label
+        }
+        return out
     }
 
     private static func refreshToolReceipts(from old: Settled, to new: Settled,

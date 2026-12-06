@@ -8,8 +8,8 @@ public typealias SessionsTabView = UnifiedConversationsTabView
 public typealias BotRosterTabView = UnifiedConversationsTabView
 
 private enum ConversationFilter: String, CaseIterable, Identifiable {
-    case recent = "最近"
-    case teams = "团队"
+    case recent = "会话"
+    case teams = "智能体"
     case groups = "群聊"
     case webSessions = "Web"
 
@@ -21,7 +21,7 @@ private enum ConversationFilter: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .recent: return "clock.fill"
+        case .recent: return "bubble.left.and.bubble.right.fill"
         case .teams: return "person.2.fill"
         case .groups: return "person.3.fill"
         case .webSessions: return "macwindow"
@@ -68,6 +68,11 @@ public struct UnifiedConversationsTabView: View {
     @State private var showDeleteConfirm = false
     @State private var pendingDeleteWebSession: WebSessionSummary?
     @State private var showDeleteWebSessionConfirm = false
+    @State private var selectedBotFilterId: String? = nil
+    @State private var pendingDeleteTopic: RecentTopic? = nil
+    @State private var showDeleteTopicConfirm = false
+    @State private var renamingTopic: RecentTopic? = nil
+    @State private var renameTopicText = ""
     @State private var importBanner: String?
 
     public init(host: LocalAgentHost) {
@@ -86,6 +91,11 @@ public struct UnifiedConversationsTabView: View {
             host.resolveAddress($0.sessionId)?.botID == botId
         }.count
         return approvalCount + questionCount
+    }
+
+    private func sessionPendingCount(_ sessionId: String) -> Int {
+        host.pendingApprovals.filter { $0.sessionId == sessionId }.count
+            + host.pendingDSHQuestions.filter { $0.sessionId == sessionId }.count
     }
 
     private func lastActivityDate(for botId: String) -> Date {
@@ -133,16 +143,32 @@ public struct UnifiedConversationsTabView: View {
         var id: String { thread.sessionId }
     }
 
-    private var recentTopics: [RecentTopic] {
+    private func threadHasActiveConversation(_ thread: BotThread, bot: BotProfile) -> Bool {
+        if bot.isPrivate { return false }
+        if !thread.isDefault { return !thread.isArchived }
+        if host.hasSessionHistory(thread.sessionId)
+            || host.isSessionStreaming(thread.sessionId)
+            || !host.queuedSubmissions(for: thread.sessionId).isEmpty
+            || sessionPendingCount(thread.sessionId) > 0 {
+            return true
+        }
+        let preview = (host.sessionPreview(for: thread.sessionId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !preview.isEmpty
+    }
+
+    private var allActiveTopics: [RecentTopic] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let topics = host.bots.flatMap { bot -> [RecentTopic] in
-            let threads = bot.isPrivate ? [threadStore.activeThread(for: bot.id)] : threadStore.threads(for: bot.id)
+            guard !bot.isPrivate else { return [] }
+            let threads = threadStore.threads(for: bot.id)
             return threads.compactMap { thread in
+                guard threadHasActiveConversation(thread, bot: bot) else { return nil }
+                let preview = host.sessionPreview(for: thread.sessionId) ?? ""
                 guard query.isEmpty || bot.name.localizedStandardContains(query)
                     || bot.roleLabel.localizedStandardContains(query)
-                    || (!bot.isPrivate && thread.title.localizedStandardContains(query)) else { return nil }
-                let date = bot.isPrivate ? Date.distantPast
-                    : host.sessionActivityDate(for: thread.sessionId) ?? (thread.isDefault ? .distantPast : thread.createdAt)
+                    || thread.title.localizedStandardContains(query)
+                    || preview.localizedStandardContains(query) else { return nil }
+                let date = host.sessionActivityDate(for: thread.sessionId) ?? (thread.isDefault ? .distantPast : thread.createdAt)
                 return RecentTopic(bot: bot, thread: thread, activity: date)
             }
         }
@@ -151,6 +177,22 @@ public struct UnifiedConversationsTabView: View {
             if $0.activity != $1.activity { return $0.activity > $1.activity }
             return $0.id < $1.id
         }.prefix(200))
+    }
+
+    private var botsWithActiveTopics: [BotProfile] {
+        var seen = Set<String>()
+        var result: [BotProfile] = []
+        for topic in allActiveTopics {
+            if seen.insert(topic.bot.id).inserted {
+                result.append(topic.bot)
+            }
+        }
+        return result
+    }
+
+    private var recentTopics: [RecentTopic] {
+        guard let botFilter = selectedBotFilterId else { return allActiveTopics }
+        return allActiveTopics.filter { $0.bot.id == botFilter }
     }
 
     private var groupedSections: [(title: String, bots: [BotProfile])] {
@@ -184,7 +226,7 @@ public struct UnifiedConversationsTabView: View {
     private func filterCount(for item: ConversationFilter) -> Int {
         switch item {
         case .recent:
-            return host.unifiedNavigationV2 ? recentTopics.count : host.bots.count
+            return host.unifiedNavigationV2 ? allActiveTopics.count : host.bots.count
         case .teams:
             return host.bots.count
         case .groups:
@@ -194,19 +236,65 @@ public struct UnifiedConversationsTabView: View {
         }
     }
 
+    private func formatRelativeActivity(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        if cal.isDateInYesterday(date) {
+            return "昨天"
+        }
+        if let weekAgo = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: Date())), date >= weekAgo {
+            return date.formatted(.dateTime.weekday(.abbreviated))
+        }
+        return date.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
+    }
+
+    private var emptyChildTopics: [(bot: BotProfile, thread: BotThread)] {
+        host.bots.flatMap { bot -> [(BotProfile, BotThread)] in
+            guard !bot.isPrivate else { return [] }
+            return threadStore.threads(for: bot.id).compactMap { thread in
+                guard !thread.isDefault,
+                      !thread.isPinned,
+                      !host.hasSessionHistory(thread.sessionId),
+                      !host.isSessionStreaming(thread.sessionId),
+                      host.queuedSubmissions(for: thread.sessionId).isEmpty,
+                      (host.sessionPreview(for: thread.sessionId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return nil
+                }
+                return (bot, thread)
+            }
+        }
+    }
+
+    private func cleanEmptyChildTopics() {
+        let targets = emptyChildTopics
+        guard !targets.isEmpty else { return }
+        for item in targets {
+            if splitSelectedAddress?.canonicalSessionId == item.thread.sessionId {
+                splitSelectedAddress = nil
+            }
+            _ = threadStore.deleteThread(botId: item.bot.id, threadId: item.thread.id)
+        }
+        if let filterId = selectedBotFilterId, !allActiveTopics.contains(where: { $0.bot.id == filterId }) {
+            selectedBotFilterId = nil
+        }
+        importBanner = "已清理 \(targets.count) 个空白子话题。"
+        DSHaptics.notify(.success)
+    }
+
     private func previewText(for bot: BotProfile) -> String {
         if bot.isPrivate { return "私密会话 · 需要 Face ID / 密码解锁" }
         let activeAddr = threadStore.activeAddress(for: bot.id)
         if host.isSessionStreaming(activeAddr.canonicalSessionId) || host.isBotStreaming(bot.id) {
             return "正在生成回复…"
         }
+        let role = bot.roleLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !role.isEmpty { return role }
         if let last = host.sessionPreview(for: activeAddr.canonicalSessionId), !last.isEmpty {
             return last
         }
-        if let rootLast = host.sessionPreview(for: bot.id), !rootLast.isEmpty {
-            return rootLast
-        }
-        return bot.roleLabel
+        return "通用智能体"
     }
 
     private func shortModelLabel(_ model: String) -> String {
@@ -368,6 +456,40 @@ public struct UnifiedConversationsTabView: View {
             }
             Button("取消", role: .cancel) { pendingDeleteWebSession = nil }
         }
+        .confirmationDialog(
+            pendingDeleteTopic?.thread.isDefault == true
+                ? "确定清空并移除「\(pendingDeleteTopic?.bot.name ?? "")」的主会话记录？"
+                : "确定删除会话「\(pendingDeleteTopic?.thread.title ?? "")」？",
+            isPresented: $showDeleteTopicConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(pendingDeleteTopic?.thread.isDefault == true ? "清空并移除" : "删除会话", role: .destructive) {
+                DSHaptics.impact(.medium)
+                if let target = pendingDeleteTopic {
+                    pendingDeleteTopic = nil
+                    deleteConfirmedTopic(target)
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteTopic = nil }
+        } message: {
+            if let target = pendingDeleteTopic {
+                Text("仅删除该会话的聊天记录，不会删除智能体「\(target.bot.name)」或其他话题。")
+            }
+        }
+        .alert("重命名会话", isPresented: Binding(
+            get: { renamingTopic != nil },
+            set: { if !$0 { renamingTopic = nil } }
+        )) {
+            TextField("输入新名称", text: $renameTopicText)
+            Button("取消", role: .cancel) { renamingTopic = nil }
+            Button("保存") {
+                if let target = renamingTopic {
+                    threadStore.renameThread(botId: target.bot.id, threadId: target.thread.id, title: renameTopicText)
+                }
+                renamingTopic = nil
+            }
+            .disabled(renameTopicText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 
     private var compactBody: some View {
@@ -500,6 +622,13 @@ public struct UnifiedConversationsTabView: View {
             if filter == .webSessions {
                 webSessionsSection
             } else if filter == .recent && host.unifiedNavigationV2 {
+                if botsWithActiveTopics.count >= 2 || selectedBotFilterId != nil {
+                    Section {
+                        activeBotFilterStrip
+                    }
+                    .listRowInsets(EdgeInsets(top: 0, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+                    .listRowBackground(Color.clear)
+                }
                 Section {
                     if recentTopics.isEmpty {
                         emptyStateSection
@@ -508,7 +637,7 @@ public struct UnifiedConversationsTabView: View {
                     }
                 } header: {
                     conversationSectionHeader(
-                        "最近话题",
+                        "进行中的会话",
                         subtitle: host.activeStreamingSessionIds.isEmpty
                             ? "\(recentTopics.count) 个"
                             : "\(host.activeStreamingSessionIds.count) 个运行中"
@@ -666,6 +795,14 @@ public struct UnifiedConversationsTabView: View {
                 } label: {
                     Label("导入外部对话 (JSON / Markdown)", systemImage: "square.and.arrow.down")
                 }
+                let emptyCount = emptyChildTopics.count
+                if emptyCount > 0 {
+                    Button {
+                        cleanEmptyChildTopics()
+                    } label: {
+                        Label("清理空白子话题（\(emptyCount)）", systemImage: "sparkles")
+                    }
+                }
                 Divider()
                 Button {
                     DSHaptics.impact(.light)
@@ -817,14 +954,37 @@ public struct UnifiedConversationsTabView: View {
             }
             .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
             .listRowBackground(Color.clear)
+        } else if filter == .recent && selectedBotFilterId != nil {
+            conversationEmptyCard(
+                icon: "line.3.horizontal.decrease.circle",
+                title: "该智能体暂无进行中的会话",
+                subtitle: "你可以切回查看全部活跃会话，或在「智能体」中直接发起新对话。",
+                actionTitle: "查看全部会话"
+            ) {
+                selectedBotFilterId = nil
+            }
+            .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
+            .listRowBackground(Color.clear)
         } else if filter == .recent {
             conversationEmptyCard(
-                icon: "clock.arrow.circlepath",
-                title: "暂无最近话题",
-                subtitle: "新建智能体或在主智能体中开启新话题后，最近活跃会话将展示在此处。",
-                actionTitle: "新建智能体"
+                icon: "bubble.left.and.bubble.right",
+                title: "暂无进行中的会话",
+                subtitle: "点击下方开启新对话，或切换到「智能体」管理全部 Bot 角色。",
+                actionTitle: "开启新对话"
             ) {
-                activeSheet = .create(.standard)
+                if let mainBot = host.bots.first(where: \.isMain) ?? host.bots.first {
+                    let thread = threadStore.createThread(for: mainBot.id)
+                    if usesSplitView {
+                        splitSelectedBotId = mainBot.id
+                        splitSelectedAddress = thread.address
+                    } else {
+                        DispatchQueue.main.async {
+                            activeSheet = .threadChat(mainBot, thread.address)
+                        }
+                    }
+                } else {
+                    activeSheet = .create(.standard)
+                }
             }
             .listRowInsets(EdgeInsets(top: DS.Space.xs, leading: DS.Space.md, bottom: DS.Space.xs, trailing: DS.Space.md))
             .listRowBackground(Color.clear)
@@ -916,11 +1076,119 @@ public struct UnifiedConversationsTabView: View {
         }
     }
 
+    private var activeBotFilterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DS.Space.xs) {
+                let allSelected = selectedBotFilterId == nil
+                Button {
+                    DSHaptics.impact(.soft)
+                    selectedBotFilterId = nil
+                } label: {
+                    Text("全部会话")
+                        .dsFont(allSelected ? .captionSemibold : .captionRegular)
+                        .foregroundStyle(allSelected ? DS.Color.accent : DS.Color.inkSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(allSelected ? DS.Color.accentSoft : DS.Color.surface, in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                allSelected ? DS.Color.accent.opacity(0.4) : DS.Color.hairline,
+                                lineWidth: DS.Border.hairline
+                            )
+                        )
+                }
+                .buttonStyle(DSPressableButtonStyle(scale: 0.96))
+
+                ForEach(botsWithActiveTopics) { bot in
+                    let isSelected = selectedBotFilterId == bot.id
+                    let botTopicCount = allActiveTopics.filter { $0.bot.id == bot.id }.count
+                    Button {
+                        DSHaptics.impact(.soft)
+                        selectedBotFilterId = isSelected ? nil : bot.id
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(DS.Style.botAvatarColor(bot))
+                                .frame(width: 6, height: 6)
+                            Text(bot.name)
+                                .dsFont(isSelected ? .captionSemibold : .captionRegular)
+                            Text("\(botTopicCount)")
+                                .dsFont(.microBadge)
+                                .foregroundStyle(isSelected ? DS.Color.accent : DS.Color.inkTertiary)
+                        }
+                        .foregroundStyle(isSelected ? DS.Color.accent : DS.Color.inkSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 28)
+                        .background(isSelected ? DS.Color.accentSoft : DS.Color.surface, in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(
+                                isSelected ? DS.Color.accent.opacity(0.4) : DS.Color.hairline,
+                                lineWidth: DS.Border.hairline
+                            )
+                        )
+                    }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.96))
+                }
+            }
+            .padding(.horizontal, DS.Space.xxs)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func cleanConversationHeadline(for thread: BotThread, bot: BotProfile) -> String {
+        if !thread.isDefault {
+            return thread.title
+        }
+        if let raw = host.sessionPreview(for: thread.sessionId)?
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            if raw.count <= 22 { return raw }
+            return String(raw.prefix(21)) + "…"
+        }
+        return "\(bot.name) 主对话"
+    }
+
+    private func archiveTopicFromList(_ topic: RecentTopic) {
+        guard !topic.thread.isDefault else { return }
+        if splitSelectedAddress?.canonicalSessionId == topic.thread.sessionId {
+            splitSelectedAddress = nil
+        }
+        threadStore.toggleArchive(botId: topic.bot.id, threadId: topic.thread.id)
+        if selectedBotFilterId == topic.bot.id && !allActiveTopics.contains(where: { $0.bot.id == topic.bot.id }) {
+            selectedBotFilterId = nil
+        }
+    }
+
+    private func deleteConfirmedTopic(_ topic: RecentTopic) {
+        let sid = topic.thread.sessionId
+        let botId = topic.bot.id
+        let threadId = topic.thread.id
+        let isDefault = topic.thread.isDefault
+        if splitSelectedAddress?.canonicalSessionId == sid || (isDefault && splitSelectedBotId == botId && splitSelectedAddress == nil) {
+            splitSelectedAddress = nil
+        }
+        Task { @MainActor in
+            if host.isSessionStreaming(sid) {
+                await host.abortActiveTurn(sessionId: sid)
+            }
+            guard await host.clearSession(sid) else { return }
+            if !isDefault {
+                _ = threadStore.deleteThread(botId: botId, threadId: threadId)
+            } else if topic.thread.isPinned {
+                threadStore.togglePin(botId: botId, threadId: threadId)
+            }
+            if selectedBotFilterId == botId && !allActiveTopics.contains(where: { $0.bot.id == botId }) {
+                selectedBotFilterId = nil
+            }
+        }
+    }
+
     private func recentTopicRow(_ topic: RecentTopic) -> some View {
         let bot = topic.bot
         let thread = topic.thread
-        let pending = host.pendingApprovals.filter { $0.sessionId == thread.sessionId }.count
-            + host.pendingDSHQuestions.filter { $0.sessionId == thread.sessionId }.count
+        let pending = sessionPendingCount(thread.sessionId)
         let isSelectedInSplit = usesSplitView && splitActiveBot?.id == bot.id
             && (splitSelectedAddress?.canonicalSessionId ?? threadStore.activeSessionId(for: bot.id)) == thread.sessionId
         return Group {
@@ -959,48 +1227,91 @@ public struct UnifiedConversationsTabView: View {
                 .tint(DS.Color.accent)
             }
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                DSHaptics.impact(.medium)
+                pendingDeleteTopic = topic
+                showDeleteTopicConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            if !thread.isDefault {
+                Button {
+                    DSHaptics.impact(.soft)
+                    archiveTopicFromList(topic)
+                } label: {
+                    Label("归档", systemImage: "archivebox")
+                }
+                .tint(.indigo)
+            }
+        }
     }
 
     private func recentTopicRowLabel(topic: RecentTopic, bot: BotProfile, thread: BotThread, pending: Int, selected: Bool) -> some View {
-        HStack(spacing: DS.Space.s12) {
-            DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot), isPrivate: bot.isPrivate, size: 44)
+        let isStreaming = host.isSessionStreaming(thread.sessionId)
+        let avatarTint = DS.Style.botAvatarColor(bot)
+        let headline = cleanConversationHeadline(for: thread, bot: bot)
+        let preview = host.sessionPreview(for: thread.sessionId)?
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return HStack(spacing: DS.Space.s12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .fill(avatarTint.opacity(0.14))
+                    .frame(width: 38, height: 38)
+                Image(systemName: thread.isPinned ? "pin.fill" : (isStreaming ? "waveform" : "bubble.left.and.text.bubble.right.fill"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(avatarTint)
+            }
+            .accessibilityHidden(true)
+
             VStack(alignment: .leading, spacing: DS.Space.s4) {
                 HStack(spacing: DS.Space.xs) {
-                    Text(bot.isPrivate ? bot.name : (thread.isDefault ? bot.name : thread.title))
+                    Text(headline)
                         .dsFont(.intentTitle)
                         .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkPrimary)
                         .lineLimit(dynamicType.isAccessibilitySize ? 2 : 1)
-                    if thread.isPinned && !bot.isPrivate {
-                        Image(systemName: "pin.fill")
-                            .dsFont(.navMeta)
-                            .foregroundStyle(DS.Color.accent)
-                    }
                     Spacer(minLength: DS.Space.s4)
-                    if bot.isPrivate {
-                        Image(systemName: "lock.fill")
-                            .foregroundStyle(DS.Color.statusWarning)
-                    } else if pending > 0 {
+                    if pending > 0 {
                         DSStatusBadge("\(pending) 待办", color: DS.Color.statusWarning)
-                    } else if host.isSessionStreaming(thread.sessionId) {
+                    } else if isStreaming {
                         DSStatusBadge("运行中", color: DS.Color.accent)
                     } else if topic.activity > .distantPast {
-                        Text(topic.activity.formatted(date: .omitted, time: .shortened))
+                        Text(formatRelativeActivity(topic.activity))
                             .dsFont(.navMeta)
                             .foregroundStyle(DS.Color.inkTertiary)
                     }
                 }
-                if bot.isPrivate {
-                    Text("解锁后查看话题内容")
+                if let preview, !preview.isEmpty {
+                    Text(preview)
                         .dsFont(.captionRegular)
                         .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
                 } else {
-                    Text(thread.isDefault ? "\(bot.name) · 主会话" : bot.name)
-                        .dsFont(.navMeta)
-                        .foregroundStyle(DS.Color.inkTertiary)
-                    Text(host.sessionPreview(for: thread.sessionId) ?? "开始这个话题")
+                    Text(isStreaming ? "正在生成回复…" : "点击继续此会话")
                         .dsFont(.captionRegular)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineLimit(dynamicType.isAccessibilitySize ? 3 : 2)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: DS.Space.xs) {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(avatarTint)
+                            .frame(width: 5, height: 5)
+                        Text(bot.name)
+                            .dsFont(.microBadge)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(DS.Color.surface, in: Capsule())
+
+                    if thread.isDefault {
+                        Text("主会话")
+                            .dsFont(.microBadge)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                    }
                 }
             }
         }
@@ -1010,19 +1321,42 @@ public struct UnifiedConversationsTabView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
-            Button {
-                DSHaptics.impact(.soft)
-                activeSheet = .threads(bot)
-            } label: {
-                Label("管理此 Bot 的话题", systemImage: "square.stack")
-            }
             if !bot.isPrivate {
                 Button {
                     DSHaptics.impact(.soft)
                     threadStore.togglePin(botId: bot.id, threadId: thread.id)
                 } label: {
-                    Label(thread.isPinned ? "取消置顶" : "置顶话题", systemImage: "pin")
+                    Label(thread.isPinned ? "取消置顶" : "置顶会话", systemImage: thread.isPinned ? "pin.slash" : "pin")
                 }
+                if !thread.isDefault {
+                    Button {
+                        DSHaptics.impact(.soft)
+                        renameTopicText = thread.title
+                        renamingTopic = topic
+                    } label: {
+                        Label("重命名会话", systemImage: "pencil")
+                    }
+                    Button {
+                        DSHaptics.impact(.soft)
+                        archiveTopicFromList(topic)
+                    } label: {
+                        Label("归档会话", systemImage: "archivebox")
+                    }
+                }
+            }
+            Button {
+                DSHaptics.impact(.soft)
+                activeSheet = .threads(bot)
+            } label: {
+                Label("查看「\(bot.name)」全部话题", systemImage: "square.stack")
+            }
+            Divider()
+            Button(role: .destructive) {
+                DSHaptics.impact(.medium)
+                pendingDeleteTopic = topic
+                showDeleteTopicConfirm = true
+            } label: {
+                Label(thread.isDefault ? "清空并移除会话" : "删除此会话", systemImage: "trash")
             }
         }
     }
@@ -1141,6 +1475,16 @@ public struct UnifiedConversationsTabView: View {
                 } label: {
                     Label("编辑智能体", systemImage: "slider.horizontal.3")
                 }
+                if host.hasSessionHistory(bot.id) {
+                    Button(role: .destructive) {
+                        DSHaptics.impact(.medium)
+                        let defThread = threads.first(where: \.isDefault) ?? BotThread(id: "default", botId: bot.id, title: "主会话", isDefault: true)
+                        pendingDeleteTopic = RecentTopic(bot: bot, thread: defThread, activity: host.sessionActivityDate(for: bot.id) ?? .distantPast)
+                        showDeleteTopicConfirm = true
+                    } label: {
+                        Label("清空主会话记录", systemImage: "eraser")
+                    }
+                }
             }
             if !bot.isMain {
                 if !bot.isPrivate { Divider() }
@@ -1194,7 +1538,7 @@ public struct UnifiedConversationsTabView: View {
                     } else if !bot.isPrivate {
                         let lastDate = lastActivityDate(for: bot.id)
                         if lastDate > .distantPast {
-                            Text(lastDate.formatted(date: .omitted, time: .shortened))
+                            Text(formatRelativeActivity(lastDate))
                                 .dsFont(.navMeta)
                                 .foregroundStyle(DS.Color.inkTertiary)
                         }

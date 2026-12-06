@@ -26,6 +26,10 @@ final class ToolIntentPresenterTests: XCTestCase {
         let editPres = ToolIntentPresenter.present(edit)
         XCTAssertTrue(editPres.title.contains("_build_danmaku_context"))
         XCTAssertEqual(editPres.targetPill, "migu_live.py")
+        XCTAssertEqual(editPres.outcomeSummary, "45ms")
+        XCTAssertEqual(ToolIntentPresenter.editDiffCounts(for: edit)?.added, 2)
+        XCTAssertEqual(ToolIntentPresenter.editDiffCounts(for: edit)?.removed, 2)
+        XCTAssertEqual(ToolIntentPresenter.localizedToolBadge(for: "apply_patch").label, "修改")
 
         let py = DSHToolActivity(
             id: "p1", callId: "c3", sessionId: "s1", turnId: "t1",
@@ -36,7 +40,7 @@ final class ToolIntentPresenterTests: XCTestCase {
         )
         let pyPres = ToolIntentPresenter.present(py)
         XCTAssertEqual(pyPres.title, "运行 Python 脚本")
-        XCTAssertEqual(pyPres.outcomeSummary, "执行完成 · 400ms")
+        XCTAssertEqual(pyPres.outcomeSummary, "400ms")
     }
 
     func testPurposeIsDecodedAndCacheTracksResultChanges() {
@@ -117,6 +121,17 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(diff?.addedCount, 1)
         XCTAssertEqual(diff?.removedCount, 1)
         XCTAssertEqual(diff?.fileLabel, "migu_live.py")
+
+        let patch = DSHToolActivity(
+            id: "d2", callId: "c2", sessionId: "s1", turnId: "t1",
+            toolName: "apply_patch", phase: "completed",
+            arguments: #"{"patch_text":"*** Begin Patch\n*** Update File: files/migu_live.py\n@@\n-old_line\n+new_line_1\n+new_line_2\n*** End Patch"}"#,
+            result: "ok", fileSummary: "files/migu_live.py",
+            timestamp: .distantPast, sequence: 2, durationMs: 30
+        )
+        let patchPres = ToolIntentPresenter.present(patch)
+        XCTAssertEqual(patchPres.addedLines, 2)
+        XCTAssertEqual(patchPres.removedLines, 1)
     }
 
     func testClusterAggregatesOnlyConsecutiveSucceededSameFileReads() {

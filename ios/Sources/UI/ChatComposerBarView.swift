@@ -54,15 +54,22 @@ extension ChatView {
     }
 
     private var composerPermissionButton: some View {
-        Button {
+        let mode = liveBot.permissionMode
+        let iconName: String = mode == "autoReview"
+            ? "bolt.shield.fill"
+            : (mode == "readOnly" ? "lock.shield" : "checkmark.shield")
+        let shortLabel: String = mode == "autoReview"
+            ? "自动"
+            : (mode == "readOnly" ? "只读" : "审批")
+        return Button {
             DSHaptics.impact(.soft)
             dispatchSessionAction(.settings)
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: "checkmark.shield")
+                Image(systemName: iconName)
                     .font(.system(size: 10.5, weight: .semibold))
                 if !dynamicType.isAccessibilitySize {
-                    Text(liveBot.permissionModeLabel)
+                    Text(shortLabel)
                         .dsFont(.microBadge)
                         .lineLimit(1)
                 }
@@ -76,6 +83,7 @@ extension ChatView {
             .contentShape(Rectangle())
         }
         .buttonStyle(DSPressableButtonStyle())
+        .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: false)
         .accessibilityLabel("审批档位：\(liveBot.permissionModeLabel)")
         .accessibilityHint("打开会话设置以调整工具审批策略")
     }
@@ -369,6 +377,8 @@ extension ChatView {
                 .padding(.top, 2)
 
                 if ChatSessionMenu.spotlightQueryToken(input) == nil {
+                let isBusyDrafting = host.isSessionStreaming(activeSessionId)
+                    && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachedFiles.isEmpty)
                 HStack(spacing: 2) {
                     Menu {
                         sessionActionGroups(ChatSessionMenu.composer(in: menuContext))
@@ -381,6 +391,7 @@ extension ChatView {
                     }
                     .menuOrder(.fixed)
                     .accessibilityLabel("添加附件或引用")
+                    if !isBusyDrafting {
                     Button {
                         guard !isLocked else { return }
                         if ChatSessionMenu.spotlightQueryToken(input) != nil {
@@ -404,6 +415,7 @@ extension ChatView {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(DSPressableButtonStyle())
+                    .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: false)
                     .accessibilityLabel("打开会话指令")
                     .accessibilityHint("显示并筛选斜杠命令")
                     .disabled(!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -433,7 +445,9 @@ extension ChatView {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(DSPressableButtonStyle())
+                    .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: false)
                     .accessibilityLabel(isPlanMode ? "关闭计划模式" : "开启计划模式")
+                    }
 
                     if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         if let retryReqId = host.retryRequests[activeSessionId],
