@@ -67,7 +67,16 @@ enum DSChatControlText {
 
 private struct StreamingTextSegmentCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.segmentRevision == rhs.segmentRevision
+        if lhs.segmentRevision > 0 && rhs.segmentRevision > 0 {
+            return lhs.segmentID == rhs.segmentID
+                && lhs.segmentRevision == rhs.segmentRevision
+                && lhs.isComplete == rhs.isComplete
+                && lhs.controlTextFiltered == rhs.controlTextFiltered
+                && lhs.phaseAccent == rhs.phaseAccent
+                && lhs.hasMultipleTextSegments == rhs.hasMultipleTextSegments
+        }
+        return lhs.segmentID == rhs.segmentID
+            && lhs.segmentRevision == rhs.segmentRevision
             && lhs.stableBlocks == rhs.stableBlocks
             && lhs.liveTail == rhs.liveTail
             && lhs.isComplete == rhs.isComplete
@@ -76,6 +85,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
             && lhs.hasMultipleTextSegments == rhs.hasMultipleTextSegments
     }
 
+    let segmentID: String
     let segmentRevision: Int
     let segmentTextProvider: () -> String
     let hasSelectableText: Bool
@@ -157,7 +167,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                     }
                 }
             }
-            .padding(DS.Space.xs)
+            .padding(DS.Space.sm)
             .background(DS.Color.codeSurface)
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -271,6 +281,7 @@ public struct StreamingTurnRow: View {
     private let activeTurnActivityFingerprint: [String]
     private let runningActivityIDs: Set<String>
     let showsBotIdentity: Bool
+    let hasRunningTurnToolInTimeline: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
     let onSelectToSteer: ((String) -> Void)?
@@ -284,6 +295,7 @@ public struct StreamingTurnRow: View {
         liveStream: StreamingTurnState,
         activeTurnActivities: [DSHToolActivity] = [],
         showsBotIdentity: Bool = true,
+        hasRunningTurnToolInTimeline: Bool = false,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
         onSelectToSteer: ((String) -> Void)? = nil,
@@ -298,6 +310,7 @@ public struct StreamingTurnRow: View {
         self.activeTurnActivityFingerprint = activeTurnActivities.map { $0.id + ":" + $0.phase }
         self.runningActivityIDs = Set(activeTurnActivities.lazy.filter { $0.phase == "started" }.map(\.id))
         self.showsBotIdentity = showsBotIdentity
+        self.hasRunningTurnToolInTimeline = hasRunningTurnToolInTimeline
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
         self.onSelectToSteer = onSelectToSteer
@@ -352,6 +365,7 @@ public struct StreamingTurnRow: View {
                 : segment.hasVisibleCharacters
             if hasVisibleText {
                 StreamingTextSegmentCard(
+                    segmentID: segment.id,
                     segmentRevision: segment.revision,
                     segmentTextProvider: { visible },
                     hasSelectableText: hasVisibleText,
@@ -410,7 +424,7 @@ public struct StreamingTurnRow: View {
                 }
                 .animation(nil, value: liveStream.contentByteCount)
                 .animation(nil, value: liveStream.reasoningByteCount)
-            } else if (liveStream.liveToolSummary ?? "").isEmpty {
+            } else if (liveStream.liveToolSummary ?? "").isEmpty && !hasRunningTurnToolInTimeline {
                 HStack(spacing: DS.Space.xs) {
                     if !reduceMotion {
                         ProgressView()
@@ -421,7 +435,10 @@ public struct StreamingTurnRow: View {
                             .fill(phaseAccent)
                             .frame(width: 6, height: 6)
                     }
-                    Text(liveStream.phase.label)
+                    let phaseText = (liveStream.hasCommittedStepInTurn && liveStream.phase == .connecting)
+                        ? "正在继续处理…"
+                        : liveStream.phase.label
+                    Text(phaseText)
                         .dsFont(.captionRegular)
                         .foregroundStyle(DS.Color.inkSecondary)
                     Spacer(minLength: 0)
@@ -441,6 +458,7 @@ public struct StreamingTurnRow: View {
             // suppressed when an in-place running tool card is already visible in `segments`.
             let hasVisibleRunningToolCard: Bool = {
                 guard case .toolRunning = liveStream.phase else { return false }
+                if hasRunningTurnToolInTimeline { return true }
                 return liveStream.segments.contains { segment in
                     guard case .toolGroup(let identifiers) = segment.kind else { return false }
                     return identifiers.contains(where: runningActivityIDs.contains)
@@ -550,7 +568,7 @@ private struct StreamStallNoticeRow: View {
 /// Inline composer telemetry. The compact caption keeps recent context and live rate
 /// visible without taking a separate row from the transcript or keyboard.
 struct ChatSessionMetricsButton: View {
-    @ObservedObject var stream: StreamingTurnState
+    @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
     let metrics: SessionLiveTelemetry?
     let running: Bool
     let onOpen: () -> Void
@@ -562,11 +580,11 @@ struct ChatSessionMetricsButton: View {
         } else {
             values.append("上下文 —")
         }
-        if running, stream.bytesPerSecond > 0 {
-            values.append(String(format: "%.1f KiB/s", Double(stream.bytesPerSecond) / 1024))
+        if running, streamMetrics.bytesPerSecond > 0 {
+            values.append(String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024))
         } else if !running, let rate = metrics?.tokensPerSecond {
             values.append(String(format: "均%.1f tok/s", rate))
-        } else if running, let first = stream.firstTokenMs {
+        } else if running, let first = streamMetrics.firstTokenMs {
             values.append(String(format: "首响 %.1fs", Double(first) / 1000))
         } else if running {
             values.append("等待首响")
@@ -581,12 +599,12 @@ struct ChatSessionMetricsButton: View {
         if let input = metrics?.latestRequestInputTokens {
             values.append("最近一次上下文输入 \(input.formatted()) tokens")
         }
-        if running, stream.bytesPerSecond > 0 {
-            values.append(String(format: "当前输出速率 %.1f KiB/s", Double(stream.bytesPerSecond) / 1024))
+        if running, streamMetrics.bytesPerSecond > 0 {
+            values.append(String(format: "当前输出速率 %.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024))
         } else if !running, let rate = metrics?.tokensPerSecond {
             values.append(String(format: "平均输出速率 %.1f tokens 每秒", rate))
         }
-        if running, let first = stream.firstTokenMs {
+        if running, let first = streamMetrics.firstTokenMs {
             values.append(String(format: "首响应 %.1f 秒", Double(first) / 1000))
         }
         return values.joined(separator: "，")

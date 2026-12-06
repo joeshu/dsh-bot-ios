@@ -38,6 +38,11 @@ final class ChatPresentationState: ObservableObject {
         let timed = durations.keys.filter { $0.session == session }.sorted { $0.item < $1.item }
         if timed.count > 512 { for key in timed.prefix(timed.count - 512) { durations.removeValue(forKey: key) } }
     }
+    private static func normalizedStepSlice(_ text: String) -> String {
+        StreamingMarkdownPresentation.normalizeNewlines(text)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+    }
+
     func adopt(stream: StreamingTurnState, message: ChatMessageItem) {
         guard message.presentationPersistence == .committed,
               stream.sessionId == message.sessionId else { return }
@@ -46,10 +51,14 @@ final class ChatPresentationState: ObservableObject {
         }
         guard let slices = message.assistantSlices() else {
             // Legacy/raw assistant rows have no slice manifest. Transfer only an
-            // exact, unique reasoning match; never infer by position or prefix.
+            // exact (or newline-normalized) unique reasoning match; never infer by position or prefix.
+            let normalizedMessageReasoning = Self.normalizedStepSlice(message.reasoning)
             let matches = segments.filter { segment in
                 guard case .thinking(let text, _, _) = segment.kind else { return false }
-                return !message.reasoning.isEmpty && text == message.reasoning
+                guard !message.reasoning.isEmpty else { return false }
+                return text == message.reasoning
+                    || (!normalizedMessageReasoning.isEmpty
+                        && Self.normalizedStepSlice(text) == normalizedMessageReasoning)
             }
             guard matches.count == 1, let segment = matches.first,
                   case .thinking(_, _, let duration) = segment.kind else { return }
@@ -61,9 +70,18 @@ final class ChatPresentationState: ObservableObject {
         // Never associate by proximity, prefixes, or an identical tool name.
         for (segment, slice) in zip(segments, slices) {
             switch (segment.kind, slice.kind) {
-            case (.thinking(let text, _, _), .thinking) where text == slice.value: break
-            case (.text(let text, _, _, _), .text) where text == slice.value: break
-            default: return
+            case (.thinking(let text, _, _), .thinking)
+                where text == slice.value
+                    || (!slice.value.isEmpty
+                        && Self.normalizedStepSlice(text) == Self.normalizedStepSlice(slice.value)):
+                break
+            case (.text(let text, _, _, _), .text)
+                where text == slice.value
+                    || (!slice.value.isEmpty
+                        && Self.normalizedStepSlice(text) == Self.normalizedStepSlice(slice.value)):
+                break
+            default:
+                return
             }
         }
         for (segment, slice) in zip(segments, slices) {

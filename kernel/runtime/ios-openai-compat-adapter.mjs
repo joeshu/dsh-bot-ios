@@ -262,6 +262,9 @@ export function anthropicToOpenAiRequest(body) {
     messages,
     stream: body.stream !== false,
   }
+  if (out.stream) {
+    out.stream_options = { include_usage: true }
+  }
   if (typeof body.max_tokens === 'number' && body.max_tokens > 0) {
     out.max_tokens = body.max_tokens
   }
@@ -293,7 +296,39 @@ function formatSse(event, data) {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
 }
 
-export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackModel) {
+async function readChunkWithGuard(reader, signal, idleTimeoutMs) {
+  if (signal?.aborted) {
+    try { await reader.cancel(signal.reason) } catch {}
+    throw signal.reason ?? new Error('Stream aborted')
+  }
+  let timer
+  let onAbort
+  const guards = []
+  if (signal) {
+    guards.push(new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('Stream aborted'))
+      signal.addEventListener('abort', onAbort, { once: true })
+    }))
+  }
+  if (Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0) {
+    guards.push(new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`SSE stream idle timeout (${idleTimeoutMs}ms)`)), idleTimeoutMs)
+      timer.unref?.()
+    }))
+  }
+  try {
+    if (guards.length === 0) return await reader.read()
+    return await Promise.race([reader.read(), ...guards])
+  } catch (err) {
+    try { await reader.cancel(err) } catch {}
+    throw err
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (signal && onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackModel, { signal, idleTimeoutMs = 90_000 } = {}) {
   const encoder = new TextEncoder()
   const contentType = (openAiResponse.headers.get('content-type') || '').toLowerCase()
 
@@ -309,9 +344,10 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
       let nextBlockIndex = 0
       let activeThinkingIndex = null
       let activeTextIndex = null
-      const activeTools = new Map() // openAi tool index -> { blockIndex, id, name }
+      const activeTools = new Map() // openAi tool index -> { blockIndex, id, name, started, closed, pendingArgs }
       let finishReason = null
       let inputTokens = 0
+      let cacheReadTokens = 0
       let outputTokens = 0
 
       const ensureStarted = () => {
@@ -346,11 +382,38 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
         }
       }
 
+      const ensureToolStarted = (state, force = false) => {
+        if (state.started) return true
+        if (!state.name && !force) return false
+        for (const other of activeTools.values()) {
+          if (!other.started && other.blockIndex < state.blockIndex && (other.name || force)) {
+            ensureToolStarted(other, force)
+          }
+        }
+        state.started = true
+        if (!state.id) state.id = `toolu_${state.blockIndex}_${Date.now().toString(36)}`
+        emit('content_block_start', {
+          type: 'content_block_start',
+          index: state.blockIndex,
+          content_block: { type: 'tool_use', id: state.id, name: state.name || 'unknown_tool', input: {} },
+        })
+        if (state.pendingArgs) {
+          emit('content_block_delta', {
+            type: 'content_block_delta',
+            index: state.blockIndex,
+            delta: { type: 'input_json_delta', partial_json: state.pendingArgs },
+          })
+          state.pendingArgs = ''
+        }
+        return true
+      }
+
       const closeAllBlocks = () => {
         closeThinking()
         closeText()
         for (const t of activeTools.values()) {
           if (!t.closed) {
+            ensureToolStarted(t, true)
             emit('content_block_stop', { type: 'content_block_stop', index: t.blockIndex })
             t.closed = true
           }
@@ -370,6 +433,8 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
         if (parsed.usage) {
           if (typeof parsed.usage.prompt_tokens === 'number') inputTokens = parsed.usage.prompt_tokens
           if (typeof parsed.usage.completion_tokens === 'number') outputTokens = parsed.usage.completion_tokens
+          const cached = parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens
+          if (typeof cached === 'number' && cached >= 0) cacheReadTokens = cached
         }
         const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null
         if (!choice) return
@@ -429,24 +494,31 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
               const blockIndex = nextBlockIndex++
               state = {
                 blockIndex,
-                id: tc.id || `toolu_${blockIndex}_${Date.now().toString(36)}`,
-                name: tc.function?.name || '',
+                id: typeof tc.id === 'string' ? tc.id : '',
+                name: typeof tc.function?.name === 'string' ? tc.function.name : '',
+                started: false,
                 closed: false,
+                pendingArgs: '',
               }
               activeTools.set(key, state)
-              emit('content_block_start', {
-                type: 'content_block_start',
-                index: blockIndex,
-                content_block: { type: 'tool_use', id: state.id, name: state.name, input: {} },
-              })
+            } else {
+              if (!state.id && typeof tc.id === 'string' && tc.id) state.id = tc.id
+              if (!state.started && typeof tc.function?.name === 'string' && tc.function.name) {
+                state.name += tc.function.name
+              }
             }
             const argsChunk = tc.function?.arguments
-            if (typeof argsChunk === 'string' && argsChunk.length > 0) {
-              emit('content_block_delta', {
-                type: 'content_block_delta',
-                index: state.blockIndex,
-                delta: { type: 'input_json_delta', partial_json: argsChunk },
-              })
+            const hasArgs = typeof argsChunk === 'string' && argsChunk.length > 0
+            if (hasArgs) {
+              if (ensureToolStarted(state)) {
+                emit('content_block_delta', {
+                  type: 'content_block_delta',
+                  index: state.blockIndex,
+                  delta: { type: 'input_json_delta', partial_json: argsChunk },
+                })
+              } else {
+                state.pendingArgs += argsChunk
+              }
             }
           }
         }
@@ -462,7 +534,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
           const decoder = new TextDecoder()
           let buffer = ''
           while (true) {
-            const { value, done } = await reader.read()
+            const { value, done } = await readChunkWithGuard(reader, signal, idleTimeoutMs)
             if (done) break
             buffer += decoder.decode(value, { stream: true })
             let nl
@@ -496,6 +568,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
           usage: {
             input_tokens: inputTokens,
             output_tokens: outputTokens,
+            ...(cacheReadTokens > 0 ? { cache_read_input_tokens: cacheReadTokens } : {}),
           },
         })
         emit('message_stop', { type: 'message_stop' })
@@ -622,15 +695,28 @@ export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficia
       } else if (headers.has('authorization')) {
         oaiHeaders.set('authorization', headers.get('authorization'))
       }
-      const oaiResp = await baseFetch(chatCompletionsUrl.href, {
+      let oaiResp = await baseFetch(chatCompletionsUrl.href, {
         method: 'POST',
         headers: oaiHeaders,
         body: JSON.stringify(openAiBody),
         signal: init?.signal,
         redirect: 'follow',
       })
+      if (!oaiResp.ok && (oaiResp.status === 400 || oaiResp.status === 422) && openAiBody.stream_options) {
+        const errText = await oaiResp.clone().text().catch(() => '')
+        if (/stream_options|include_usage|extra_forbidden|unrecognized|unknown/i.test(errText)) {
+          const { stream_options: _ignored, ...withoutStreamOptions } = openAiBody
+          oaiResp = await baseFetch(chatCompletionsUrl.href, {
+            method: 'POST',
+            headers: oaiHeaders,
+            body: JSON.stringify(withoutStreamOptions),
+            signal: init?.signal,
+            redirect: 'follow',
+          })
+        }
+      }
       if (!oaiResp.ok) return oaiResp
-      return createAnthropicSseFromOpenAiResponse(oaiResp, anthropicBody.model)
+      return createAnthropicSseFromOpenAiResponse(oaiResp, anthropicBody.model, { signal: init?.signal })
     }
 
     if (openAiFallbackOrigins.has(parsedUrl.origin) && bodyText) {
@@ -652,7 +738,7 @@ export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficia
     if (primaryResp.ok) {
       const ct = (primaryResp.headers.get('content-type') || '').toLowerCase()
       if (ct.includes('text/event-stream') && primaryResp.body) {
-        return ensureAnthropicStreamComplete(primaryResp)
+        return ensureAnthropicStreamComplete(primaryResp, { signal: init?.signal })
       }
       return primaryResp
     }
@@ -685,7 +771,7 @@ export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficia
  * emitting `message_start` without a trailing `message_stop`, synthesizes the
  * missing closing events so DSH does not abort with "stream ended before message_stop".
  */
-export function ensureAnthropicStreamComplete(response) {
+export function ensureAnthropicStreamComplete(response, { signal, idleTimeoutMs = 90_000 } = {}) {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let seenMessageStart = false
@@ -719,7 +805,7 @@ export function ensureAnthropicStreamComplete(response) {
       const reader = response.body.getReader()
       try {
         while (true) {
-          const { value, done } = await reader.read()
+          const { value, done } = await readChunkWithGuard(reader, signal, idleTimeoutMs)
           if (done) break
           if (value && value.byteLength > 0) {
             scanText(decoder.decode(value, { stream: true }))

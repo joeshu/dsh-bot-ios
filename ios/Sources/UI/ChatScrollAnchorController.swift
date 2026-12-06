@@ -137,6 +137,7 @@ extension ChatView {
             guard !Task.isCancelled else { return }
             pendingTailScroll = nil
             guard activeSessionId == session, followsLiveOutput, !isLocked,
+                  !scrollPosition.isUserInteracting,
                   pendingSearchMessageID == nil, pendingReaderMessageID == nil,
                   !restoringReaderPosition else { return }
             lastTailScrollTime = ProcessInfo.processInfo.systemUptime

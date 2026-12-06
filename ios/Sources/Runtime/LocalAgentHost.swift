@@ -157,6 +157,7 @@ public final class LocalAgentHost: ObservableObject {
         var startedAt = Date()
         var firstStreamTokenAt: Date?
         var firstVisibleTextUptime: TimeInterval?
+        var lastStreamFlushUptime: TimeInterval = -.infinity
         var lastStreamRateSampleUptime: TimeInterval = -.infinity
         var lastActivityAt = Date()
         var firstTokenMs: Int?
@@ -166,6 +167,7 @@ public final class LocalAgentHost: ObservableObject {
         var interruptionRequested = false
         var sentCancellation = false
         var latestPresentationSequence = -1
+        var promotionCappedAfterSequence: Int? = nil
         var wire = ChatStreamLedger()
         var durability = ChatDurabilityCursor()
         var recoveryContent = ChatRecoveryTail(capacity: 128 * 1024)
@@ -188,9 +190,15 @@ public final class LocalAgentHost: ObservableObject {
 
     private static let maxConcurrentNativeTurns = 2
     private var activeTurnsBySession: [String: ActiveTurnContext] = [:]
+    private var backgroundGraceTask: Task<Void, Never>?
+    private var runtimeSuspended = false
 
     public func isSessionStreaming(_ sessionId: String) -> Bool {
         activeTurnsBySession[sessionId] != nil
+    }
+
+    public func promotionCappedAfterSequence(for sessionId: String) -> Int? {
+        activeTurnsBySession[sessionId]?.promotionCappedAfterSequence
     }
 
     public func isBotStreaming(_ botId: String) -> Bool {
@@ -2912,8 +2920,15 @@ public final class LocalAgentHost: ObservableObject {
                     active.lastActivityAt = Date()
                     continue
                 }
-                if Date().timeIntervalSince(active.lastActivityAt) >= 120 {
-                    self.setStreamError("流式响应超过 120 秒无新数据（网络可能已断开），正在尝试停止，请核对后续写。", for: targetSessionId)
+                let hasRunningTool = self.dshToolActivities.contains {
+                    $0.sessionId == targetSessionId && $0.turnId == turnId && $0.phase == "started"
+                }
+                let stallLimitSeconds: TimeInterval = hasRunningTool ? 330 : 90
+                if Date().timeIntervalSince(active.lastActivityAt) >= stallLimitSeconds {
+                    let message = hasRunningTool
+                        ? "工具执行超过 5 分钟未返回结果，正在尝试安全停止，请核对后续写。"
+                        : "流式响应超过 90 秒无新数据（网络可能已断开），正在尝试停止，请核对后续写。"
+                    self.setStreamError(message, for: targetSessionId)
                     await self.abortActiveTurn(sessionId: targetSessionId)
                     return
                 }
@@ -3933,7 +3948,70 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
+    public func cancelBackgroundGraceSuspend() {
+        backgroundGraceTask?.cancel()
+        backgroundGraceTask = nil
+    }
+
+    public func enterBackgroundWithGrace(
+        remainingTime: @escaping @MainActor () -> TimeInterval = { .infinity },
+        onComplete: @escaping @MainActor () -> Void = {}
+    ) {
+        cancelBackgroundGraceSuspend()
+        var privateSessionIDs: [String] = []
+        for (sId, ctx) in activeTurnsBySession {
+            let isPrivate = resolveAddress(sId).flatMap(bot(for:))?.isPrivate == true
+            if isPrivate {
+                ctx.interruptionRequested = true
+                flushPendingStreamBuffers(for: sId)
+                checkpointStreamingDraftIfNeeded(for: ctx, force: true, interrupted: true)
+                privateSessionIDs.append(sId)
+            } else {
+                checkpointStreamingDraftIfNeeded(for: ctx, force: true)
+            }
+        }
+        backgroundGraceTask = Task { @MainActor [weak self] in
+            guard let self else {
+                onComplete()
+                return
+            }
+            defer { self.backgroundGraceTask = nil }
+            for sId in privateSessionIDs {
+                await self.abortActiveTurn(sessionId: sId)
+                if self.activeTurnsBySession[sId] != nil {
+                    self.lastCancelledSessionId = sId
+                    self.finishTurn(for: sId, params: ["status": "aborted", "interruptedByRuntime": true])
+                }
+            }
+            await self.flushWorkspacePersistence()
+            guard !Task.isCancelled else {
+                onComplete()
+                return
+            }
+            if !self.activeTurnsBySession.isEmpty {
+                for _ in 0..<18 {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard !Task.isCancelled else {
+                        onComplete()
+                        return
+                    }
+                    if self.activeTurnsBySession.isEmpty || remainingTime() < 8.0 {
+                        break
+                    }
+                }
+            }
+            guard !Task.isCancelled else {
+                onComplete()
+                return
+            }
+            await self.suspendForBackground()
+            onComplete()
+        }
+    }
+
     public func suspendForBackground() async {
+        cancelBackgroundGraceSuspend()
+        runtimeSuspended = true
         recordRuntimeEvidence(.backgroundSuspend)
         await flushWorkspacePersistence()
         guard let channel else { return }
@@ -3960,8 +4038,15 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func resumeFromBackground() async {
+        let wasWaitingInGrace = (backgroundGraceTask != nil)
+        cancelBackgroundGraceSuspend()
         MemoryGovernor.shared.refreshSnapshot()
         recordRuntimeEvidence(.foregroundResume)
+        if !runtimeSuspended && wasWaitingInGrace && !activeTurnsBySession.isEmpty
+            && !activeTurnsBySession.values.contains(where: \.sentCancellation) {
+            return
+        }
+        runtimeSuspended = false
         guard let channel else { return }
         _ = try? await channel.request("agent.resume", timeoutSeconds: 5)
         do {
@@ -4717,6 +4802,7 @@ public final class LocalAgentHost: ObservableObject {
                           return record["sessionId"] as? String == sessionId && !id.isEmpty && seq >= cursor && seq < next
                       }) else { return }
                 mergeCommittedRows(Self.decodeHistoryMessages(page, sessionId: sessionId), for: sessionId)
+                mergePersistedArtifacts(page, sessionId: sessionId)
                 cursor = next
             } catch {
                 // Never replay a model/tool to repair an unreadable presentation range.
@@ -4752,6 +4838,30 @@ public final class LocalAgentHost: ObservableObject {
 
     private func mergeHistoryPage(_ response: [String: Any], sessionId id: String) {
         let persisted = Self.decodeHistoryMessages(response, sessionId: id)
+        let current = messagesBySession[id] ?? legacyMessagesBySession[id] ?? []
+        var known = Set(current.map(\.id))
+        var merged = current
+        for message in persisted where known.insert(message.id).inserted {
+            let trimmedNew = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let dupIndex = merged.firstIndex(where: { existing in
+                existing.sequence == nil
+                    && existing.role == message.role
+                    && existing.content.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedNew
+                    && abs(existing.timestamp.timeIntervalSince(message.timestamp)) <= 45
+            }) {
+                // Replace optimistic client-side placeholder with durable sequenced record
+                merged[dupIndex] = message
+            } else {
+                merged.append(message)
+            }
+        }
+        messagesBySession[id] = Self.sortSessionMessages(merged)
+        mergePersistedArtifacts(response, sessionId: id)
+        historyCursors[id] = response["hasMore"] as? Bool == true ? response["nextBeforeSeq"] as? Int : nil
+        loadedHistoryIDs.insert(id)
+    }
+
+    private func mergePersistedArtifacts(_ response: [String: Any], sessionId id: String) {
         let activities = (response["toolActivities"] as? [[String: Any]] ?? []).compactMap { record -> DSHToolActivity? in
             guard let activityId = record["id"] as? String,
                   let callId = record["callId"] as? String,
@@ -4794,24 +4904,6 @@ public final class LocalAgentHost: ObservableObject {
                 decidedAt: Self.optionalToolEventDate(record["decisionTimestamp"])
             )
         }
-        let current = messagesBySession[id] ?? legacyMessagesBySession[id] ?? []
-        var known = Set(current.map(\.id))
-        var merged = current
-        for message in persisted where known.insert(message.id).inserted {
-            let trimmedNew = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let dupIndex = merged.firstIndex(where: { existing in
-                existing.sequence == nil
-                    && existing.role == message.role
-                    && existing.content.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedNew
-                    && abs(existing.timestamp.timeIntervalSince(message.timestamp)) <= 45
-            }) {
-                // Replace optimistic client-side placeholder with durable sequenced record
-                merged[dupIndex] = message
-            } else {
-                merged.append(message)
-            }
-        }
-        messagesBySession[id] = Self.sortSessionMessages(merged)
         if !activities.isEmpty {
             var mergedActivities = dshToolActivities
             var positions: [String: Int] = [:]
@@ -4868,8 +4960,6 @@ public final class LocalAgentHost: ObservableObject {
                 dshApprovalAudits.append(audit)
             }
         }
-        historyCursors[id] = response["hasMore"] as? Bool == true ? response["nextBeforeSeq"] as? Int : nil
-        loadedHistoryIDs.insert(id)
     }
 
     func searchSessionContext(botId: String, sequence: Int) async throws -> [ChatMessageItem] {
@@ -4935,11 +5025,13 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     private func upsertChronologicalMessage(_ message: ChatMessageItem) {
-        if let index = messagesBySession[message.sessionId]?.firstIndex(where: { $0.id == message.id }) {
-            messagesBySession[message.sessionId]?[index] = message
+        var rows = messagesBySession[message.sessionId] ?? []
+        if let index = rows.firstIndex(where: { $0.id == message.id }) {
+            rows[index] = message
         } else {
-            messagesBySession[message.sessionId, default: []].append(message)
+            rows.append(message)
         }
+        messagesBySession[message.sessionId] = rows.count > 1 ? Self.sortSessionMessages(rows) : rows
     }
 
     private static func applyAssistantPresentation(_ fields: [String: Any], to item: inout ChatMessageItem) {
@@ -6170,47 +6262,56 @@ public final class LocalAgentHost: ObservableObject {
         guard let ctx = activeTurnsBySession[sessionId] else { return }
         ctx.flushScheduled = false
         ctx.streamFlushEpoch &+= 1
+        ctx.lastStreamFlushUptime = ProcessInfo.processInfo.systemUptime
         var grew = false
-        if !ctx.pendingReasoningBuffer.isEmpty {
-            ctx.recoveryReasoning.append(ctx.pendingReasoningBuffer)
-            ctx.streamState.appendReasoning(ctx.pendingReasoningBuffer)
-            ctx.pendingReasoningBuffer = ""
-            if !ctx.sentCancellation {
-                ctx.streamState.phase = .thinking
+        ctx.streamState.performBatchUpdate {
+            if !ctx.pendingReasoningBuffer.isEmpty {
+                ctx.recoveryReasoning.append(ctx.pendingReasoningBuffer)
+                ctx.streamState.appendReasoning(ctx.pendingReasoningBuffer)
+                ctx.pendingReasoningBuffer = ""
+                if !ctx.sentCancellation, ctx.streamState.phase != .thinking {
+                    ctx.streamState.phase = .thinking
+                }
+                if ctx.streamState.liveToolSummary != nil {
+                    ctx.streamState.liveToolSummary = nil
+                }
+                grew = true
             }
-            ctx.streamState.liveToolSummary = nil
-            grew = true
-        }
-        if !ctx.pendingContentBuffer.isEmpty {
-            if ctx.firstVisibleTextUptime == nil {
-                ctx.firstVisibleTextUptime = ProcessInfo.processInfo.systemUptime
+            if !ctx.pendingContentBuffer.isEmpty {
+                if ctx.firstVisibleTextUptime == nil {
+                    ctx.firstVisibleTextUptime = ProcessInfo.processInfo.systemUptime
+                }
+                ctx.recoveryContent.append(ctx.pendingContentBuffer)
+                ctx.streamState.appendContent(ctx.pendingContentBuffer)
+                ctx.pendingContentBuffer = ""
+                if !ctx.sentCancellation, ctx.streamState.phase != .generating {
+                    ctx.streamState.phase = .generating
+                }
+                if ctx.streamState.liveToolSummary != nil {
+                    ctx.streamState.liveToolSummary = nil
+                }
+                grew = true
             }
-            ctx.recoveryContent.append(ctx.pendingContentBuffer)
-            ctx.streamState.appendContent(ctx.pendingContentBuffer)
-            ctx.pendingContentBuffer = ""
-            if !ctx.sentCancellation {
-                ctx.streamState.phase = .generating
+            if grew {
+                let now = Date()
+                if ctx.firstStreamTokenAt == nil {
+                    ctx.firstStreamTokenAt = now
+                }
+                let wallElapsed = max(0.25, now.timeIntervalSince(ctx.startedAt))
+                let elapsedSeconds = Int(wallElapsed)
+                if ctx.streamState.elapsedSeconds != elapsedSeconds {
+                    ctx.streamState.elapsedSeconds = elapsedSeconds
+                }
+                let uptime = ProcessInfo.processInfo.systemUptime
+                if let firstText = ctx.firstVisibleTextUptime, uptime - firstText >= 1.0,
+                   uptime - ctx.lastStreamRateSampleUptime >= 1.0 {
+                    ctx.lastStreamRateSampleUptime = uptime
+                    let speed = Int(Double(ctx.streamState.contentByteCount) / (uptime - firstText))
+                    if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
+                }
             }
-            ctx.streamState.liveToolSummary = nil
-            grew = true
         }
         if grew {
-            let now = Date()
-            if ctx.firstStreamTokenAt == nil {
-                ctx.firstStreamTokenAt = now
-            }
-            let wallElapsed = max(0.25, now.timeIntervalSince(ctx.startedAt))
-            let elapsedSeconds = Int(wallElapsed)
-            if ctx.streamState.elapsedSeconds != elapsedSeconds {
-                ctx.streamState.elapsedSeconds = elapsedSeconds
-            }
-            let uptime = ProcessInfo.processInfo.systemUptime
-            if let firstText = ctx.firstVisibleTextUptime, uptime - firstText >= 1.0,
-               uptime - ctx.lastStreamRateSampleUptime >= 1.0 {
-                ctx.lastStreamRateSampleUptime = uptime
-                let speed = Int(Double(ctx.streamState.contentByteCount) / (uptime - firstText))
-                if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
-            }
             checkpointStreamingDraftIfNeeded(for: ctx)
         }
     }
@@ -6224,16 +6325,24 @@ public final class LocalAgentHost: ObservableObject {
             flushPendingStreamBuffers(for: sessionId)
             return
         }
-        ctx.flushScheduled = true
-        let epoch = ctx.streamFlushEpoch
         let streamedBytes = ctx.streamState.contentByteCount + ctx.streamState.reasoningByteCount
         let flushInterval: UInt64 = streamedBytes >= 65_536
             ? 50_000_000
             : (streamedBytes >= 16_384 ? 42_000_000 : 33_000_000)
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let elapsedNs: UInt64 = ctx.lastStreamFlushUptime.isFinite && nowUptime > ctx.lastStreamFlushUptime
+            ? UInt64((nowUptime - ctx.lastStreamFlushUptime) * 1_000_000_000)
+            : flushInterval
+        if elapsedNs >= flushInterval {
+            flushPendingStreamBuffers(for: sessionId)
+            return
+        }
+        ctx.flushScheduled = true
+        let epoch = ctx.streamFlushEpoch
+        let remainingNs = flushInterval - elapsedNs
         Task { @MainActor [weak self, weak ctx] in
-            // Keep normal turns near 30 FPS; coalesce long transcripts to 20–24 FPS
-            // so growing text and code previews leave room for keyboard interaction.
-            try? await Task.sleep(nanoseconds: flushInterval)
+            // Leading-edge pacer: absorb only the remaining frame budget left by the Node relay.
+            try? await Task.sleep(nanoseconds: remainingNs)
             guard !Task.isCancelled, let self, let ctx,
                   self.activeTurnsBySession[sessionId] === ctx,
                   ctx.streamFlushEpoch == epoch else { return }
@@ -6312,6 +6421,9 @@ public final class LocalAgentHost: ObservableObject {
                 sequence: userSeq
             )
             messagesBySession[targetSessionId] = list
+        }
+        if let userRows = params["userMessages"] as? [[String: Any]], !userRows.isEmpty {
+            mergeCommittedRows(Self.decodeHistoryMessages(["messages": userRows], sessionId: targetSessionId), for: targetSessionId)
         }
 
         let isIncomplete = params["status"] as? String != "completed"
@@ -6536,15 +6648,26 @@ public final class LocalAgentHost: ObservableObject {
                     guard let raw = params["message"] as? [String: Any],
                           raw["sessionId"] as? String == sessionId, raw["role"] as? String == "user",
                           let sequence = raw["sequence"] as? Int, sequence >= 0,
-                          let message = Self.decodeHistoryMessages(["messages": [raw]], sessionId: sessionId).first,
-                          let index = self.messagesBySession[sessionId]?.firstIndex(where: { $0.id == turnId && $0.sequence == nil })
+                          let message = Self.decodeHistoryMessages(["messages": [raw]], sessionId: sessionId).first
                     else { continue }
                     self.unconfirmedSubmissionSessions.remove(sessionId)
-                    if self.messagesBySession[sessionId]?.contains(where: { $0.id == message.id }) == true {
-                        if message.id == turnId { self.messagesBySession[sessionId]?[index] = message }
-                        else { self.messagesBySession[sessionId]?.remove(at: index) }
+                    if params["steered"] as? Bool != true,
+                       let index = self.messagesBySession[sessionId]?.firstIndex(where: { $0.id == turnId && $0.sequence == nil }) {
+                        if self.messagesBySession[sessionId]?.contains(where: { $0.id == message.id }) == true {
+                            if message.id == turnId { self.messagesBySession[sessionId]?[index] = message }
+                            else { self.messagesBySession[sessionId]?.remove(at: index) }
+                        } else {
+                            self.messagesBySession[sessionId]?[index] = message
+                        }
+                        if let current = self.messagesBySession[sessionId], current.count > 1 {
+                            self.messagesBySession[sessionId] = Self.sortSessionMessages(current)
+                        }
                     } else {
-                        self.messagesBySession[sessionId]?[index] = message
+                        self.flushPendingStreamBuffers(for: sessionId)
+                        self.upsertChronologicalMessage(message)
+                        if ctx.streamState.recentSteerNote != nil {
+                            ctx.streamState.recentSteerNote = nil
+                        }
                     }
                 case "chat.stepCommitted":
                     guard !ctx.sentCancellation, let sequence = params["sequence"] as? Int,
@@ -6561,7 +6684,12 @@ public final class LocalAgentHost: ObservableObject {
                         committedMessage = nil
                     }
                     guard ctx.wire.canCommit(version: params["streamVersion"] as? Int,
-                                             through: params["deltaThrough"] as? Int) else { continue }
+                                             through: params["deltaThrough"] as? Int) else {
+                        if ctx.promotionCappedAfterSequence == nil {
+                            ctx.promotionCappedAfterSequence = ctx.latestPresentationSequence
+                        }
+                        continue
+                    }
                     self.unconfirmedSubmissionSessions.remove(sessionId)
                     self.flushPendingStreamBuffers(for: sessionId)
                     ctx.latestPresentationSequence = sequence
@@ -6594,6 +6722,11 @@ public final class LocalAgentHost: ObservableObject {
                         marker.retried = true
                         marker.incomplete = true
                         self.upsertChronologicalMessage(marker)
+                    }
+                case "chat.stepPromotionCapped":
+                    guard !ctx.sentCancellation else { continue }
+                    if ctx.promotionCappedAfterSequence == nil {
+                        ctx.promotionCappedAfterSequence = (params["afterSequence"] as? Int) ?? ctx.latestPresentationSequence
                     }
                 case "chat.retryAvailable":
                     guard !ctx.sentCancellation, let requestId = params["requestId"] as? String else { continue }
@@ -6840,7 +6973,7 @@ public final class LocalAgentHost: ObservableObject {
             if !ctx.pendingReasoningBuffer.isEmpty || !ctx.pendingContentBuffer.isEmpty {
                 flushPendingStreamBuffers(for: sessionId)
             }
-            if !chronologicalStreamingSessions.contains(sessionId) {
+            if !chronologicalStreamingSessions.contains(sessionId) || ctx.promotionCappedAfterSequence != nil {
                 ctx.streamState.recordToolCall(callId: activityId)
             }
             ctx.streamState.phase = .toolRunning(toolName)
@@ -6851,7 +6984,7 @@ public final class LocalAgentHost: ObservableObject {
             if !ctx.pendingReasoningBuffer.isEmpty || !ctx.pendingContentBuffer.isEmpty {
                 flushPendingStreamBuffers(for: sessionId)
             }
-            if !chronologicalStreamingSessions.contains(sessionId) {
+            if !chronologicalStreamingSessions.contains(sessionId) || ctx.promotionCappedAfterSequence != nil {
                 ctx.streamState.recordToolCall(callId: activityId)
             }
         }

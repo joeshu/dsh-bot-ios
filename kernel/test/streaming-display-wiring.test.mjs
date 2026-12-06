@@ -10,7 +10,7 @@ const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
 
 test('render parser normalizes a copy while original response remains available', () => {
   assert.match(models, /content \+= delta\s+let renderDelta = StreamingMarkdownPresentation\.normalizeNewlines/)
-  assert.match(models, /text: existing \+ delta/)
+  assert.match(models, /existing\.append\(delta\)|text: existing \+ delta/)
   assert.match(cards, /StreamingMarkdownPresentation\.classify\(liveTail\)/)
   assert.match(cards, /Text\(verbatim: code\.body\)/)
   assert.match(cards, /UIPasteboard\.general\.string = segmentTextProvider\(\)/)
