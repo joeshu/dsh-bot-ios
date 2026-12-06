@@ -27,7 +27,8 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertTrue(editPres.title.contains("_build_danmaku_context"))
         XCTAssertEqual(editPres.targetPill, "migu_live.py")
         XCTAssertEqual(editPres.outcomeSummary, "45ms")
-        XCTAssertEqual(ToolIntentPresenter.editDiffCounts(for: edit)?.added, 1)
+        XCTAssertEqual(ToolIntentPresenter.editDiffCounts(for: edit)?.added, 2)
+        XCTAssertEqual(ToolIntentPresenter.editDiffCounts(for: edit)?.removed, 2)
         XCTAssertEqual(ToolIntentPresenter.localizedToolBadge(for: "apply_patch").label, "修改")
 
         let py = DSHToolActivity(
