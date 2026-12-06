@@ -126,21 +126,29 @@ struct ChatThinkingDisclosure: View, Equatable {
                     Text(isComplete ? "已思考" : "深度思考中")
                         .dsFont(.captionSemibold)
                         .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
 
                     if let sec = effectiveDuration, sec > 0 {
                         Text("\(sec)s")
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     } else if !isComplete, let startedAt {
                         ToolElapsedLabel(startedAt: startedAt)
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.statusThinking)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
 
                     if !formattedCount.isEmpty {
                         Text("· \(formattedCount)")
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
 
                     Spacer(minLength: 4)
@@ -441,12 +449,21 @@ struct ChatTimelineProcessTool: View {
             Button {
                 toggleExpanded()
             } label: {
-                HStack(alignment: .center, spacing: DS.Space.xs) {
-                    intentTextAndPill(intent: intent)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    trailingStatus(intent: intent)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                Group {
+                    if !dynamicType.isAccessibilitySize {
+                        HStack(alignment: .center, spacing: DS.Space.xs) {
+                            intentTextAndPill(intent: intent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            trailingStatus(intent: intent)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            intentTextAndPill(intent: intent)
+                            trailingStatus(intent: intent)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
