@@ -415,12 +415,19 @@ public struct DSHToolActivityCard: View {
 
 // MARK: - 2b. Collapsed Consecutive Tool Burst Card
 
-public struct DSHToolBurstCard: View {
+public struct DSHToolBurstCard: View, Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.activities == rhs.activities
+            && lhs.approvalSummaries == rhs.approvalSummaries
+            && lhs.compact == rhs.compact
+    }
+
     let activities: [DSHToolActivity]
     let approvalSummaries: [String: String]
     let onViewFull: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
     let compact: Bool
+    private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPresentationSession) private var session
     @State private var isExpanded = false
@@ -438,26 +445,40 @@ public struct DSHToolBurstCard: View {
         self.onViewFull = onViewFull
         self.onOpenFile = onOpenFile
         self.compact = compact
+        self.burstStats = Self.computeBurstStats(activities)
     }
 
-    private var runningActivity: DSHToolActivity? {
-        activities.last(where: { $0.phase == "started" })
+    private static func computeBurstStats(
+        _ activities: [DSHToolActivity]
+    ) -> (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int) {
+        var running: DSHToolActivity?
+        var completed = 0
+        var failed = 0
+        var cancelled = 0
+        var unknown = 0
+        for item in activities {
+            switch item.phase {
+            case "started": running = item
+            case "completed": completed += 1
+            case "failed": failed += 1
+            case "cancelled": cancelled += 1
+            default: unknown += 1
+            }
+        }
+        return (running, completed, failed, cancelled, unknown)
     }
 
-    private var completedCount: Int {
-        activities.filter { $0.phase == "completed" }.count
-    }
+    private var runningActivity: DSHToolActivity? { burstStats.running }
+    private var completedCount: Int { burstStats.completed }
+    private var failedCount: Int { burstStats.failed }
+    private var cancelledCount: Int { burstStats.cancelled }
+    private var unknownCount: Int { burstStats.unknown }
 
-    private var failedCount: Int { activities.filter { $0.phase == "failed" }.count }
-    private var cancelledCount: Int { activities.filter { $0.phase == "cancelled" }.count }
-    private var unknownCount: Int {
-        activities.filter { !["started", "completed", "failed", "cancelled"].contains($0.phase) }.count
-    }
-
-    private var allCompleted: Bool { !activities.isEmpty && completedCount == activities.count }
+    private var allCompleted: Bool { !activities.isEmpty && burstStats.completed == activities.count }
     private var outcomeSummary: String {
         if allCompleted { return "全部执行完成" }
-        return [(completedCount, "成功"), (failedCount, "失败"), (cancelledCount, "取消"), (unknownCount, "未确认")]
+        let stats = burstStats
+        return [(stats.completed, "成功"), (stats.failed, "失败"), (stats.cancelled, "取消"), (stats.unknown, "未确认")]
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)" }
             .joined(separator: " · ")
@@ -537,9 +558,10 @@ public struct DSHToolBurstCard: View {
     }
 
     private var statusTint: Color {
-        if runningActivity != nil { return DS.Color.accent }
-        if failedCount > 0 && completedCount == 0 { return DS.Color.statusDanger }
-        if failedCount > 0 || cancelledCount > 0 || unknownCount > 0 { return DS.Color.statusWarning }
+        let stats = burstStats
+        if stats.running != nil { return DS.Color.accent }
+        if stats.failed > 0 && stats.completed == 0 { return DS.Color.statusDanger }
+        if stats.failed > 0 || stats.cancelled > 0 || stats.unknown > 0 { return DS.Color.statusWarning }
         return allCompleted ? DS.Color.statusSuccess : .secondary
     }
 
@@ -580,6 +602,7 @@ public struct DSHToolBurstCard: View {
         VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
             Button {
                 isExpanded.toggle()
+                DSHaptics.impact(.soft)
             } label: {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {

@@ -202,8 +202,7 @@ final class ChatTranscriptProjection {
                         hasAssistant = true
                     }
                     if item.incomplete != true && item.historyPreview != true
-                       && !DSChatControlText.assistantDisplay(item.content)
-                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                       && DSChatControlText.hasVisibleAssistantContent(item.content) {
                         lastAnswerID = item.id
                     }
                 }
@@ -237,6 +236,17 @@ final class ChatTranscriptProjection {
             sessionAudits = previous.snapshot.sessionAudits
         } else {
             sessionAudits = input.approvals.filter { $0.sessionId == input.sessionID }
+        }
+        if let previous, sameSession,
+           previous.input.messages == input.messages,
+           previous.snapshot.sessionActivities == sessionActivities,
+           previous.snapshot.sessionAudits == sessionAudits,
+           previous.input.activeTurnID == input.activeTurnID,
+           previous.input.showsApprovals == input.showsApprovals,
+           previous.input.activeTurnAllID == input.activeTurnAllID,
+           previous.input.cappedAfterSequence == input.cappedAfterSequence {
+            prior = cache ? (input, previous.settled, previous.snapshot) : nil
+            return previous.snapshot
         }
         var live: [DSHToolActivity] = []
         var old: [DSHToolActivity] = []
@@ -324,7 +334,7 @@ final class ChatTranscriptProjection {
         var all = input.messages.filter { item in
             item.role != "assistant" || !item.reasoning.isEmpty || item.incomplete == true || item.retried == true
                 || item.historyPreview == true
-                || !DSChatControlText.assistantDisplay(item.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || DSChatControlText.hasVisibleAssistantContent(item.content)
         }.map(ChatTranscriptRow.message)
         all.reserveCapacity(all.count + input.activities.count + input.approvals.count)
         all.append(contentsOf: input.activities.lazy.map(ChatTranscriptRow.tool))

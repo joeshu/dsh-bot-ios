@@ -108,3 +108,65 @@ test('Tool expansion performance: no global @ObservedObject ChatPresentationStat
   assert.match(timeline, /private func headerRow\(intent: ToolIntentPresenter\.IntentPresentation\)/, 'ChatTimelineProcessTool must reuse a single ToolIntentPresenter.present(activity) result per render');
   assert.match(timeline, /ToolIntentExplanation\(activity: activity, precomputedIntent: intent\)/);
 });
+
+test('End-to-end streaming audit: 30Hz host isolation, zero-jump markdown parity, LiveMetrics phase, and live top telemetry pill', () => {
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift');
+  const deltaIdx = host.indexOf('case "chat.delta":');
+  assert.ok(deltaIdx > 0);
+  const deltaBlock = host.slice(deltaIdx, deltaIdx + 900);
+  assert.match(
+    deltaBlock,
+    /if self\.unconfirmedSubmissionSessions\.contains\(sessionId\)\s*\{\s*self\.unconfirmedSubmissionSessions\.remove\(sessionId\)\s*\}/,
+    'chat.delta must guard unconfirmedSubmissionSessions.remove to prevent 30Hz LocalAgentHost.objectWillChange broadcast storm'
+  );
+
+  const models = read('ios/Sources/Runtime/AgentModels.swift');
+  assert.match(models, /@Published public var phase: StreamTurnPhase = \.connecting/, 'LiveMetrics must publish stream phase');
+  assert.match(models, /if liveMetrics\.phase != phase \{ liveMetrics\.phase = phase \}/);
+
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
+  assert.match(streaming, /private struct StableMarkdownBlocksView: View, Equatable/);
+  assert.match(streaming, /DSMarkdownText\(block, compactSpacing: false\)\.equatable\(\)/, 'streaming stable blocks must match settled spacing to prevent double layout jump');
+  assert.match(streaming, /Text\("▏"\)\.foregroundColor\(phaseAccent\.opacity\(0\.85\)\)/, 'cursor must not include a leading space that wraps onto an empty line');
+  assert.doesNotMatch(streaming, /Text\(" ▎"\)/);
+
+  const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
+  assert.match(timeline, /private static func utf8Suffix\(_ text: String, maxBytes: Int\)/, 'ultra-long thinking must slice by O(1) UTF-8 bytes');
+
+  const chatView = read('ios/Sources/UI/ChatView.swift');
+  assert.match(chatView, /if topPill == \.telemetry[\s\S]*?LiveChatMetricsRow\(stream: stream\)/, 'top telemetry pill must observe liveMetrics via LiveChatMetricsRow');
+});
+
+test('Round 2 deep streaming optimization: row inset parity, incremental liveTail, live syntax highlighting, 3-zone scroll quantizer, and O(1) projection', () => {
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
+  assert.match(streaming, /\(lhs\.isComplete \|\| lhs\.phaseAccent == rhs\.phaseAccent\)/, 'sealed StreamingTextSegmentCard must not re-render when phaseAccent changes');
+  assert.match(streaming, /\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.padding\(\.horizontal, 8\)\s*\.padding\(\.vertical, 2\)\s*\.onChange\(of: liveStream\.contentByteCount\)/, 'StreamingTurnRow outer insets must match settled messageRow pixel-for-pixel');
+  assert.match(streaming, /DSMarkdownText\.highlightedLiveCode\(/, 'live code card must reuse DSMarkdownText shared syntax highlighting');
+  assert.match(streaming, /Text\(verbatim: code\.body\)/, 'private and ultra-long live code blocks must retain verbatim fallback');
+  assert.match(streaming, /stabilizeUnclosedInlineMarkdown\(/, 'live inline markdown must close trailing unclosed markers to avoid flicker');
+
+  const design = read('ios/Sources/UI/DesignSystem.swift');
+  assert.match(design, /private final class DSCodeLineHighlightCache/, 'DesignSystem must cache highlighted code lines across live and settled views');
+  assert.match(design, /static func highlightedLiveCode\(/);
+  assert.match(design, /static func mayContainInlineMarkdown\(/);
+
+  const models = read('ios/Sources/Runtime/AgentModels.swift');
+  assert.match(models, /private\(set\) var liveTail = ""/, 'SegmentMarkdownParser must maintain incremental liveTail without per-delta concatenation');
+  assert.doesNotMatch(models, /var liveTail: String \{\s*if completedLines\.isEmpty/);
+
+  const presentation = read('ios/Sources/Runtime/StreamingMarkdownPresentation.swift');
+  assert.match(presentation, /let startLine: Int/, 'truncated live code tail must preserve rolling startLine numbers');
+
+  const chatView = read('ios/Sources/UI/ChatView.swift');
+  assert.match(chatView, /let crossedPinned = \(old <= 4\) != \(next <= 4\)/, 'ChatBottomDistance quantizer must track exact <= 4 pin boundary');
+  assert.match(chatView, /let crossedAway = \(old < 36\) != \(next < 36\)/, 'ChatBottomDistance quantizer must track exact < 36 jump-pill boundary');
+  assert.match(chatView, /StreamPhaseIndicatorDot\(streamMetrics: stream\.liveMetrics\)/);
+
+  const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
+  assert.match(ordering, /previous\.snapshot\.sessionActivities == sessionActivities/, 'ChatTranscriptProjection must short-circuit when only unrelated background sessions mutate');
+  assert.match(ordering, /DSChatControlText\.hasVisibleAssistantContent\(item\.content\)/);
+
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift');
+  assert.match(host, /private static func isChronologicallyOrdered\(/, 'upsertChronologicalMessage must use O(1) tail fast path before falling back to sortSessionMessages');
+});
+
