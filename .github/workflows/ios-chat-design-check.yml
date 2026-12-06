@@ -131,6 +131,7 @@ jobs:
             -only-testing:DSBotStandaloneTests/StreamingPresentationTests \
             -only-testing:DSBotStandaloneTests/LocalChatComponentTests \
             -only-testing:DSBotStandaloneTests/ToolIntentPresenterTests \
+            -only-testing:DSBotStandaloneTests/ToolCardPreviewSummaryTests \
             -only-testing:DSBotStandaloneTests/NativeRuntimeTests \
             -only-testing:DSBotStandaloneTests/NativePythonTrustTests \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO ENABLE_USER_SCRIPT_SANDBOXING=NO \
