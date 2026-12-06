@@ -39,7 +39,8 @@ final class ChatPresentationState: ObservableObject {
         if timed.count > 512 { for key in timed.prefix(timed.count - 512) { durations.removeValue(forKey: key) } }
     }
     private static func normalizedStepSlice(_ text: String) -> String {
-        StreamingMarkdownPresentation.normalizeNewlines(text)
+        var trailingCR = false
+        return StreamingMarkdownPresentation.normalizeNewlines(text, trailingCR: &trailingCR)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
     }
 
