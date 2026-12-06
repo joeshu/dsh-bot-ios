@@ -5024,14 +5024,33 @@ public final class LocalAgentHost: ObservableObject {
         }
     }
 
+    private static func isChronologicallyOrdered(_ lhs: ChatMessageItem, _ rhs: ChatMessageItem) -> Bool {
+        if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+        if let leftSequence = lhs.sequence, let rightSequence = rhs.sequence,
+           leftSequence != rightSequence {
+            return leftSequence < rightSequence
+        }
+        if lhs.sequence != nil && rhs.sequence == nil { return false }
+        return true
+    }
+
     private func upsertChronologicalMessage(_ message: ChatMessageItem) {
         var rows = messagesBySession[message.sessionId] ?? []
-        if let index = rows.firstIndex(where: { $0.id == message.id }) {
+        if let index = rows.lastIndex(where: { $0.id == message.id }) {
             rows[index] = message
+            let orderedWithPrev = index == 0 || Self.isChronologicallyOrdered(rows[index - 1], message)
+            let orderedWithNext = index + 1 >= rows.count || Self.isChronologicallyOrdered(message, rows[index + 1])
+            messagesBySession[message.sessionId] = (orderedWithPrev && orderedWithNext)
+                ? rows
+                : Self.sortSessionMessages(rows)
         } else {
             rows.append(message)
+            if rows.count <= 1 || Self.isChronologicallyOrdered(rows[rows.count - 2], message) {
+                messagesBySession[message.sessionId] = rows
+            } else {
+                messagesBySession[message.sessionId] = Self.sortSessionMessages(rows)
+            }
         }
-        messagesBySession[message.sessionId] = rows.count > 1 ? Self.sortSessionMessages(rows) : rows
     }
 
     private static func applyAssistantPresentation(_ fields: [String: Any], to item: inout ChatMessageItem) {
@@ -6308,6 +6327,12 @@ public final class LocalAgentHost: ObservableObject {
                     ctx.lastStreamRateSampleUptime = uptime
                     let speed = Int(Double(ctx.streamState.contentByteCount) / (uptime - firstText))
                     if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
+                } else if let firstAny = ctx.firstStreamTokenAt,
+                          now.timeIntervalSince(firstAny) >= 1.0,
+                          uptime - ctx.lastStreamRateSampleUptime >= 1.0 {
+                    ctx.lastStreamRateSampleUptime = uptime
+                    let speed = Int(Double(ctx.streamState.contentByteCount + ctx.streamState.reasoningByteCount) / now.timeIntervalSince(firstAny))
+                    if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
                 }
             }
         }
@@ -6356,15 +6381,17 @@ public final class LocalAgentHost: ObservableObject {
             syncActiveStreamMirrors()
             return
         }
-        unconfirmedSubmissionSessions.remove(targetSessionId)
-        let pendingRetry = retryRequests.removeValue(forKey: targetSessionId)
+        if unconfirmedSubmissionSessions.contains(targetSessionId) {
+            unconfirmedSubmissionSessions.remove(targetSessionId)
+        }
+        let pendingRetry = retryRequests[targetSessionId] != nil ? retryRequests.removeValue(forKey: targetSessionId) : nil
         flushPendingStreamBuffers(for: targetSessionId)
         let terminalStatus = params["status"] as? String
         let runtimeInterrupted = ctx.interruptionRequested || params["interruptedByRuntime"] as? Bool == true
             || params["durabilityUnconfirmed"] as? Bool == true
         if !runtimeInterrupted, terminalStatus == "error", pendingRetry != nil || retryFeedbackBySession[targetSessionId] == .expired {
             retryFeedbackBySession[targetSessionId] = .expired
-        } else {
+        } else if retryFeedbackBySession[targetSessionId] != nil {
             retryFeedbackBySession.removeValue(forKey: targetSessionId)
         }
         if runtimeInterrupted {
@@ -6508,10 +6535,22 @@ public final class LocalAgentHost: ObservableObject {
         compactOldToolActivityPayloads(sessionId: targetSessionId)
         activeTurnsBySession.removeValue(forKey: targetSessionId)
         chronologicalStreamingSessions.remove(targetSessionId)
-        approvalReceiptErrors.subtract(pendingApprovals.lazy.filter { $0.turnId == turnId }.map(\.id))
-        pendingApprovals.removeAll { $0.turnId == turnId }
-        questionReceiptErrors.subtract(pendingDSHQuestions.lazy.filter { $0.turnId == turnId }.map(\.id))
-        pendingDSHQuestions.removeAll { $0.turnId == turnId }
+        if pendingApprovals.contains(where: { $0.turnId == turnId }) {
+            let matchingApprovalIDs = pendingApprovals.lazy.filter { $0.turnId == turnId }.map(\.id)
+            if !approvalReceiptErrors.isEmpty {
+                let remaining = approvalReceiptErrors.subtracting(matchingApprovalIDs)
+                if remaining.count != approvalReceiptErrors.count { approvalReceiptErrors = remaining }
+            }
+            pendingApprovals.removeAll { $0.turnId == turnId }
+        }
+        if pendingDSHQuestions.contains(where: { $0.turnId == turnId }) {
+            let matchingQuestionIDs = pendingDSHQuestions.lazy.filter { $0.turnId == turnId }.map(\.id)
+            if !questionReceiptErrors.isEmpty {
+                let remaining = questionReceiptErrors.subtracting(matchingQuestionIDs)
+                if remaining.count != questionReceiptErrors.count { questionReceiptErrors = remaining }
+            }
+            pendingDSHQuestions.removeAll { $0.turnId == turnId }
+        }
         syncActiveStreamMirrors()
 
         if !runtimeInterrupted,
@@ -6650,7 +6689,9 @@ public final class LocalAgentHost: ObservableObject {
                           let sequence = raw["sequence"] as? Int, sequence >= 0,
                           let message = Self.decodeHistoryMessages(["messages": [raw]], sessionId: sessionId).first
                     else { continue }
-                    self.unconfirmedSubmissionSessions.remove(sessionId)
+                    if self.unconfirmedSubmissionSessions.contains(sessionId) {
+                        self.unconfirmedSubmissionSessions.remove(sessionId)
+                    }
                     if params["steered"] as? Bool != true,
                        let index = self.messagesBySession[sessionId]?.firstIndex(where: { $0.id == turnId && $0.sequence == nil }) {
                         if self.messagesBySession[sessionId]?.contains(where: { $0.id == message.id }) == true {
@@ -6690,7 +6731,9 @@ public final class LocalAgentHost: ObservableObject {
                         }
                         continue
                     }
-                    self.unconfirmedSubmissionSessions.remove(sessionId)
+                    if self.unconfirmedSubmissionSessions.contains(sessionId) {
+                        self.unconfirmedSubmissionSessions.remove(sessionId)
+                    }
                     self.flushPendingStreamBuffers(for: sessionId)
                     ctx.latestPresentationSequence = sequence
                     ctx.committedContentBytes = ctx.streamState.contentByteCount
@@ -6730,9 +6773,13 @@ public final class LocalAgentHost: ObservableObject {
                     }
                 case "chat.retryAvailable":
                     guard !ctx.sentCancellation, let requestId = params["requestId"] as? String else { continue }
-                    self.unconfirmedSubmissionSessions.remove(sessionId)
+                    if self.unconfirmedSubmissionSessions.contains(sessionId) {
+                        self.unconfirmedSubmissionSessions.remove(sessionId)
+                    }
                     ctx.lastActivityAt = Date()
-                    self.retryFeedbackBySession.removeValue(forKey: sessionId)
+                    if self.retryFeedbackBySession[sessionId] != nil {
+                        self.retryFeedbackBySession.removeValue(forKey: sessionId)
+                    }
                     self.flushPendingStreamBuffers(for: sessionId)
                     self.retryRequests[sessionId] = requestId
                     ctx.streamState.sealLastSegmentIfNeeded()
@@ -6744,7 +6791,9 @@ public final class LocalAgentHost: ObservableObject {
                     let decision = ctx.wire.receive(version: params["streamVersion"] as? Int, index: params["deltaIndex"] as? Int)
                     guard decision != .duplicate else { continue }
                     ctx.lastActivityAt = Date()
-                    self.unconfirmedSubmissionSessions.remove(sessionId)
+                    if self.unconfirmedSubmissionSessions.contains(sessionId) {
+                        self.unconfirmedSubmissionSessions.remove(sessionId)
+                    }
                     guard decision == .apply else { continue }
                     if ctx.firstTokenMs == nil {
                         let ttft = max(1, Int(Date().timeIntervalSince(ctx.startedAt) * 1_000))
@@ -6955,7 +7004,7 @@ public final class LocalAgentHost: ObservableObject {
               ctx.turnId == turnId, !ctx.sentCancellation,
               let callId = params["callId"] as? String, !callId.isEmpty,
               let activityId = params["activityId"] as? String, !activityId.isEmpty else { return }
-        let existingIndex = dshToolActivities.firstIndex {
+        let existingIndex = dshToolActivities.lastIndex {
             $0.sessionId == sessionId && $0.id == activityId
         }
         let phase = params["phase"] as? String ?? "started"

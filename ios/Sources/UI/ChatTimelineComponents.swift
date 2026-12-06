@@ -98,13 +98,21 @@ struct ChatThinkingDisclosure: View, Equatable {
         durationSeconds ?? presentation.duration(session: session, item: presentationID)
     }
 
+    private static func utf8Suffix(_ text: String, maxBytes: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var index = utf8.index(utf8.endIndex, offsetBy: -maxBytes, limitedBy: utf8.startIndex) ?? utf8.startIndex
+        while index < utf8.endIndex && (utf8[index] & 0b1100_0000) == 0b1000_0000 {
+            index = utf8.index(after: index)
+        }
+        return String(decoding: utf8[index...], as: UTF8.self)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Button {
                 let next = !expanded
-                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                    localExpanded = next
-                }
+                localExpanded = next
                 presentation.setExpanded(next, session: session, item: presentationID)
                 DSHaptics.impact(.soft)
             } label: {
@@ -118,21 +126,29 @@ struct ChatThinkingDisclosure: View, Equatable {
                     Text(isComplete ? "已思考" : "深度思考中")
                         .dsFont(.captionSemibold)
                         .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
 
                     if let sec = effectiveDuration, sec > 0 {
                         Text("\(sec)s")
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     } else if !isComplete, let startedAt {
                         ToolElapsedLabel(startedAt: startedAt)
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.statusThinking)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
 
                     if !formattedCount.isEmpty {
                         Text("· \(formattedCount)")
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
 
                     Spacer(minLength: 4)
@@ -168,7 +184,7 @@ struct ChatThinkingDisclosure: View, Equatable {
 
             if expanded {
                 let isUltraLong = resolvedByteCount > 12_000 && !showFullThinking
-                let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + String(content.suffix(6_000))) : content
+                let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + Self.utf8Suffix(content, maxBytes: 8_000)) : content
                 HStack(alignment: .top, spacing: DS.Space.xs) {
                     RoundedRectangle(cornerRadius: 1, style: .continuous)
                         .fill(DS.Color.statusThinking.opacity(isComplete ? 0.45 : 0.85))
@@ -177,14 +193,24 @@ struct ChatThinkingDisclosure: View, Equatable {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                        Text(displayThinking)
-                            .font(DS.Font.thinkingBody)
-                            .lineSpacing(2.5)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.top, 2)
-                            .padding(.bottom, 4)
+                        if isComplete {
+                            Text(displayThinking)
+                                .font(DS.Font.thinkingBody)
+                                .lineSpacing(2.5)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 2)
+                                .padding(.bottom, 4)
+                        } else {
+                            Text(displayThinking)
+                                .font(DS.Font.thinkingBody)
+                                .lineSpacing(2.5)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 2)
+                                .padding(.bottom, 4)
+                        }
 
                         if isUltraLong {
                             Button {
@@ -201,9 +227,7 @@ struct ChatThinkingDisclosure: View, Equatable {
 
                         if resolvedByteCount > 2_000 {
                             Button {
-                                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                                    localExpanded = false
-                                }
+                                localExpanded = false
                                 presentation.setExpanded(false, session: session, item: presentationID)
                                 DSHaptics.impact(.soft)
                             } label: {
@@ -217,18 +241,20 @@ struct ChatThinkingDisclosure: View, Equatable {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 0)
-        .animation(reduceMotion ? nil : DS.Motion.expand, value: expanded)
+        .onReceive(ChatPresentationState.shared.programmaticExpansion) { key, value in
+            if key.session == session && key.item == presentationID {
+                localExpanded = value
+            }
+        }
         .contextMenu {
             Button {
                 let next = !expanded
-                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                    localExpanded = next
-                }
+                localExpanded = next
                 presentation.setExpanded(next, session: session, item: presentationID)
                 DSHaptics.impact(.soft)
             } label: {
@@ -246,9 +272,23 @@ struct ChatThinkingDisclosure: View, Equatable {
             #endif
         }
         .onAppear {
-            guard !isComplete && !reduceMotion else { return }
+            guard !isComplete && !reduceMotion else {
+                pulseOpacity = 1.0
+                return
+            }
             withAnimation(DS.Motion.pulse) {
                 pulseOpacity = 0.45
+            }
+        }
+        .onChange(of: isComplete) { complete in
+            if complete {
+                withAnimation(nil) {
+                    pulseOpacity = 1.0
+                }
+            } else if !reduceMotion {
+                withAnimation(DS.Motion.pulse) {
+                    pulseOpacity = 0.45
+                }
             }
         }
     }
@@ -269,6 +309,7 @@ struct ChatTimelineProcessTool: View {
     private var presentation: ChatPresentationState { ChatPresentationState.shared }
     @State private var localExpanded: Bool?
     @State private var showRawArguments = false
+    @State private var copiedPayloadSection: String?
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatStepNumber) private var stepNumber
@@ -408,12 +449,21 @@ struct ChatTimelineProcessTool: View {
             Button {
                 toggleExpanded()
             } label: {
-                HStack(alignment: .center, spacing: DS.Space.xs) {
-                    intentTextAndPill(intent: intent)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    trailingStatus(intent: intent)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                Group {
+                    if !dynamicType.isAccessibilitySize {
+                        HStack(alignment: .center, spacing: DS.Space.xs) {
+                            intentTextAndPill(intent: intent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            trailingStatus(intent: intent)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            intentTextAndPill(intent: intent)
+                            trailingStatus(intent: intent)
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
@@ -634,14 +684,45 @@ struct ChatTimelineProcessTool: View {
         }
     }
 
+    private static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var index = utf8.index(utf8.startIndex, offsetBy: maxBytes, limitedBy: utf8.endIndex) ?? utf8.endIndex
+        while index > utf8.startIndex && (utf8[index] & 0b1100_0000) == 0b1000_0000 {
+            index = utf8.index(before: index)
+        }
+        return String(decoding: utf8[..<index], as: UTF8.self)
+    }
+
     private func payloadSection(_ title: String, value: String, limit: Int) -> some View {
-        let bounded = String(value.prefix(limit + 1))
-        let truncated = bounded.count > limit
+        let rawHead = Self.utf8Prefix(value, maxBytes: limit * 4)
+        let bounded = String(rawHead.prefix(limit + 1))
+        let truncated = bounded.count > limit || rawHead.utf8.count < value.utf8.count
         let preview = String(bounded.prefix(limit))
+        let isCopied = copiedPayloadSection == title
         return VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .dsFont(.navMeta)
-                .foregroundStyle(DS.Color.inkSecondary)
+            HStack(spacing: DS.Space.xs) {
+                Text(title)
+                    .dsFont(.navMeta)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                Spacer(minLength: 0)
+                Button {
+                    #if canImport(UIKit)
+                    UIPasteboard.general.string = SecretRedactor.redactCommonTokens(value)
+                    #endif
+                    DSHaptics.impact(.light)
+                    copiedPayloadSection = title
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        if copiedPayloadSection == title { copiedPayloadSection = nil }
+                    }
+                } label: {
+                    Label(isCopied ? "已复制" : "复制", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(isCopied ? DS.Color.statusSuccess : DS.Color.accent)
+                }
+                .buttonStyle(.plain)
+            }
             Text(preview + (truncated ? "\n…预览已截断，完整内容见分页记录" : ""))
                 .font(DS.Font.codeBlock)
                 .textSelection(.enabled)
@@ -772,42 +853,47 @@ struct ChatParallelToolClusterView: View, Equatable {
     @State private var userChoseExpansion = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var runningCount: Int {
-        activities.filter {
-            [.preparing, .awaitingApproval, .running].contains(ChatToolExecutionState(phase: $0.phase))
-        }.count
-    }
-
-    private var completedCount: Int {
-        activities.filter { ChatToolExecutionState(phase: $0.phase) == .succeeded }.count
-    }
-
-    private var failedCount: Int {
-        activities.filter { ChatToolExecutionState(phase: $0.phase) == .failed }.count
-    }
-
-    private var collapsedSummary: String {
-        if runningCount > 0 {
-            return "正在处理 \(activities.count) 项工具 · \(runningCount) 项进行中"
+    private var statusCounts: (running: Int, completed: Int, failed: Int) {
+        var running = 0
+        var completed = 0
+        var failed = 0
+        for activity in activities {
+            switch ChatToolExecutionState(phase: activity.phase) {
+            case .preparing, .awaitingApproval, .running: running += 1
+            case .succeeded: completed += 1
+            case .failed: failed += 1
+            default: break
+            }
         }
-        if failedCount > 0 {
-            return "已完成 \(activities.count) 项工具 · \(failedCount) 项失败"
+        return (running, completed, failed)
+    }
+
+    private func collapsedSummary(counts: (running: Int, completed: Int, failed: Int)) -> String {
+        if counts.running > 0 {
+            return "正在处理 \(activities.count) 项工具 · \(counts.running) 项进行中"
         }
-        if completedCount == activities.count {
-            return ToolIntentPresenter.groupSummary(activities)
+        if counts.failed > 0 {
+            return "已完成 \(activities.count) 项工具 · \(counts.failed) 项失败"
+        }
+        if counts.completed == activities.count {
+            return isExpanded
+                ? "已完成 \(activities.count) 项工具 · 点击收起"
+                : ToolIntentPresenter.groupSummary(activities)
         }
         return "已折叠 \(activities.count) 项工具操作"
     }
 
     var body: some View {
+        let counts = statusCounts
+        let runningCount = counts.running
+        let failedCount = counts.failed
         let clusters = ToolIntentPresenter.cluster(activities)
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             if activities.count >= 2 || !isExpanded {
                 Button {
-                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                        isExpanded.toggle()
-                        userChoseExpansion = true
-                    }
+                    isExpanded.toggle()
+                    userChoseExpansion = true
+                    DSHaptics.impact(.soft)
                 } label: {
                     HStack(spacing: DS.Space.xs) {
                         if runningCount >= 2 {
@@ -816,9 +902,10 @@ struct ChatParallelToolClusterView: View, Equatable {
                                 .dsFont(.captionSemibold)
                                 .foregroundStyle(DS.Color.statusRunning)
                         } else {
-                            Text(collapsedSummary)
+                            Text(collapsedSummary(counts: counts))
                                 .dsFont(.captionSemibold)
                                 .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
+                                .lineLimit(1)
                         }
                         Spacer()
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
@@ -826,6 +913,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                             .foregroundStyle(DS.Color.inkTertiary)
                     }
                     .frame(minHeight: 28)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -834,7 +922,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                 let visibleClusters = (showAllCompleted || clusters.count <= 6 || failedCount > 0) ? clusters : Array(clusters.suffix(6))
                 if !showAllCompleted && clusters.count > 6 {
                     Button {
-                        withAnimation(reduceMotion ? nil : DS.Motion.expand) { showAllCompleted = true }
+                        showAllCompleted = true
                         DSHaptics.impact(.soft)
                     } label: {
                         Label("展开更早的 \(clusters.count - 6) 步操作", systemImage: "ellipsis.circle")
@@ -903,15 +991,12 @@ private struct AggregatedSameFileReadRow: View {
     let onOpen: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
     @State private var expanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             HStack(spacing: DS.Space.xs) {
                 Button {
-                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                        expanded.toggle()
-                    }
+                    expanded.toggle()
                     DSHaptics.impact(.soft)
                 } label: {
                     HStack(spacing: DS.Space.xs) {
@@ -941,9 +1026,7 @@ private struct AggregatedSameFileReadRow: View {
                 }
 
                 Button {
-                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                        expanded.toggle()
-                    }
+                    expanded.toggle()
                     DSHaptics.impact(.soft)
                 } label: {
                     HStack(spacing: DS.Space.xs) {

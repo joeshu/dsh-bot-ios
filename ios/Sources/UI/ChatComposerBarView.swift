@@ -769,10 +769,30 @@ struct LiveChatMetricsRow: View {
     }
 
     var body: some View {
-        let generating = stream.phase == .generating
+        let activeThroughput = liveMetrics.phase == .generating || liveMetrics.phase == .thinking
         StreamingTurnTelemetry(startedAt: stream.startedAt, firstResponseMs: liveMetrics.firstTokenMs,
                                outputBytes: stream.contentByteCount, reasoningBytes: stream.reasoningByteCount,
-                               bytesPerSecond: generating ? liveMetrics.bytesPerSecond : 0)
+                               bytesPerSecond: activeThroughput ? liveMetrics.bytesPerSecond : 0,
+                               phase: liveMetrics.phase)
+    }
+}
+
+struct StreamPhaseIndicatorDot: View {
+    @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
+
+    private var color: Color {
+        switch streamMetrics.phase {
+        case .thinking: return DS.Color.statusThinking
+        case .awaitingApproval, .cancelling: return DS.Color.statusWarning
+        case .connecting, .preparingTool, .toolRunning, .generating: return DS.Color.statusRunning
+        }
+    }
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 5, height: 5)
+            .accessibilityHidden(true)
     }
 }
 
@@ -786,11 +806,26 @@ struct ChatStopButton: View {
             DSHaptics.impact(.medium)
             stop()
         } label: {
-            Image(systemName: stopping ? "stop.circle" : "stop.circle.fill")
-                .font(.system(size: 26))
-                .foregroundStyle(stopping ? DS.Color.inkTertiary : DS.Color.statusDanger)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            ZStack {
+                Circle()
+                    .fill(stopping ? DS.Color.hairline : DS.Color.statusDanger.opacity(0.14))
+                    .frame(width: 30, height: 30)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(stopping ? DS.Color.hairline : DS.Color.statusDanger.opacity(0.34), lineWidth: DS.Border.hairline)
+                    )
+                if stopping {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(DS.Color.inkTertiary)
+                } else {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(DS.Color.statusDanger)
+                        .frame(width: 10, height: 10)
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(DSPressableButtonStyle(scale: 0.93))
         .accessibilityLabel(stopping ? "正在停止" : "停止生成")

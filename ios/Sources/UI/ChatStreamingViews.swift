@@ -40,10 +40,12 @@ enum DSChatControlText {
             } else if trimmed == "</skill>" {
                 if let body = markerBody { output.append(contentsOf: visibleBody(body)) }
                 markerBody = nil
-            } else if trimmed.range(of: #"^<skill tool="[a-zA-Z0-9_.-]+">$"#, options: .regularExpression) != nil {
+            } else if trimmed.hasPrefix("<skill"),
+                      trimmed.range(of: #"^<skill tool="[a-zA-Z0-9_.-]+">$"#, options: .regularExpression) != nil {
                 if let body = markerBody { output.append(contentsOf: visibleBody(body)) }
                 markerBody = []
-            } else if trimmed.range(of: #"^<skill:\s*[a-zA-Z0-9_.-]+>$"#, options: .regularExpression) != nil {
+            } else if trimmed.hasPrefix("<skill"),
+                      trimmed.range(of: #"^<skill:\s*[a-zA-Z0-9_.-]+>$"#, options: .regularExpression) != nil {
                 continue
             } else if markerBody != nil {
                 markerBody?.append(line)
@@ -57,11 +59,33 @@ enum DSChatControlText {
         return output.joined(separator: "\n")
     }
 
+    static func hasVisibleAssistantContent(_ raw: String) -> Bool {
+        guard let firstNonWS = raw.first(where: { !$0.isWhitespace }) else { return false }
+        if firstNonWS != "<" { return true }
+        return assistantDisplay(raw).contains(where: { !$0.isWhitespace })
+    }
+
     private static func visibleBody(_ lines: [String]) -> [String] {
         let prose = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         if prose.lowercased().hasPrefix("loading "),
            prose.lowercased().contains(" skill") || prose.count < 20 { return [] }
         return lines
+    }
+}
+
+private struct StableMarkdownBlocksView: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.blocks == rhs.blocks
+    }
+
+    let blocks: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                DSMarkdownText(block, compactSpacing: false).equatable()
+            }
+        }
     }
 }
 
@@ -72,7 +96,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                 && lhs.segmentRevision == rhs.segmentRevision
                 && lhs.isComplete == rhs.isComplete
                 && lhs.controlTextFiltered == rhs.controlTextFiltered
-                && lhs.phaseAccent == rhs.phaseAccent
+                && (lhs.isComplete || lhs.phaseAccent == rhs.phaseAccent)
                 && lhs.hasMultipleTextSegments == rhs.hasMultipleTextSegments
         }
         return lhs.segmentID == rhs.segmentID
@@ -81,7 +105,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
             && lhs.liveTail == rhs.liveTail
             && lhs.isComplete == rhs.isComplete
             && lhs.controlTextFiltered == rhs.controlTextFiltered
-            && lhs.phaseAccent == rhs.phaseAccent
+            && (lhs.isComplete || lhs.phaseAccent == rhs.phaseAccent)
             && lhs.hasMultipleTextSegments == rhs.hasMultipleTextSegments
     }
 
@@ -97,14 +121,77 @@ private struct StreamingTextSegmentCard: View, Equatable {
     var hasMultipleTextSegments: Bool = false
     var fullTurnTextProvider: (() -> String)? = nil
     var onSelectToSteer: ((String) -> Void)? = nil
+    @Environment(\.isPrivateSession) private var isPrivateSession
+    @State private var copiedLiveCode = false
+    @State private var wrapLiveCode = false
+
+    private static func stabilizeUnclosedInlineMarkdown(_ raw: String) -> String {
+        let lastLine = raw.split(separator: "\n", omittingEmptySubsequences: false).last ?? raw[...]
+        guard !lastLine.isEmpty else { return raw }
+
+        var standaloneBacktickCount = 0
+        var lastStandaloneBacktickEnd: Substring.Index?
+        var idx = lastLine.startIndex
+        while idx < lastLine.endIndex {
+            if lastLine[idx] == "`" {
+                let isPreceded = idx > lastLine.startIndex && lastLine[lastLine.index(before: idx)] == "`"
+                let nextIdx = lastLine.index(after: idx)
+                let isFollowed = nextIdx < lastLine.endIndex && lastLine[nextIdx] == "`"
+                if !isPreceded && !isFollowed {
+                    standaloneBacktickCount += 1
+                    lastStandaloneBacktickEnd = nextIdx
+                }
+            }
+            lastLine.formIndex(after: &idx)
+        }
+        if standaloneBacktickCount % 2 == 1, let openEnd = lastStandaloneBacktickEnd, openEnd < lastLine.endIndex {
+            let tail = lastLine[openEnd...]
+            if tail.utf8.count < 120 && tail.contains(where: { !$0.isWhitespace }) {
+                return raw + "`"
+            }
+            return raw
+        }
+
+        var doubleStarCount = 0
+        var lastDoubleStarEnd: Substring.Index?
+        var starIdx = lastLine.startIndex
+        while starIdx < lastLine.endIndex {
+            if lastLine[starIdx] == "*" {
+                var runEnd = lastLine.index(after: starIdx)
+                var runLength = 1
+                while runEnd < lastLine.endIndex && lastLine[runEnd] == "*" {
+                    runLength += 1
+                    lastLine.formIndex(after: &runEnd)
+                }
+                if runLength == 2 {
+                    doubleStarCount += 1
+                    lastDoubleStarEnd = runEnd
+                }
+                starIdx = runEnd
+            } else {
+                lastLine.formIndex(after: &starIdx)
+            }
+        }
+        if doubleStarCount % 2 == 1, let openEnd = lastDoubleStarEnd, openEnd < lastLine.endIndex {
+            let tail = lastLine[openEnd...]
+            if let first = tail.first, !first.isWhitespace, tail.utf8.count < 160 {
+                return raw + "**"
+            }
+        }
+        return raw
+    }
 
     private func inlineMarkdownText(_ raw: String) -> Text {
-        let cursor = isComplete ? Text("") : Text(" ▎").foregroundColor(phaseAccent)
+        let cursor = isComplete ? Text("") : Text("▏").foregroundColor(phaseAccent.opacity(0.85))
+        if !DSMarkdownText.mayContainInlineMarkdown(raw) {
+            return Text(verbatim: raw) + cursor
+        }
         if !isComplete && raw.utf8.count > 1024 {
             return Text(verbatim: raw) + cursor
         }
+        let markdownInput = isComplete ? raw : Self.stabilizeUnclosedInlineMarkdown(raw)
         if let attr = try? AttributedString(
-            markdown: raw,
+            markdown: markdownInput,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
@@ -112,6 +199,24 @@ private struct StreamingTextSegmentCard: View, Equatable {
             return Text(attr) + cursor
         }
         return Text(raw) + cursor
+    }
+
+    @ViewBuilder
+    private func liveCodeSelectableText(_ text: Text, wrap: Bool) -> some View {
+        if isComplete {
+            text
+                .font(DSTypographySettings.shared.codeBlockFont)
+                .lineSpacing(1)
+                .fixedSize(horizontal: !wrap, vertical: true)
+                .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
+                .textSelection(.enabled)
+        } else {
+            text
+                .font(DSTypographySettings.shared.codeBlockFont)
+                .lineSpacing(1)
+                .fixedSize(horizontal: !wrap, vertical: true)
+                .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
+        }
     }
 
     @ViewBuilder
@@ -136,15 +241,17 @@ private struct StreamingTextSegmentCard: View, Equatable {
                     .lineSpacing(DSTypographySettings.shared.lineSpacing)
                     .textSelection(.enabled)
             } else {
-                (Text(verbatim: text) + Text(" ▎").foregroundColor(phaseAccent))
+                (Text(verbatim: text) + Text("▏").foregroundColor(phaseAccent.opacity(0.85)))
                     .font(DSTypographySettings.shared.chatBodyFont)
                     .lineSpacing(DSTypographySettings.shared.lineSpacing)
             }
         case .code(let code):
-            // Zero-jump unified code shell matching DSMarkdownText.codeBlockView gutter & line rhythm
+            // Zero-jump unified code shell matching DSMarkdownText.codeBlockView gutter, highlighting & line rhythm
             let codeLines = code.body.isEmpty ? [] : code.body.components(separatedBy: .newlines)
             let lineCount = max(1, codeLines.count)
-            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+            let endLine = code.startLine + lineCount - 1
+            let gutterNumbers = (code.startLine...endLine).map(String.init).joined(separator: "\n")
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: DS.Space.xs) {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
@@ -152,32 +259,67 @@ private struct StreamingTextSegmentCard: View, Equatable {
                         Text(code.language.isEmpty ? "CODE" : code.language.uppercased())
                             .font(.caption2.weight(.semibold))
                         Text(code.hasOmittedPrefix
-                             ? "· 预览末尾 \(lineCount) 行"
+                             ? (isComplete ? "· 第 \(code.startLine)–\(endLine) 行" : "· 第 \(code.startLine)–\(endLine) 行 · 生成中")
                              : (isComplete ? "· \(lineCount) 行" : "· \(lineCount) 行 · 生成中"))
                             .font(DS.Font.microBadge)
                             .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusRunning)
                     }
                     .foregroundStyle(DS.Color.inkSecondary)
                     Spacer()
+                    if !code.body.isEmpty {
+                        Button {
+                            wrapLiveCode.toggle()
+                            DSHaptics.impact(.light)
+                        } label: {
+                            Image(systemName: "text.word.spacing")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(wrapLiveCode ? DS.Color.accent : DS.Color.inkSecondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help(wrapLiveCode ? "关闭自动换行" : "开启自动换行")
+
+                        Button {
+                            #if canImport(UIKit)
+                            UIPasteboard.general.string = code.body
+                            #endif
+                            DSHaptics.impact(.light)
+                            copiedLiveCode = true
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                copiedLiveCode = false
+                            }
+                        } label: {
+                            Label(
+                                copiedLiveCode ? "已复制" : "复制",
+                                systemImage: copiedLiveCode ? "checkmark" : "doc.on.doc"
+                            )
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(copiedLiveCode ? DS.Color.statusSuccess : DS.Color.accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .frame(minHeight: 20)
                 Divider().opacity(0.45)
                 if !code.body.isEmpty {
-                    let gutterNumbers = (1...lineCount).map(String.init).joined(separator: "\n")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(verbatim: gutterNumbers)
-                                .font(DSTypographySettings.shared.codeBlockFont)
-                                .lineSpacing(1)
-                                .foregroundStyle(.tertiary)
-                                .multilineTextAlignment(.trailing)
-                                .frame(minWidth: 22, alignment: .trailing)
-                                .accessibilityHidden(true)
-                            Text(verbatim: code.body)
-                                .font(DSTypographySettings.shared.codeBlockFont)
-                                .lineSpacing(1)
-                                .fixedSize(horizontal: true, vertical: true)
-                                .textSelection(.enabled)
+                    let baseCodeText: Text = (!isPrivateSession && code.body.utf8.count <= 16_384)
+                        ? Text(DSMarkdownText.highlightedLiveCode(codeLines, lang: code.language, useSharedCache: true))
+                        : Text(verbatim: code.body)
+                    let renderedCodeText = isComplete ? baseCodeText : (baseCodeText + Text("▏").foregroundColor(phaseAccent.opacity(0.85)))
+                    if wrapLiveCode {
+                        liveCodeSelectableText(renderedCodeText, wrap: true)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(verbatim: gutterNumbers)
+                                    .font(DSTypographySettings.shared.codeBlockFont)
+                                    .lineSpacing(1)
+                                    .foregroundStyle(.tertiary)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(minWidth: 22, alignment: .trailing)
+                                    .accessibilityHidden(true)
+                                liveCodeSelectableText(renderedCodeText, wrap: false)
+                            }
                         }
                     }
                 }
@@ -193,9 +335,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.xxs) {
-            ForEach(stableBlocks.indices, id: \.self) { index in
-                DSMarkdownText(stableBlocks[index], compactSpacing: true).equatable()
+        VStack(alignment: .leading, spacing: 8) {
+            if !stableBlocks.isEmpty {
+                StableMarkdownBlocksView(blocks: stableBlocks).equatable()
             }
             if !liveTail.isEmpty {
                 evolvingTail
@@ -246,6 +388,7 @@ struct StreamingTurnTelemetry: View {
     let outputBytes: Int
     let reasoningBytes: Int
     let bytesPerSecond: Int
+    var phase: StreamTurnPhase? = nil
 
     var body: some View {
         if let startedAt {
@@ -271,6 +414,15 @@ struct StreamingTurnTelemetry: View {
 
     private func parts(elapsed: Int) -> [String] {
         var values: [String] = []
+        if let phase {
+            switch phase {
+            case .preparingTool(let name, _): values.append("准备 \(name)")
+            case .toolRunning(let name): values.append("执行 \(name)")
+            case .awaitingApproval: values.append("等待审批")
+            case .cancelling: values.append("正在停止")
+            case .connecting, .thinking, .generating: break
+            }
+        }
         if let firstResponseMs {
             values.append(firstResponseMs >= 1_000
                 ? String(format: "首响应 %.1f 秒", Double(firstResponseMs) / 1_000)
@@ -369,11 +521,13 @@ public struct StreamingTurnRow: View {
             .equatable()
         case .text(let rawText, let blocks, let tail, let isComplete):
             let settled = isComplete || isCancelling
-            let visible = DSChatControlText.assistantDisplay(
-                rawText,
-                live: !settled,
-                knownToContainControlMarkers: segment.containsControlMarkers
-            )
+            let visible = segment.containsControlMarkers
+                ? DSChatControlText.assistantDisplay(
+                    rawText,
+                    live: !settled,
+                    knownToContainControlMarkers: true
+                )
+                : rawText
             let filtered = segment.containsControlMarkers && visible != rawText
             let hasVisibleText = filtered
                 ? !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -388,7 +542,7 @@ public struct StreamingTurnRow: View {
                     liveTail: filtered ? (settled ? "" : visible) : tail,
                     isComplete: settled,
                     controlTextFiltered: filtered,
-                    phaseAccent: phaseAccent,
+                    phaseAccent: settled ? DS.Color.accent : phaseAccent,
                     hasMultipleTextSegments: hasMultipleTextSegments,
                     fullTurnTextProvider: { [liveStream] in liveStream.content },
                     onSelectToSteer: onSelectToSteer
@@ -456,15 +610,20 @@ public struct StreamingTurnRow: View {
                     Text(phaseText)
                         .dsFont(.captionRegular)
                         .foregroundStyle(DS.Color.inkSecondary)
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+                    if let startedAt = liveStream.startedAt {
+                        ToolElapsedLabel(startedAt: startedAt)
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                    }
                 }
                 .padding(.horizontal, DS.Space.sm)
                 .padding(.vertical, DS.Space.xxs)
-                .frame(minHeight: 24)
+                .frame(minHeight: 26)
                 .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                        .strokeBorder(phaseAccent.opacity(0.20), lineWidth: DS.Border.hairline)
                 )
                 .transition(.opacity)
             }
@@ -480,35 +639,43 @@ public struct StreamingTurnRow: View {
                 }
             }()
             if let toolSummary = liveStream.liveToolSummary, !toolSummary.isEmpty, !hasVisibleRunningToolCard {
-                HStack(spacing: 7) {
+                HStack(spacing: DS.Space.xs) {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                         .fill(phaseAccent)
                         .frame(width: 2.5, height: 18)
-                    Image(systemName: liveStream.phase.icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(phaseAccent)
+                    if !reduceMotion {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(phaseAccent)
+                    } else {
+                        Image(systemName: liveStream.phase.icon)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(phaseAccent)
+                    }
                     Text(toolSummary)
                         .dsFont(.metaMono)
-                        .foregroundStyle(.primary.opacity(0.88))
+                        .foregroundStyle(DS.Color.inkPrimary)
                         .lineLimit(2)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, DS.Space.xs)
+                .padding(.horizontal, DS.Space.sm)
                 .padding(.vertical, DS.Space.xxs)
-                .background(phaseAccent.opacity(0.08))
+                .frame(minHeight: 28)
+                .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .strokeBorder(phaseAccent.opacity(0.20), lineWidth: 0.65)
+                        .strokeBorder(phaseAccent.opacity(0.28), lineWidth: DS.Border.hairline)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             }
             // Keep slow-connection guidance with the live turn; don't show a network warning during tool work.
             if liveStream.phase != .cancelling {
                 StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: liveStream.lastProgressDate)
             }
         }
-        .padding(.vertical, DS.Space.xxs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
         .onChange(of: liveStream.contentByteCount) { _ in
             onStreamGrowth()
         }
@@ -577,21 +744,42 @@ struct ChatSessionMetricsButton: View {
 
     private static let defaultContextWindowTokens: Double = 128_000
 
+    private var phaseDotColor: Color {
+        guard running else { return DS.Color.inkTertiary.opacity(0.45) }
+        switch streamMetrics.phase {
+        case .thinking: return DS.Color.statusThinking
+        case .awaitingApproval, .cancelling: return DS.Color.statusWarning
+        case .connecting, .preparingTool, .toolRunning, .generating: return DS.Color.statusRunning
+        }
+    }
+
     private var rateLabel: String {
-        if running, streamMetrics.bytesPerSecond >= 51 {
-            return String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
-        }
-        if running, streamMetrics.bytesPerSecond > 0 {
-            return "\(streamMetrics.bytesPerSecond) B/s"
-        }
-        if !running, let rate = metrics?.tokensPerSecond {
-            return String(format: "均 %.1f tok/s", rate)
-        }
-        if running, let first = streamMetrics.firstTokenMs {
-            return String(format: "首响 %.1fs", Double(first) / 1000)
-        }
         if running {
-            return "等待首响"
+            switch streamMetrics.phase {
+            case .cancelling:
+                return "正在停止…"
+            case .awaitingApproval:
+                return "等待审批"
+            case .toolRunning(let name):
+                return "执行 \(name)"
+            case .preparingTool(let name, _):
+                return "准备 \(name)"
+            case .thinking, .connecting, .generating:
+                let prefix = streamMetrics.phase == .thinking ? "思考 · " : ""
+                if streamMetrics.bytesPerSecond >= 51 {
+                    return prefix + String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
+                }
+                if streamMetrics.bytesPerSecond > 0 {
+                    return prefix + "\(streamMetrics.bytesPerSecond) B/s"
+                }
+                if let first = streamMetrics.firstTokenMs {
+                    return prefix + String(format: "首响 %.1fs", Double(first) / 1000)
+                }
+                return prefix.isEmpty ? "等待首响" : "思考中…"
+            }
+        }
+        if let rate = metrics?.tokensPerSecond {
+            return String(format: "均 %.1f tok/s", rate)
         }
         return "速率 —"
     }
@@ -650,7 +838,7 @@ struct ChatSessionMetricsButton: View {
             HStack(spacing: DS.Space.sm) {
                 HStack(spacing: DS.Space.xs) {
                     Circle()
-                        .fill(running ? DS.Color.statusRunning : DS.Color.inkTertiary.opacity(0.45))
+                        .fill(phaseDotColor)
                         .frame(width: 5, height: 5)
                         .accessibilityHidden(true)
                     Text(rateLabel)

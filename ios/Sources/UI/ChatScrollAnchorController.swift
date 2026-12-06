@@ -105,16 +105,25 @@ extension ChatView {
                     proxy.scrollTo("chat_bottom", anchor: .bottom)
                 }
             } label: {
-                Label(newProgressWhileReading ? "有新进展 · 回到最新"
-                      : host.isSessionStreaming(activeSessionId) ? "回到生成中" : "回到最新",
-                      systemImage: "arrow.down")
-                    .dsFont(.captionSemibold)
-                    .foregroundStyle(DS.Color.accent)
-                    .padding(.horizontal, DS.Space.md)
-                    .frame(minHeight: DS.Space.minTap)
-                    .dsLiquidGlass(in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
-                    .contentShape(Capsule())
+                let streaming = host.isSessionStreaming(activeSessionId)
+                HStack(spacing: DS.Space.xs) {
+                    if streaming {
+                        Circle()
+                            .fill(DS.Color.statusRunning)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
+                    Label(newProgressWhileReading ? "有新进展 · 回到最新"
+                          : streaming ? "回到生成中" : "回到最新",
+                          systemImage: "arrow.down")
+                }
+                .dsFont(.captionSemibold)
+                .foregroundStyle(DS.Color.accent)
+                .padding(.horizontal, DS.Space.md)
+                .frame(minHeight: DS.Space.minTap)
+                .dsLiquidGlass(in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
+                .contentShape(Capsule())
             }
             .buttonStyle(DSPressableButtonStyle())
             .accessibilityHint("跳到底部并继续跟随新回复")

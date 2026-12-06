@@ -502,6 +502,36 @@ private final class DSCodeBlockHighlightCache {
     }
 }
 
+private final class DSCodeLineHighlightCache {
+    private final class Box {
+        let attributed: AttributedString
+        init(_ attributed: AttributedString) { self.attributed = attributed }
+    }
+    static let shared = DSCodeLineHighlightCache()
+    private let cache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 1024
+        c.totalCostLimit = 2 * 1024 * 1024
+        return c
+    }()
+
+    func highlightedLine(for line: String, lang: String, useSharedCache: Bool, build: () -> AttributedString) -> AttributedString {
+        let bytes = line.utf8.count
+        guard useSharedCache, bytes <= 1024 else { return build() }
+        let key = "\(lang)\u{001F}\(line)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit.attributed
+        }
+        let built = build()
+        cache.setObject(Box(built), forKey: key, cost: 64 + bytes * 3)
+        return built
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+    }
+}
+
 enum DSMarkdownSegment: Identifiable {
     case prose(id: Int, text: String)
     case heading(id: Int, level: Int, text: String)
@@ -593,6 +623,19 @@ public struct DSMarkdownText: View, Equatable {
         DSMarkdownBlockCache.shared.removeAll()
         DSMarkdownSegmentCache.shared.removeAll()
         DSCodeBlockHighlightCache.shared.removeAll()
+        DSCodeLineHighlightCache.shared.removeAll()
+    }
+
+    static func mayContainInlineMarkdown(_ text: String) -> Bool {
+        for byte in text.utf8 {
+            switch byte {
+            case 0x2A, 0x5F, 0x60, 0x5B, 0x21, 0x7E, 0x5C, 0x26, 0x3C, 0x3A:
+                return true
+            default:
+                continue
+            }
+        }
+        return false
     }
 
     let raw: String
@@ -747,7 +790,12 @@ public struct DSMarkdownText: View, Equatable {
 
     @ViewBuilder
     private func inlineMarkdownText(_ text: String) -> some View {
-        if let attr = DSMarkdownBlockCache.shared.attributedString(for: text, useSharedCache: !isPrivateSession) {
+        if !Self.mayContainInlineMarkdown(text) {
+            Text(verbatim: text)
+                .font(typography.chatBodyFont)
+                .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
+                .textSelection(.enabled)
+        } else if let attr = DSMarkdownBlockCache.shared.attributedString(for: text, useSharedCache: !isPrivateSession) {
             Text(attr)
                 .font(typography.chatBodyFont)
                 .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
@@ -784,7 +832,7 @@ public struct DSMarkdownText: View, Equatable {
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.tertiary)
                             .frame(minWidth: 22, alignment: .trailing)
-                        Text(Self.highlightCodeLine(line, lang: lang))
+                        Text(Self.highlightCodeLineCached(line, lang: lang, useSharedCache: !isPrivateSession))
                             .font(typography.codeBlockFont)
                             .fixedSize(horizontal: !isWrapped, vertical: true)
                             .frame(maxWidth: isWrapped ? .infinity : nil, alignment: .leading)
@@ -870,7 +918,7 @@ public struct DSMarkdownText: View, Equatable {
                     var combined = AttributedString()
                     for (index, line) in displayedLines.enumerated() {
                         if index > 0 { combined.append(AttributedString("\n")) }
-                        combined.append(Self.highlightCodeLine(line, lang: lang))
+                        combined.append(Self.highlightCodeLineCached(line, lang: lang, useSharedCache: !isPrivateSession))
                     }
                     return combined
                 }
@@ -978,6 +1026,46 @@ public struct DSMarkdownText: View, Equatable {
             return attr
         }
         return DSCodeSyntaxHighlighter.highlightLine(line, language: DSCodeLanguage.detect(fileExtension: normalizedHighlightExt(for: lang)))
+    }
+
+    private static func highlightCodeLineCached(_ line: String, lang: String, useSharedCache: Bool) -> AttributedString {
+        DSCodeLineHighlightCache.shared.highlightedLine(for: line, lang: lang, useSharedCache: useSharedCache) {
+            highlightCodeLine(line, lang: lang)
+        }
+    }
+
+    static func highlightedLiveCode(_ lines: [String], lang: String, useSharedCache: Bool) -> AttributedString {
+        var combined = AttributedString()
+        let lastIndex = lines.count - 1
+        for (index, line) in lines.enumerated() {
+            if index > 0 { combined.append(AttributedString("\n")) }
+            if index < lastIndex {
+                combined.append(highlightCodeLineCached(line, lang: lang, useSharedCache: useSharedCache))
+            } else {
+                combined.append(highlightCodeLine(line, lang: lang))
+            }
+        }
+        return combined
+    }
+
+    private static func orderedListMarkerSplit(_ trimmed: String) -> (marker: String, body: String)? {
+        var idx = trimmed.startIndex
+        var digitCount = 0
+        while idx < trimmed.endIndex,
+              trimmed[idx].unicodeScalars.count == 1,
+              let scalar = trimmed[idx].unicodeScalars.first,
+              scalar.value >= 0x30 && scalar.value <= 0x39 {
+            digitCount += 1
+            trimmed.formIndex(after: &idx)
+        }
+        guard digitCount > 0, idx < trimmed.endIndex, trimmed[idx] == "." else { return nil }
+        let afterDot = trimmed.index(after: idx)
+        var bodyStart = afterDot
+        while bodyStart < trimmed.endIndex, trimmed[bodyStart].isWhitespace {
+            trimmed.formIndex(after: &bodyStart)
+        }
+        guard bodyStart > afterDot else { return nil }
+        return (String(trimmed[..<afterDot]), String(trimmed[bodyStart...]))
     }
 
     private static func splitTableRow(_ line: String) -> [String] {
@@ -1124,11 +1212,9 @@ public struct DSMarkdownText: View, Equatable {
                 listItems.append((indent: indent, marker: "•", checked: nil, text: String(trimmed.dropFirst(2))))
                 i += 1
                 continue
-            } else if let dotRange = trimmed.range(of: #"^\d+\.\s+"#, options: .regularExpression) {
+            } else if let ordered = Self.orderedListMarkerSplit(trimmed) {
                 flushProse()
-                let marker = String(trimmed[..<dotRange.upperBound]).trimmingCharacters(in: .whitespaces)
-                let body = String(trimmed[dotRange.upperBound...])
-                listItems.append((indent: indent, marker: marker, checked: nil, text: body))
+                listItems.append((indent: indent, marker: ordered.marker, checked: nil, text: ordered.body))
                 i += 1
                 continue
             } else if !listItems.isEmpty {
@@ -1139,8 +1225,10 @@ public struct DSMarkdownText: View, Equatable {
             let headingLevel = trimmed.prefix(while: { $0 == "#" }).count
             let rest = trimmed.dropFirst(headingLevel)
             if indentation <= 3, (1...6).contains(headingLevel), rest.first?.isWhitespace == true {
-                let title = rest.trimmingCharacters(in: .whitespaces)
-                    .replacingOccurrences(of: #"\s+#+$"#, with: "", options: .regularExpression)
+                let rawTitle = rest.trimmingCharacters(in: .whitespaces)
+                let title = rawTitle.hasSuffix("#")
+                    ? rawTitle.replacingOccurrences(of: #"\s+#+$"#, with: "", options: .regularExpression)
+                    : rawTitle
                 if !title.isEmpty {
                     flushProse()
                     result.append(.heading(id: nextId, level: headingLevel, text: title))

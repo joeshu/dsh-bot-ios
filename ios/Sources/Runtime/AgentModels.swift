@@ -826,11 +826,13 @@ public final class StreamingTurnState: ObservableObject {
         @Published public var isCancelling: Bool = false
         @Published public var firstTokenMs: Int? = nil
         @Published public var bytesPerSecond: Int = 0
+        @Published public var phase: StreamTurnPhase = .connecting
         public init() {}
         func reset() {
             if isCancelling { isCancelling = false }
             if firstTokenMs != nil { firstTokenMs = nil }
             if bytesPerSecond != 0 { bytesPerSecond = 0 }
+            if phase != .connecting { phase = .connecting }
         }
     }
 
@@ -892,6 +894,7 @@ public final class StreamingTurnState: ObservableObject {
                 lastProgressDate = Date()
                 let cancelling = (phase == .cancelling)
                 if liveMetrics.isCancelling != cancelling { liveMetrics.isCancelling = cancelling }
+                if liveMetrics.phase != phase { liveMetrics.phase = phase }
             }
         }
     }
@@ -1117,11 +1120,11 @@ public final class StreamingTurnState: ObservableObject {
 
             if let lastIndex = segments.indices.last,
                case .text(var existing, _, _, false) = segments[lastIndex].kind {
-                markdown.append(renderDelta)
-                let containsControlMarkers = markdown.hasUnfencedControlMarkers
                 var segment = segments[lastIndex]
                 segments[lastIndex].kind = .toolGroup(callIds: [])
                 segment.kind = .toolGroup(callIds: [])
+                markdown.append(renderDelta)
+                let containsControlMarkers = markdown.hasUnfencedControlMarkers
                 existing.append(delta)
                 segment.kind = .text(
                     text: existing, stableBlocks: markdown.stableBlocks,
@@ -1167,23 +1170,15 @@ public final class StreamingTurnState: ObservableObject {
         private var fenceChar: Character?
         private var fenceLength = 0
         private var currentBlockKind: BlockKind = .none
-        private var completedLines = ""
+        private var completedByteCount = 0
         private var completedLineCount = 0
         private var pendingLine = ""
         private var controlScanTail = ""
         private(set) var hasUnfencedControlMarkers = false
         private(set) var stableBlocks: [String] = []
+        private(set) var liveTail = ""
 
         var isInsideFence: Bool { fenceChar != nil }
-
-        var liveTail: String {
-            if completedLines.isEmpty { return pendingLine }
-            if pendingLine.isEmpty { return completedLines }
-            var tail = completedLines
-            tail.append("\n")
-            tail += pendingLine
-            return tail
-        }
 
         private mutating func scanUnfencedControlFragment(_ fragment: String) {
             guard !hasUnfencedControlMarkers else { return }
@@ -1200,11 +1195,20 @@ public final class StreamingTurnState: ObservableObject {
             controlScanTail = String(window.suffix(7))
         }
 
+        private mutating func appendPendingFragment(_ fragment: Substring) {
+            guard !fragment.isEmpty else { return }
+            if pendingLine.isEmpty && completedLineCount > 0 {
+                liveTail.append("\n")
+            }
+            liveTail.append(contentsOf: fragment)
+            pendingLine.append(contentsOf: fragment)
+        }
+
         mutating func append(_ delta: String) {
             guard !delta.isEmpty else { return }
             // Scan the new bytes, not the potentially giant pending line.
             guard delta.utf8.contains(0x0A) else {
-                pendingLine += delta
+                appendPendingFragment(delta[...])
                 scanUnfencedControlFragment(delta)
                 return
             }
@@ -1212,29 +1216,47 @@ public final class StreamingTurnState: ObservableObject {
             let parts = delta.split(separator: "\n", omittingEmptySubsequences: false)
             let last = parts.index(before: parts.endIndex)
             for index in parts.indices {
-                let part = String(parts[index])
-                pendingLine += part
+                let part = parts[index]
+                appendPendingFragment(part)
                 if index != last {
                     let line = pendingLine
                     pendingLine = ""
                     controlScanTail = ""
                     consumeLine(line)
                 } else if !part.isEmpty {
-                    scanUnfencedControlFragment(part)
+                    scanUnfencedControlFragment(String(part))
                 }
             }
         }
 
         private mutating func addLine(_ line: String) {
-            if completedLineCount > 0 { completedLines.append("\n") }
-            completedLines += line
-            completedLineCount += 1
+            let suffixBytes = liveTail.utf8.count - completedByteCount
+            if suffixBytes > 0 {
+                completedByteCount = liveTail.utf8.count
+                completedLineCount += 1
+            } else {
+                if completedLineCount > 0 {
+                    liveTail.append("\n")
+                }
+                if !line.isEmpty {
+                    liveTail.append(line)
+                }
+                completedByteCount = liveTail.utf8.count
+                completedLineCount += 1
+            }
         }
 
         private mutating func sealBlock() {
-            let block = completedLines.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !block.isEmpty { stableBlocks.append(block) }
-            completedLines = ""
+            if completedByteCount > 0 {
+                let trailingBytes = liveTail.utf8.count - completedByteCount
+                let endIdx = trailingBytes > 0
+                    ? liveTail.utf8.index(liveTail.utf8.endIndex, offsetBy: -trailingBytes)
+                    : liveTail.endIndex
+                let block = liveTail[..<endIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !block.isEmpty { stableBlocks.append(block) }
+            }
+            liveTail = ""
+            completedByteCount = 0
             completedLineCount = 0
             currentBlockKind = .none
         }

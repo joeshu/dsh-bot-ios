@@ -997,14 +997,8 @@ public struct ChatView: View {
                     if topPill == .telemetry {
                         let stream = host.liveStream(for: activeSessionId)
                         HStack(spacing: DS.Space.xs) {
-                            Circle().fill(DS.Color.statusRunning).frame(width: 5, height: 5)
-                            StreamingTurnTelemetry(
-                                startedAt: stream.startedAt,
-                                firstResponseMs: stream.firstTokenMs,
-                                outputBytes: stream.contentByteCount,
-                                reasoningBytes: stream.reasoningByteCount,
-                                bytesPerSecond: stream.bytesPerSecond
-                            )
+                            StreamPhaseIndicatorDot(streamMetrics: stream.liveMetrics)
+                            LiveChatMetricsRow(stream: stream)
                         }
                         .padding(.horizontal, DS.Space.sm)
                         .frame(height: 26)
@@ -1304,8 +1298,9 @@ public struct ChatView: View {
             case (nil, nil):
                 return
             case (let old?, let next?):
-                let crossedThreshold = (old < 36) != (next < 36)
-                if !crossedThreshold && abs(old - next) < 16 { return }
+                let crossedPinned = (old <= 4) != (next <= 4)
+                let crossedAway = (old < 36) != (next < 36)
+                if !crossedPinned && !crossedAway { return }
                 bottomDistance = next
             default:
                 bottomDistance = value
@@ -1665,6 +1660,7 @@ public struct ChatView: View {
                         }
                     }
                 )
+                .equatable()
                 .id(row.id)
             case .approval(let audit):
                 DSHApprovalAuditCard(audit: audit).id(audit.id)

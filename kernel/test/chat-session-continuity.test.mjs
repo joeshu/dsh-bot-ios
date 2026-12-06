@@ -40,7 +40,7 @@ test('chat status only opens approval and question details when the current topi
 test('history renders before model-route lookup and does not yank a reader on older pages', () => {
   const loading = section(chat, '.task(id: "\\(isLocked)-\\(activeSessionId)")', '.navigationTitle')
   assert.ok(loading.indexOf('await loadHistory()') < loading.indexOf('await host.resolveSessionModelRoute'))
-  assert.match(chat, /defaultScrollAnchor\(\.bottom, for: \.initialOffset\)/)
+  assert.match(chat, /defaultScrollAnchor\((?:searching \? nil : )?\.bottom, for: \.initialOffset\)/)
   assert.match(chat, /\.onChange\(of: sessionMessages\.last\?\.id\)/)
   assert.match(chat, /if older \{ followsLiveOutput = false \}/)
   assert.match(chat, /followsLiveOutput = true\n\s*Task \{\n\s*defer .*\n\s*guard await host\.sendMessage\(sessionId: sessionId, text: payload/)
