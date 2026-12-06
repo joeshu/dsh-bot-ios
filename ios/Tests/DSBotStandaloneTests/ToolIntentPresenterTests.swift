@@ -259,4 +259,14 @@ final class ToolIntentPresenterTests: XCTestCase {
         XCTAssertEqual(stats?.averageParseMs, 0.5)
     }
 
+    func testDiagnosticCountsDecodeIntegralJSONNumbersAndRejectFractionalCounts() throws {
+        let data = Data(#"{"total":4.0,"supplied":2,"missing":1,"averageParseMs":0.5}"#.utf8)
+        let json = try JSONSerialization.jsonObject(with: data)
+        XCTAssertEqual(ToolIntentDiagnosticSummary.decode(json)?.total, 4)
+        XCTAssertEqual(ToolIntentDiagnosticSummary.decode(json)?.supplied, 2)
+        XCTAssertEqual(ToolIntentDiagnosticSummary.decode(json)?.averageParseMs, 0.5)
+        XCTAssertNil(ToolIntentDiagnosticSummary.decode(["total": 4.5]))
+        XCTAssertNil(ToolIntentDiagnosticSummary.decode(["total": Double.infinity]))
+    }
+
 }
