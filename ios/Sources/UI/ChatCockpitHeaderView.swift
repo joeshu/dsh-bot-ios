@@ -14,62 +14,48 @@ import UIKit
 extension ChatView {
     var sessionNavigationHeader: some View {
         let isRunning = host.isSessionStreaming(activeSessionId)
-        return VStack(spacing: 1) {
-            HStack(spacing: 5) {
-                if isRunning {
-                    Button {
-                        withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
-                            showsLiveTelemetry.toggle()
-                        }
-                        DSHaptics.impact(.soft)
-                        if showsLiveTelemetry {
-                            Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 3_500_000_000)
-                                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
-                                    showsLiveTelemetry = false
-                                }
+        return HStack(spacing: 5) {
+            if isRunning {
+                Button {
+                    withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                        showsLiveTelemetry.toggle()
+                    }
+                    DSHaptics.impact(.soft)
+                    if showsLiveTelemetry {
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 3_500_000_000)
+                            withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                                showsLiveTelemetry = false
                             }
                         }
-                    } label: {
-                        Circle()
-                            .fill(DS.Color.statusRunning)
-                            .frame(width: 6, height: 6)
-                            .frame(width: 44, height: 44)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("查看实时流式遥测")
-                }
-                Button { dispatchSessionAction(.topics) } label: {
-                    HStack(spacing: 3) {
-                        Text(activeThread.isDefault ? liveBot.name : activeThread.title)
-                            .font(DS.Font.navTitle)
-                            .foregroundStyle(DS.Color.inkPrimary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(DS.Color.inkTertiary)
-                            .accessibilityHidden(true)
-                    }
+                } label: {
+                    Circle()
+                        .fill(DS.Color.statusRunning)
+                        .frame(width: 6, height: 6)
+                        .frame(width: 36, height: 44)
                 }
                 .buttonStyle(.plain)
-                .frame(minHeight: 44)
-                .accessibilityLabel("切换或新建话题")
-                .accessibilityValue(activeThread.title)
+                .accessibilityLabel("查看实时流式遥测")
             }
-            if !dynamicType.isAccessibilitySize {
+            Button { dispatchSessionAction(.topics) } label: {
                 HStack(spacing: 3) {
-                    Text(ToolIntentPresenter.shortModelName(selectedModel))
-                    Text("·")
-                    Text(liveBot.permissionModeLabel)
+                    Text(activeThread.isDefault ? liveBot.name : activeThread.title)
+                        .font(DS.Font.navTitle)
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .accessibilityHidden(true)
                 }
-                .font(DS.Font.navMeta)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .lineLimit(1)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("当前模型与审批档位")
             }
+            .buttonStyle(.plain)
+            .frame(height: DS.Space.minTap)
+            .accessibilityLabel("切换或新建话题")
+            .accessibilityValue(activeThread.title)
         }
-        .frame(minHeight: DS.Space.minTap)
+        .frame(height: DS.Space.minTap)
     }
 
     @ViewBuilder

@@ -119,7 +119,6 @@ extension ChatView {
             .buttonStyle(DSPressableButtonStyle())
             .accessibilityHint("跳到底部并继续跟随新回复")
             .dsElevation(.floating)
-            .padding(.trailing, DS.Space.md)
             .padding(.bottom, DS.Space.s12)
             .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
         }
@@ -127,6 +126,7 @@ extension ChatView {
 
     func requestTailScroll(using proxy: ScrollViewProxy, streaming: Bool = false) {
         guard followsLiveOutput, pendingSearchMessageID == nil, pendingReaderMessageID == nil else { return }
+        if streaming, let distance = bottomDistance, distance <= 4 { return }
         // Coalesce messages, tool receipts, questions and streaming deltas within a frame.
         guard pendingTailScroll == nil else { return }
         let session = activeSessionId
@@ -140,8 +140,13 @@ extension ChatView {
                   !scrollPosition.isUserInteracting,
                   pendingSearchMessageID == nil, pendingReaderMessageID == nil,
                   !restoringReaderPosition else { return }
+            if streaming, let distance = bottomDistance, distance <= 4 { return }
             lastTailScrollTime = ProcessInfo.processInfo.systemUptime
-            proxy.scrollTo("chat_bottom", anchor: .bottom)
+            var transaction = Transaction()
+            transaction.animation = nil
+            withTransaction(transaction) {
+                proxy.scrollTo("chat_bottom", anchor: .bottom)
+            }
         }
     }
 

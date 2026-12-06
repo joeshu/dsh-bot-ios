@@ -44,6 +44,7 @@ struct ChatThinkingDisclosure: View, Equatable {
             && lhs.presentationID == rhs.presentationID
             && lhs.isComplete == rhs.isComplete
             && lhs.durationSeconds == rhs.durationSeconds
+            && lhs.startedAt == rhs.startedAt
             && lhs.isCurrentTurn == rhs.isCurrentTurn
     }
 
@@ -51,6 +52,7 @@ struct ChatThinkingDisclosure: View, Equatable {
     var presentationID: String = ""
     var isComplete: Bool = true
     var durationSeconds: Int? = nil
+    var startedAt: Date? = nil
     var isCurrentTurn: Bool = false
     var contentRevision: Int? = nil
     var contentByteCount: Int? = nil
@@ -58,18 +60,18 @@ struct ChatThinkingDisclosure: View, Equatable {
 
     @Environment(\.chatPresentationSession) private var session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var presentation = ChatPresentationState.shared
+    private var presentation: ChatPresentationState { ChatPresentationState.shared }
     @State private var localExpanded: Bool?
     @State private var pulseOpacity: Double = 1.0
     @AppStorage("dsbot.timeline.readingMode") private var readingMode = "standard"
     @State private var showFullThinking = false
 
     private var expanded: Bool {
-        if let explicit = presentation.expanded(session: session, item: presentationID) {
-            return explicit
-        }
         if let localExpanded {
             return localExpanded
+        }
+        if let explicit = presentation.expanded(session: session, item: presentationID) {
+            return explicit
         }
         // Long thinking (> 180 chars) stays collapsed to 2-line cleaned preview unless user or detailed mode opens it.
         if readingMode == "detailed" { return true }
@@ -97,81 +99,83 @@ struct ChatThinkingDisclosure: View, Equatable {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: DS.Space.xs) {
-            if !isComplete || expanded {
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(DS.Color.statusThinking.opacity(isComplete ? 0.45 : 0.85))
-                    .frame(width: 1.5)
-                    .padding(.vertical, 4)
-                    .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: DS.Space.xxs) {
+            Button {
+                let next = !expanded
+                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                    localExpanded = next
+                }
+                presentation.setExpanded(next, session: session, item: presentationID)
+                DSHaptics.impact(.soft)
+            } label: {
+                HStack(spacing: DS.Space.xs) {
+                    Image(systemName: "brain.head.profile")
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusThinking)
+                        .opacity(isComplete || reduceMotion ? 1.0 : pulseOpacity)
+                        .accessibilityHidden(true)
+
+                    Text(isComplete ? "已思考" : "深度思考中")
+                        .dsFont(.captionSemibold)
+                        .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
+
+                    if let sec = effectiveDuration, sec > 0 {
+                        Text("\(sec)s")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                    } else if !isComplete, let startedAt {
+                        ToolElapsedLabel(startedAt: startedAt)
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.statusThinking)
+                    }
+
+                    if !formattedCount.isEmpty {
+                        Text("· \(formattedCount)")
+                            .font(DS.Font.metaMono)
+                            .foregroundStyle(DS.Color.inkTertiary)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: isComplete ? 26 : 28)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .frame(minHeight: DS.Space.minTap)
+            .accessibilityLabel(isComplete ? "深度思考过程" : "正在深度思考")
+            .accessibilityValue([expanded ? "已展开" : "已折叠", formattedCount].filter { !$0.isEmpty }.joined(separator: "，"))
+            .accessibilityHint(expanded ? "双击收起思考过程" : "双击展开思考过程")
+
+            if !expanded && !content.isEmpty && isComplete && readingMode == "standard" && !isCurrentTurn {
+                let subtitle = ToolIntentPresenter.cleanedThinkingTail(
+                    content, maxChars: 140, knownByteCount: resolvedByteCount
+                )
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 2)
+                }
             }
 
-            VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                Button {
-                    let next = !expanded
-                    withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                        localExpanded = next
-                    }
-                    presentation.setExpanded(next, session: session, item: presentationID)
-                    DSHaptics.impact(.soft)
-                } label: {
-                    HStack(spacing: DS.Space.xs) {
-                        Image(systemName: "brain.head.profile")
-                            .dsFont(.captionSemibold)
-                            .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusThinking)
-                            .opacity(isComplete || reduceMotion ? 1.0 : pulseOpacity)
-                            .accessibilityHidden(true)
+            if expanded {
+                let isUltraLong = resolvedByteCount > 12_000 && !showFullThinking
+                let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + String(content.suffix(6_000))) : content
+                HStack(alignment: .top, spacing: DS.Space.xs) {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(DS.Color.statusThinking.opacity(isComplete ? 0.45 : 0.85))
+                        .frame(width: 1.5)
+                        .padding(.vertical, 3)
+                        .accessibilityHidden(true)
 
-                        Text(isComplete ? "已思考" : "深度思考中")
-                            .dsFont(.captionSemibold)
-                            .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
-
-                        if let sec = effectiveDuration, sec > 0 {
-                            Text("\(sec)s")
-                                .font(DS.Font.metaMono)
-                                .foregroundStyle(DS.Color.inkTertiary)
-                        }
-
-                        if !formattedCount.isEmpty {
-                            Text("· \(formattedCount)")
-                                .font(DS.Font.metaMono)
-                                .foregroundStyle(DS.Color.inkTertiary)
-                        }
-
-                        Spacer(minLength: 4)
-
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DS.Color.inkTertiary)
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: isComplete ? 26 : 28)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .frame(minHeight: DS.Space.minTap)
-                .accessibilityLabel(isComplete ? "深度思考过程" : "正在深度思考")
-                .accessibilityValue([expanded ? "已展开" : "已折叠", formattedCount].filter { !$0.isEmpty }.joined(separator: "，"))
-                .accessibilityHint(expanded ? "双击收起思考过程" : "双击展开思考过程")
-
-                if !expanded && !content.isEmpty && isComplete && readingMode == "standard" && !isCurrentTurn {
-                    let subtitle = ToolIntentPresenter.cleanedThinkingTail(
-                        content, maxChars: 140, knownByteCount: resolvedByteCount
-                    )
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .dsFont(.captionRegular)
-                            .foregroundStyle(DS.Color.inkTertiary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.bottom, 2)
-                    }
-                }
-
-                if expanded {
-                    let isUltraLong = resolvedByteCount > 12_000 && !showFullThinking
-                    let displayThinking = isUltraLong ? ("…（已折叠前段以保持流畅滚动）\n" + String(content.suffix(6_000))) : content
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
                         Text(displayThinking)
                             .font(DS.Font.thinkingBody)
@@ -211,11 +215,12 @@ struct ChatThinkingDisclosure: View, Equatable {
                             .buttonStyle(.plain)
                         }
                     }
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 0)
         .animation(reduceMotion ? nil : DS.Motion.expand, value: expanded)
         .contextMenu {
@@ -261,7 +266,8 @@ struct ChatTimelineProcessTool: View {
     let onOpen: () -> Void
     let onOpenFile: (() -> Void)?
 
-    @ObservedObject private var presentation = ChatPresentationState.shared
+    private var presentation: ChatPresentationState { ChatPresentationState.shared }
+    @State private var localExpanded: Bool?
     @State private var showRawArguments = false
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -272,14 +278,20 @@ struct ChatTimelineProcessTool: View {
     }
 
     private var expanded: Bool {
+        if let localExpanded {
+            return localExpanded
+        }
         if let explicit = presentation.expanded(session: sessionID, item: activity.id) {
             return explicit
         }
         return execState == .failed || execState == .awaitingApproval
     }
 
-    private var intent: ToolIntentPresenter.IntentPresentation {
-        ToolIntentPresenter.present(activity)
+    private func toggleExpanded() {
+        let next = !expanded
+        localExpanded = next
+        presentation.setExpanded(next, session: sessionID, item: activity.id)
+        DSHaptics.impact(.soft)
     }
 
     private var tint: Color {
@@ -299,8 +311,9 @@ struct ChatTimelineProcessTool: View {
     }
 
     var body: some View {
+        let intent = ToolIntentPresenter.present(activity)
         VStack(alignment: .leading, spacing: 0) {
-            headerRow
+            headerRow(intent: intent)
 
             if let err = intent.errorSnippet, execState == .failed, !expanded {
                 Text(err)
@@ -320,10 +333,10 @@ struct ChatTimelineProcessTool: View {
             }
 
             if expanded {
-                expandedBody
+                expandedBody(intent: intent)
                     .padding(.horizontal, DS.Space.sm)
                     .padding(.bottom, DS.Space.sm)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
             }
         }
         .background(
@@ -342,13 +355,14 @@ struct ChatTimelineProcessTool: View {
             }
         }
         .dsElevation(showsCardSurface ? .card : .flat)
-        .animation(reduceMotion ? nil : DS.Motion.micro, value: execState)
+        .onReceive(ChatPresentationState.shared.programmaticExpansion) { key, value in
+            if key.session == sessionID && key.item == activity.id {
+                localExpanded = value
+            }
+        }
         .contextMenu {
             Button {
-                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                    presentation.setExpanded(!expanded, session: sessionID, item: activity.id)
-                }
-                DSHaptics.impact(.soft)
+                toggleExpanded()
             } label: {
                 Label(expanded ? "收起工具详情" : "展开工具详情", systemImage: expanded ? "chevron.up" : "chevron.down")
             }
@@ -387,26 +401,19 @@ struct ChatTimelineProcessTool: View {
         }
     }
 
-    private var headerRow: some View {
+    private func headerRow(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         HStack(spacing: DS.Space.xs) {
-            statusLeadingIcon
+            statusLeadingIcon(intent: intent)
 
             Button {
-                withAnimation(reduceMotion ? nil : DS.Motion.expand) {
-                    presentation.setExpanded(!expanded, session: sessionID, item: activity.id)
-                }
-                DSHaptics.impact(.soft)
+                toggleExpanded()
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: DS.Space.xs) {
-                        intentTextAndPill
-                        Spacer(minLength: 4)
-                        trailingStatus
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        intentTextAndPill
-                        trailingStatus
-                    }
+                HStack(alignment: .center, spacing: DS.Space.xs) {
+                    intentTextAndPill(intent: intent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    trailingStatus(intent: intent)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
@@ -426,7 +433,7 @@ struct ChatTimelineProcessTool: View {
     }
 
     @ViewBuilder
-    private var statusLeadingIcon: some View {
+    private func statusLeadingIcon(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         if execState == .running && !reduceMotion {
             ProgressView()
                 .controlSize(.mini)
@@ -443,7 +450,7 @@ struct ChatTimelineProcessTool: View {
     }
 
     @ViewBuilder
-    private var intentTextAndPill: some View {
+    private func intentTextAndPill(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         HStack(spacing: DS.Space.xs) {
             Text(intent.title)
                 .font(DS.Font.intentTitle)
@@ -469,7 +476,7 @@ struct ChatTimelineProcessTool: View {
         }
     }
 
-    private var trailingStatus: some View {
+    private func trailingStatus(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         HStack(spacing: 4) {
             if execState == .running {
                 ToolElapsedLabel(startedAt: activity.startedAt ?? activity.timestamp)
@@ -502,10 +509,9 @@ struct ChatTimelineProcessTool: View {
     }
 
     @ViewBuilder
-    private var expandedBody: some View {
-        let intent = ToolIntentPresenter.present(activity)
+    private func expandedBody(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
-            ToolIntentExplanation(activity: activity)
+            ToolIntentExplanation(activity: activity, precomputedIntent: intent)
             if execState == .failed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
                 HStack(alignment: .top, spacing: DS.Space.xs) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -533,9 +539,7 @@ struct ChatTimelineProcessTool: View {
                     payloadSection("原始参数", value: activity.arguments, limit: 1_200)
                 }
                 Button {
-                    withAnimation(reduceMotion ? nil : DS.Motion.micro) {
-                        showRawArguments.toggle()
-                    }
+                    showRawArguments.toggle()
                 } label: {
                     HStack(spacing: DS.Space.xxs) {
                         Image(systemName: showRawArguments ? "chevron.up" : "curlybraces")
@@ -555,7 +559,7 @@ struct ChatTimelineProcessTool: View {
                 .buttonStyle(.plain)
             }
             if !activity.result.isEmpty {
-                payloadSection(execState == .running ? "已收到的输出" : "结果", value: activity.result, limit: 2_400)
+                payloadSection(execState == .running ? "已收到的输出" : "结果", value: activity.result, limit: 1_200)
             } else if execState == .running {
                 Label("等待工具结果…", systemImage: "ellipsis")
                     .font(DS.Font.metaMono)

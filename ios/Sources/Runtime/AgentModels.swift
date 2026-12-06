@@ -889,13 +889,13 @@ public final class StreamingTurnState: ObservableObject {
         willSet { if newValue != phase { willMutateState() } }
         didSet {
             if phase != oldValue {
+                lastProgressDate = Date()
                 let cancelling = (phase == .cancelling)
                 if liveMetrics.isCancelling != cancelling { liveMetrics.isCancelling = cancelling }
             }
         }
     }
     public var firstTokenMs: Int? {
-        willSet { if newValue != firstTokenMs { willMutateState() } }
         didSet {
             if firstTokenMs != oldValue, liveMetrics.firstTokenMs != firstTokenMs {
                 liveMetrics.firstTokenMs = firstTokenMs
@@ -903,16 +903,15 @@ public final class StreamingTurnState: ObservableObject {
         }
     }
     public var bytesPerSecond: Int = 0 {
-        willSet { if newValue != bytesPerSecond { willMutateState() } }
         didSet {
             if bytesPerSecond != oldValue, liveMetrics.bytesPerSecond != bytesPerSecond {
                 liveMetrics.bytesPerSecond = bytesPerSecond
             }
         }
     }
-    public var elapsedSeconds: Int = 0 {
-        willSet { if newValue != elapsedSeconds { willMutateState() } }
-    }
+    public var elapsedSeconds: Int = 0
+    /// Updated on every content/reasoning/phase progression without sending objectWillChange.
+    public private(set) var lastProgressDate: Date = Date()
     public var startedAt: Date? {
         willSet { if newValue != startedAt { willMutateState() } }
     }
@@ -946,7 +945,9 @@ public final class StreamingTurnState: ObservableObject {
             self.firstTokenMs = nil
             self.bytesPerSecond = 0
             self.elapsedSeconds = 0
-            self.startedAt = Date()
+            let now = Date()
+            self.startedAt = now
+            self.lastProgressDate = now
             self.recentSteerNote = steerNote
             if self.liveToolSummary != nil { self.liveToolSummary = nil }
             self.liveMetrics.reset()
@@ -1019,6 +1020,7 @@ public final class StreamingTurnState: ObservableObject {
     /// Appends reasoning delta in exact chronological order.
     public func appendReasoning(_ delta: String) {
         guard !delta.isEmpty else { return }
+        lastProgressDate = Date()
         performBatchUpdate {
             reasoning += delta
             reasoningByteCount += delta.utf8.count
@@ -1107,6 +1109,7 @@ public final class StreamingTurnState: ObservableObject {
     /// Keep original bytes for copy/history; parse only the currently active speech segment.
     public func appendContent(_ delta: String) {
         guard !delta.isEmpty else { return }
+        lastProgressDate = Date()
         performBatchUpdate {
             content += delta
             let renderDelta = StreamingMarkdownPresentation.normalizeNewlines(delta, trailingCR: &renderTrailingCR)

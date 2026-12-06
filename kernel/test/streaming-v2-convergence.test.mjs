@@ -251,7 +251,7 @@ test('Streaming Engine v2: Kernel & iOS architecture invariants hold across all 
   assert.match(scrollPos, /panGestureRecognizer\.addTarget\(self, action: #selector\(handleScrollPan\(_:\)\)\)/)
   assert.doesNotMatch(scrollPos, /\.delegate\s*=/)
   assert.match(scrollAnchor, /!scrollPosition\.isUserInteracting/)
-  assert.match(chatView, /\.defaultScrollAnchor\(\.bottom, for: \.sizeChanges\)/)
+  assert.match(chatView, /\.defaultScrollAnchor\(followingLive \? \.bottom : nil, for: \.sizeChanges\)/)
   assert.match(chatView, /scrollPosition\.onUserScrollUp = \{/)
 
   // Resilience invariants (D8)

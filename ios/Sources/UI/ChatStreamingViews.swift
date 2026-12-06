@@ -100,6 +100,9 @@ private struct StreamingTextSegmentCard: View, Equatable {
 
     private func inlineMarkdownText(_ raw: String) -> Text {
         let cursor = isComplete ? Text("") : Text(" ▎").foregroundColor(phaseAccent)
+        if !isComplete && raw.utf8.count > 1024 {
+            return Text(verbatim: raw) + cursor
+        }
         if let attr = try? AttributedString(
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(
@@ -116,15 +119,27 @@ private struct StreamingTextSegmentCard: View, Equatable {
         switch controlTextFiltered ? StreamingMarkdownPresentation.Tail.plain(liveTail)
                                    : StreamingMarkdownPresentation.classify(liveTail) {
         case .inline(let text):
-            inlineMarkdownText(text)
-                .font(DSTypographySettings.shared.chatBodyFont)
-                .lineSpacing(DSTypographySettings.shared.lineSpacing)
-                .textSelection(.enabled)
+            if isComplete {
+                inlineMarkdownText(text)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
+                    .textSelection(.enabled)
+            } else {
+                inlineMarkdownText(text)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
+            }
         case .plain(let text):
-            (Text(verbatim: text) + (isComplete ? Text("") : Text(" ▎").foregroundColor(phaseAccent)))
-                .font(DSTypographySettings.shared.chatBodyFont)
-                .lineSpacing(DSTypographySettings.shared.lineSpacing)
-                .textSelection(.enabled)
+            if isComplete {
+                Text(verbatim: text)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
+                    .textSelection(.enabled)
+            } else {
+                (Text(verbatim: text) + Text(" ▎").foregroundColor(phaseAccent))
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
+            }
         case .code(let code):
             // Zero-jump unified code shell matching DSMarkdownText.codeBlockView gutter & line rhythm
             let codeLines = code.body.isEmpty ? [] : code.body.components(separatedBy: .newlines)
@@ -287,7 +302,6 @@ public struct StreamingTurnRow: View {
     let onSelectToSteer: ((String) -> Void)?
     let onStreamGrowth: () -> Void
 
-    @State private var lastProgressDate: Date = Date()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -346,6 +360,7 @@ public struct StreamingTurnRow: View {
                 presentationID: liveStream.presentationID(for: segment),
                 isComplete: isComplete || isCancelling,
                 durationSeconds: durationSeconds,
+                startedAt: liveStream.startedAt,
                 isCurrentTurn: true,
                 contentRevision: segment.revision,
                 contentByteCount: segment.utf8ByteCount,
@@ -490,24 +505,11 @@ public struct StreamingTurnRow: View {
             }
             // Keep slow-connection guidance with the live turn; don't show a network warning during tool work.
             if liveStream.phase != .cancelling {
-                StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: lastProgressDate)
+                StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: liveStream.lastProgressDate)
             }
         }
         .padding(.vertical, DS.Space.xxs)
-        .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.segments.isEmpty)
-        .animation(reduceMotion ? nil : DS.Motion.micro, value: liveStream.phase)
-        .onChange(of: liveStream.turnId) { _ in
-            lastProgressDate = Date()
-        }
-        .onChange(of: liveStream.phase) { _ in
-            lastProgressDate = Date()
-        }
         .onChange(of: liveStream.contentByteCount) { _ in
-            lastProgressDate = Date()
-            onStreamGrowth()
-        }
-        .onChange(of: liveStream.reasoningByteCount) { _ in
-            lastProgressDate = Date()
             onStreamGrowth()
         }
         .onChange(of: liveStream.segments.count) { _ in
@@ -565,44 +567,71 @@ private struct StreamStallNoticeRow: View {
 /// Anchored directly above the composer so readers inspecting history can approve/deny
 /// without scrolling the transcript or losing context. Zero height when idle.
 
-/// Inline composer telemetry. The compact caption keeps recent context and live rate
-/// visible without taking a separate row from the transcript or keyboard.
+/// Web-parity below-composer `.dock` combining StatsPills (speed/cache) on the left
+/// and ContextMeter (14pt ring gauge + context token count) on the right.
 struct ChatSessionMetricsButton: View {
     @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
     let metrics: SessionLiveTelemetry?
     let running: Bool
     let onOpen: () -> Void
 
-    private var compactValues: [String] {
-        var values: [String] = []
-        if let input = metrics?.latestRequestInputTokens {
-            values.append("上下文\(Self.compactCount(input))")
-        } else {
-            values.append("上下文 —")
+    private static let defaultContextWindowTokens: Double = 128_000
+
+    private var rateLabel: String {
+        if running, streamMetrics.bytesPerSecond >= 51 {
+            return String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
         }
         if running, streamMetrics.bytesPerSecond > 0 {
-            values.append(String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024))
-        } else if !running, let rate = metrics?.tokensPerSecond {
-            values.append(String(format: "均%.1f tok/s", rate))
-        } else if running, let first = streamMetrics.firstTokenMs {
-            values.append(String(format: "首响 %.1fs", Double(first) / 1000))
-        } else if running {
-            values.append("等待首响")
-        } else {
-            values.append("速率 —")
+            return "\(streamMetrics.bytesPerSecond) B/s"
         }
-        return values
+        if !running, let rate = metrics?.tokensPerSecond {
+            return String(format: "均 %.1f tok/s", rate)
+        }
+        if running, let first = streamMetrics.firstTokenMs {
+            return String(format: "首响 %.1fs", Double(first) / 1000)
+        }
+        if running {
+            return "等待首响"
+        }
+        return "速率 —"
+    }
+
+    private var contextTokens: Int? {
+        metrics?.latestRequestInputTokens
+    }
+
+    private var contextRatio: Double {
+        guard let tokens = contextTokens, tokens > 0 else { return 0 }
+        return min(1.0, Double(tokens) / Self.defaultContextWindowTokens)
+    }
+
+    private var contextRingColor: Color {
+        if contextRatio >= 0.85 { return DS.Color.statusDanger }
+        if contextRatio >= 0.65 { return DS.Color.statusWarning }
+        return DS.Color.accent
+    }
+
+    private var contextLabel: String {
+        if let input = contextTokens {
+            return "上下文 \(Self.compactCount(input))"
+        }
+        return "上下文 —"
     }
 
     private var accessibleSummary: String {
         var values: [String] = []
-        if let input = metrics?.latestRequestInputTokens {
+        if let input = contextTokens {
             values.append("最近一次上下文输入 \(input.formatted()) tokens")
         }
-        if running, streamMetrics.bytesPerSecond > 0 {
+        if running, streamMetrics.bytesPerSecond >= 51 {
             values.append(String(format: "当前输出速率 %.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024))
+        } else if running, streamMetrics.bytesPerSecond > 0 {
+            values.append("当前输出速率 \(streamMetrics.bytesPerSecond) B/s")
         } else if !running, let rate = metrics?.tokensPerSecond {
             values.append(String(format: "平均输出速率 %.1f tokens 每秒", rate))
+        }
+        if let hit = metrics?.cacheHitPercent, hit > 0 {
+            values.append("缓存命中 \(hit)%")
         }
         if running, let first = streamMetrics.firstTokenMs {
             values.append(String(format: "首响应 %.1f 秒", Double(first) / 1000))
@@ -612,31 +641,57 @@ struct ChatSessionMetricsButton: View {
 
     private static func compactCount(_ count: Int) -> String {
         if count >= 1_000_000 { return String(format: "%.1fM", Double(count) / 1_000_000) }
-        if count >= 10_000 { return String(format: "%.1fk", Double(count) / 1_000) }
         if count >= 1_000 { return String(format: "%.1fk", Double(count) / 1_000) }
         return count.formatted()
     }
 
     var body: some View {
-        let values = compactValues
-        if !values.isEmpty {
-            Button(action: onOpen) {
-                HStack(spacing: DS.Space.xxs) {
-                    Image(systemName: "chart.bar.xaxis")
-                        .font(.system(size: 9, weight: .semibold))
+        Button(action: onOpen) {
+            HStack(spacing: DS.Space.sm) {
+                HStack(spacing: DS.Space.xs) {
+                    Circle()
+                        .fill(running ? DS.Color.statusRunning : DS.Color.inkTertiary.opacity(0.45))
+                        .frame(width: 5, height: 5)
                         .accessibilityHidden(true)
-                    Text(values.joined(separator: " · "))
-                        .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                    Text(rateLabel)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
                         .lineLimit(1)
-                        .minimumScaleFactor(0.72)
+                    if let hit = metrics?.cacheHitPercent, hit > 0 {
+                        Text("· 缓存 \(hit)%")
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .lineLimit(1)
+                    }
                 }
                 .foregroundStyle(DS.Color.inkSecondary)
-                .frame(maxWidth: 96, minHeight: DS.Space.minTap, alignment: .leading)
-                .contentShape(Rectangle())
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .stroke(DS.Color.hairline, lineWidth: 1.8)
+                        Circle()
+                            .trim(from: 0, to: max(contextTokens == nil ? 0 : 0.04, contextRatio))
+                            .stroke(contextRingColor, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+
+                    Text(contextLabel)
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(accessibleSummary.isEmpty ? values.joined(separator: "，") : accessibleSummary)
-            .accessibilityHint("查看上下文用量、缓存命中和速度明细")
+            .frame(maxWidth: .infinity, minHeight: 22)
+            .padding(.horizontal, DS.Space.md)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibleSummary.isEmpty ? "\(rateLabel)，\(contextLabel)" : accessibleSummary)
+        .accessibilityHint("查看上下文用量、缓存命中和速度明细")
     }
 }

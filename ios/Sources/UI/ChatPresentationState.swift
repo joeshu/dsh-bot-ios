@@ -1,14 +1,18 @@
+import Combine
 import SwiftUI
 
 /// Ephemeral, bounded presentation choices. Never stores message text or grants.
 /// Explicit step receipts bridge provisional IDs to durable IDs only after an exact match.
 @MainActor
-final class ChatPresentationState: ObservableObject {
+final class ChatPresentationState {
     static let shared = ChatPresentationState()
     struct Key: Hashable { let session: String; let item: String }
-    @Published private var expansion: [Key: Bool] = [:]
+    private var expansion: [Key: Bool] = [:]
     private var durations: [Key: Int] = [:]
     private var recent: [String] = []
+    /// Fires only for programmatic out-of-row expansion (e.g. locate parent tool),
+    /// never on user taps, preventing O(N) re-renders across the entire transcript.
+    let programmaticExpansion = PassthroughSubject<(Key, Bool), Never>()
 
     func expanded(session: String, item: String) -> Bool? {
         expansion[Key(session: session, item: item)]
@@ -16,11 +20,15 @@ final class ChatPresentationState: ObservableObject {
     func duration(session: String, item: String) -> Int? {
         durations[Key(session: session, item: item)]
     }
-    func setExpanded(_ value: Bool, session: String, item: String) {
+    func setExpanded(_ value: Bool, session: String, item: String, notify: Bool = false) {
         guard !session.isEmpty, !item.isEmpty else { return }
         touch(session)
-        expansion[Key(session: session, item: item)] = value
+        let key = Key(session: session, item: item)
+        expansion[key] = value
         trim(session)
+        if notify {
+            programmaticExpansion.send((key, value))
+        }
     }
     func remove(session: String) {
         expansion = expansion.filter { $0.key.session != session }

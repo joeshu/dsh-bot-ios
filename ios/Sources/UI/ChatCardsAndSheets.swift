@@ -164,8 +164,9 @@ extension EnvironmentValues {
 struct ToolIntentExplanation: View {
     @Environment(\.toolParentLocator) private var locateParent
     let activity: DSHToolActivity
+    var precomputedIntent: ToolIntentPresenter.IntentPresentation? = nil
     var body: some View {
-        let intent = ToolIntentPresenter.present(activity)
+        let intent = precomputedIntent ?? ToolIntentPresenter.present(activity)
         VStack(alignment: .leading, spacing: 3) {
             if let purpose = intent.purpose {
                 Text("本步目的：\(purpose)")
@@ -421,6 +422,7 @@ public struct DSHToolBurstCard: View {
     let onOpenFile: ((String) -> Void)?
     let compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.chatPresentationSession) private var session
     @State private var isExpanded = false
     @State private var visibleActivityCount = 12
 
@@ -522,7 +524,12 @@ public struct DSHToolBurstCard: View {
     private var compactBurstTitle: String {
         if let runningActivity { return ToolIntentPresenter.present(runningActivity).title }
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
-        return ToolIntentPresenter.groupSummary(activities)
+        if isExpanded { return "\(activities.count) 项工具操作 · 点击收起" }
+        let summary = ToolIntentPresenter.groupSummary(activities)
+        if summary.contains("展开查看各步用途") {
+            return "\(activities.count) 项工具操作"
+        }
+        return summary
     }
 
     private var compactToolSummary: String {
@@ -572,9 +579,7 @@ public struct DSHToolBurstCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
             Button {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                    isExpanded.toggle()
-                }
+                isExpanded.toggle()
             } label: {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {
@@ -707,13 +712,17 @@ public struct DSHToolBurstCard: View {
             .accessibilityHint(isExpanded ? "双击收起工具记录" : "双击展开工具记录")
 
             if isExpanded {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: DS.Space.xxs) {
                     ForEach(Array(activities.prefix(visibleActivityCount))) { activity in
-                        DSHToolActivityCard(
+                        ChatTimelineProcessTool(
                             activity: activity,
-                            approvalSummary: approvalSummaries[activity.id],
-                            onViewFull: { onViewFull(activity) },
-                            onOpenFile: onOpenFile
+                            approval: approvalSummaries[activity.id],
+                            sessionID: session,
+                            isCurrentTurn: false,
+                            onOpen: { onViewFull(activity) },
+                            onOpenFile: activity.fileSummary.flatMap { path in
+                                onOpenFile.map { fn in { fn(path) } }
+                            }
                         )
                     }
                     if visibleActivityCount < activities.count {

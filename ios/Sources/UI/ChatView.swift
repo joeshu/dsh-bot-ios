@@ -13,13 +13,12 @@ import UIKit
 extension View {
     @ViewBuilder
     func initialChatAnchor(searching: Bool, followingLive: Bool = false) -> some View {
-        if #available(iOS 18.0, *), !searching {
-            if followingLive {
-                defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            } else {
-                defaultScrollAnchor(.bottom, for: .initialOffset)
-            }
+        if #available(iOS 18.0, *) {
+            // Keep a single structural view identity across searching/followingLive changes;
+            // branching with `if/else` around ScrollView tears down and recreates UIScrollView
+            // at contentOffset = 0 (jumping straight to the top on the first upward swipe).
+            defaultScrollAnchor(searching ? nil : .bottom, for: .initialOffset)
+                .defaultScrollAnchor(followingLive ? .bottom : nil, for: .sizeChanges)
         } else {
             self
         }
@@ -118,6 +117,7 @@ public struct ChatView: View {
     @State var dismissedRecommendations = false
     @State var installingChipIDs: Set<String> = []
     @State var isPlanMode = false
+    @State var queueExpanded = false
     @State var activeSectionTitle = ""
     @State var isPrivateUnlocked = false
     @State var historyError: String?
@@ -392,21 +392,21 @@ public struct ChatView: View {
                         showsTrajectory = true
                         DSHaptics.impact(.soft)
                     } label: {
-                        ZStack(alignment: .topTrailing) {
+                        HStack(spacing: 3) {
                             Image(systemName: "list.bullet.indent")
                                 .font(.system(size: 14, weight: .medium))
-                                .frame(width: 34, height: 34)
                             if stepBadgeCount > 0 {
                                 Text("\(min(stepBadgeCount, 99))")
                                     .font(DS.Font.microBadge)
                                     .foregroundStyle(DS.Color.onAccent)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
                                     .background(DS.Color.accent, in: Capsule())
-                                    .offset(x: 4, y: 1)
                             }
                         }
+                        .padding(.horizontal, stepBadgeCount > 0 ? 4 : 0)
                         .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel("运行轨迹")
                     .accessibilityValue(stepBadgeCount > 0 ? "\(stepBadgeCount) 步" : "暂无步骤")
@@ -1115,7 +1115,7 @@ public struct ChatView: View {
                     .id(activeSessionId)
                     .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                     .frame(maxWidth: .infinity)
-                    .overlay(alignment: .bottomTrailing) { jumpToLatestRow(proxy: proxy) }
+                    .overlay(alignment: .bottom) { jumpToLatestRow(proxy: proxy) }
                 if horizontalSize == .regular && geometry.size.width >= 900 && showsInspector
                     && (!showsTopicSidebar || geometry.size.width >= 1180) && !dynamicType.isAccessibilitySize {
                     Divider()
@@ -1596,7 +1596,7 @@ public struct ChatView: View {
         let locateToolParent: (String) -> Void = { parentID in
             guard activeSessionId == ownerSession, !isLocked,
                   let entry = ChatProcessEntry.entries(in: timeline).first(where: { $0.id == "tool-" + parentID }) else { return }
-            ChatPresentationState.shared.setExpanded(true, session: ownerSession, item: parentID)
+            ChatPresentationState.shared.setExpanded(true, session: ownerSession, item: parentID, notify: true)
             locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
         }
         ForEach(timeline.rows) { row in
@@ -2076,16 +2076,7 @@ public struct ChatView: View {
             && !msg.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let needsContinuation = (msg.incomplete == true || reasoningOnlyTail) && msg.retried != true
         VStack(alignment: isUser && host.useBubbleLayout ? .trailing : .leading, spacing: DS.Space.xxs) {
-            if isUser {
-                HStack(spacing: DS.Space.xs) {
-                    Text("你")
-                        .dsFont(.captionSemibold)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                    Text(msg.timestamp.formatted(date: .omitted, time: .shortened))
-                        .font(DS.Font.metaMono)
-                        .foregroundStyle(DS.Color.inkTertiary)
-                }
-            } else if showsIdentity {
+            if !isUser && showsIdentity {
                 ChatAssistantIdentity(name: liveBot.name, timestamp: msg.timestamp)
             }
 
@@ -2218,14 +2209,13 @@ public struct ChatView: View {
                 .background(
                     host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.14) : Color.clear
                 )
-                .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
-                        .strokeBorder(
-                            host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.20) : Color.clear,
-                            lineWidth: 0.7
-                        )
-                )
+                .clipShape(RoundedRectangle(cornerRadius: host.useBubbleLayout && isUser ? DS.Radius.lg : 0, style: .continuous))
+                .overlay {
+                    if host.useBubbleLayout && isUser {
+                        RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                            .strokeBorder(DS.Color.accent.opacity(0.20), lineWidth: 0.7)
+                    }
+                }
 
             if msg.retried == true {
                 Label("模型中断 · 已重试本步", systemImage: "arrow.clockwise")
@@ -2236,7 +2226,17 @@ public struct ChatView: View {
             if !isUser && !liveBot.isPrivate {
                 MessageWorkspaceFileCards(text: msg.content, workspace: host.workspace)
             }
-            if !isUser && showsReplyActions {
+            if isUser {
+                UserMessageFooterBar(
+                    text: msg.content,
+                    timestamp: msg.timestamp,
+                    canRewrite: !host.isSessionStreaming(activeSessionId)
+                        && msg.sequence != nil
+                        && msg.historyPreview != true
+                        && !menuContext.hasDraft,
+                    onRewrite: { requestHistoryChange(.editMessage(msg.id)) }
+                )
+            } else if showsReplyActions {
                 MessageFooterActionBar(
                     text: msg.content,
                     timestamp: msg.timestamp,
@@ -2249,7 +2249,9 @@ public struct ChatView: View {
                     onSaveMemory: host.smartActionCardsEnabled && !liveBot.isPrivate && msg.historyPreview != true
                         ? { saveAssistantSummaryToMemory(msg.content) } : nil,
                     onSaveFile: host.smartActionCardsEnabled && !liveBot.isPrivate && msg.historyPreview != true
-                        ? { saveAssistantContentToWorkspace(msg.content) } : nil
+                        ? { saveAssistantContentToWorkspace(msg.content) } : nil,
+                    turnTelemetry: msg.id == sessionMessages.last?.id ? host.telemetryBySession[activeSessionId] : nil,
+                    onOpenTelemetry: { activeSheet = .statistics }
                 )
             }
         }
