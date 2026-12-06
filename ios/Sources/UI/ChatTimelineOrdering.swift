@@ -189,21 +189,29 @@ final class ChatTranscriptProjection {
             var lastAnswerID: String?
             var hasAssistant = false
             for row in rows {
-                guard case .message(let item) = row else { continue }
-                if item.role == "user" {
-                    if let lastAnswerID { footerIDs.insert(lastAnswerID) }
+                switch row {
+                case .tool, .toolBurst:
                     lastAnswerID = nil
-                    hasAssistant = false
-                    latestAssistantIDs.removeAll(keepingCapacity: true)
-                } else if item.role == "assistant" {
-                    latestAssistantIDs.insert(item.id)
-                    if !hasAssistant {
-                        headerIDs.insert(item.id)
-                        hasAssistant = true
-                    }
-                    if item.incomplete != true && item.historyPreview != true
-                       && DSChatControlText.hasVisibleAssistantContent(item.content) {
-                        lastAnswerID = item.id
+                case .approval:
+                    continue
+                case .message(let item):
+                    if item.role == "user" {
+                        if let lastAnswerID { footerIDs.insert(lastAnswerID) }
+                        lastAnswerID = nil
+                        hasAssistant = false
+                        latestAssistantIDs.removeAll(keepingCapacity: true)
+                    } else if item.role == "assistant" {
+                        latestAssistantIDs.insert(item.id)
+                        if !hasAssistant {
+                            headerIDs.insert(item.id)
+                            hasAssistant = true
+                        }
+                        if item.incomplete != true && item.historyPreview != true
+                           && DSChatControlText.hasVisibleAssistantContent(item.content) {
+                            lastAnswerID = item.id
+                        } else {
+                            lastAnswerID = nil
+                        }
                     }
                 }
             }

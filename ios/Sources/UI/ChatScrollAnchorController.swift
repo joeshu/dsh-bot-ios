@@ -119,8 +119,8 @@ extension ChatView {
                 }
                 .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
-                .padding(.horizontal, DS.Space.md)
-                .frame(minHeight: DS.Space.minTap)
+                .padding(.horizontal, DS.Space.s12)
+                .frame(minHeight: 34)
                 .dsLiquidGlass(in: Capsule())
                 .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
                 .contentShape(Capsule())
@@ -128,7 +128,7 @@ extension ChatView {
             .buttonStyle(DSPressableButtonStyle())
             .accessibilityHint("跳到底部并继续跟随新回复")
             .dsElevation(.floating)
-            .padding(.bottom, DS.Space.s12)
+            .padding(.bottom, 6)
             .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
         }
     }

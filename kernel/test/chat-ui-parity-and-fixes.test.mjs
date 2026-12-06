@@ -170,3 +170,26 @@ test('Round 2 deep streaming optimization: row inset parity, incremental liveTai
   assert.match(host, /private static func isChronologicallyOrdered\(/, 'upsertChronologicalMessage must use O(1) tail fast path before falling back to sortSessionMessages');
 });
 
+test('IMG_1222/1223 real-device audit: 32K reasoning token budget, chronological continuation badge, smart burst subtitle, compact tool alignment, and auto-dismiss toast', () => {
+  const entry = read('kernel/runtime/dsh-ios-entry.mjs');
+  assert.match(entry, /maxTokens:\s*isFlagship \? 32768 : 16384/, 'custom reasoning/flagship models must get 32768 output token budget to avoid 61k-char reasoning cutoffs');
+
+  const chatView = read('ios/Sources/UI/ChatView.swift');
+  const thinkingIdx = chatView.indexOf('ChatThinkingDisclosure(content: msg.reasoning');
+  const contIdx = chatView.indexOf('if needsContinuation {');
+  assert.ok(thinkingIdx > 0 && contIdx > thinkingIdx, 'needsContinuation badge must render below ChatThinkingDisclosure, not above it');
+  assert.match(chatView, /\.task\(id: actionStatus\)/, 'transient actionStatus banners must auto-dismiss');
+
+  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift');
+  assert.match(cards, /private var compactBurstSubtitle: String\?/, 'DSHToolBurstCard must replace generic placeholder subtitle with failed snippet or tool breakdown');
+
+  const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
+  const compactIdx = timeline.indexOf('struct ChatTimelineCompactTool: View {');
+  const compactSlice = timeline.slice(compactIdx, compactIdx + 1200);
+  assert.doesNotMatch(compactSlice, /ViewThatFits\(in:\s*\.horizontal\)/, 'ChatTimelineCompactTool must not break trailing status onto a misaligned second line on standard widths');
+
+  const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
+  assert.match(ordering, /case \.tool, \.toolBurst:\s*lastAnswerID = nil/, 'ReplyChrome must not attach final-reply footer to intermediate pre-tool narrations');
+});
+
+

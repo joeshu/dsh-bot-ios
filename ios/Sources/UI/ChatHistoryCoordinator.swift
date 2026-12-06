@@ -163,9 +163,13 @@ extension ChatView {
 
         if let message, message.role == "assistant" {
             let tail = String(message.content.trimmingCharacters(in: .whitespacesAndNewlines).suffix(1200))
-            let tailSection = tail.isEmpty ? "（上一轮尚未输出正文，请直接从上方检查点继续）" : tail
-            input = "手动续写（新回合，不恢复原执行）。请从最后已确认的检查点继续，不要重复已完成步骤。\(checkpointBlock)已输出片段：\n" + tailSection
-                + "\n请接着回答。如需继续执行工具，请先列出待核实的操作。"
+            if tail.isEmpty && !message.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input = "上一轮深度思考达到输出长度上限，未能输出正文或工具调用。请不要再从头重复长篇思考，直接基于已有上下文给出精简答复，或直接执行下一步最关键的单个工具操作。\(checkpointBlock)"
+            } else {
+                let tailSection = tail.isEmpty ? "（上一轮尚未输出正文，请直接从上方检查点继续）" : tail
+                input = "手动续写（新回合，不恢复原执行）。请从最后已确认的检查点继续，不要重复已完成步骤。\(checkpointBlock)已输出片段：\n" + tailSection
+                    + "\n请接着回答。如需继续执行工具，请先列出待核实的操作。"
+            }
         } else {
             guard let message, message.role == "user" else { return }
             input = "手动续写（新回合，不恢复原执行）。请核对前一轮的进度并从检查点继续文字回答，不要重复已完成步骤。\(checkpointBlock)原问题：\n" + String(message.content.prefix(1600))

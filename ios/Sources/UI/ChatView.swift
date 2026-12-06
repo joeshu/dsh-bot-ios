@@ -1940,6 +1940,19 @@ public struct ChatView: View {
             .padding(.horizontal, 12)
             .padding(.top, 4)
             .padding(.bottom, 6)
+            .task(id: actionStatus) {
+                let current = actionStatus
+                let isTransient = current.hasPrefix("已附加")
+                    || current.hasPrefix("已添加")
+                    || current.hasPrefix("已保存")
+                    || current.hasPrefix("已存入")
+                guard isTransient else { return }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled, actionStatus == current else { return }
+                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                    actionStatus = ""
+                }
+            }
         }
     }
 
@@ -2076,27 +2089,6 @@ public struct ChatView: View {
                 ChatAssistantIdentity(name: liveBot.name, timestamp: msg.timestamp)
             }
 
-            if needsContinuation {
-                HStack(spacing: DS.Space.s8) {
-                    DSStatusBadge(
-                        reasoningOnlyTail ? "思考结束 · 未生成答复" : "回复未完成",
-                        color: DS.Color.statusWarning,
-                        icon: "exclamationmark.circle"
-                    )
-                    if !isUser && !host.isSessionStreaming(activeSessionId) && msg.id == sessionMessages.last?.id {
-                        Button {
-                            DSHaptics.impact(.soft)
-                            fillContinuationPrompt(after: msg)
-                        } label: {
-                            Label(reasoningOnlyTail ? "续写答复" : "填入续写提示", systemImage: "play.circle.fill")
-                                .dsFont(.captionSemibold)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-                }
-            }
-
             if !msg.reasoning.isEmpty && msg.assistantSlices() == nil {
                 ChatTimelineRail(number: stepNumbers[msg.id + ":thinking"]) {
                     ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking",
@@ -2115,6 +2107,7 @@ public struct ChatView: View {
                 }
             }
 
+            if isUser || !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || msg.assistantSlices() != nil {
             messageBody(msg, isUser: isUser, stepNumbers: stepNumbers)
                 .contextMenu {
                     if isUser && msg.historyPreview != true {
@@ -2212,6 +2205,30 @@ public struct ChatView: View {
                             .strokeBorder(DS.Color.accent.opacity(0.20), lineWidth: 0.7)
                     }
                 }
+            }
+
+            if needsContinuation {
+                HStack(spacing: DS.Space.s8) {
+                    DSStatusBadge(
+                        reasoningOnlyTail
+                            ? (msg.reasoning.count >= 20_000 ? "思考达输出上限 · 未生成答复" : "思考结束 · 未生成答复")
+                            : "回复未完成",
+                        color: DS.Color.statusWarning,
+                        icon: "exclamationmark.circle"
+                    )
+                    if !isUser && !host.isSessionStreaming(activeSessionId) && msg.id == sessionMessages.last?.id {
+                        Button {
+                            DSHaptics.impact(.soft)
+                            fillContinuationPrompt(after: msg)
+                        } label: {
+                            Label(reasoningOnlyTail ? "精简续写" : "填入续写提示", systemImage: "play.circle.fill")
+                                .dsFont(.captionSemibold)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
 
             if msg.retried == true {
                 Label("模型中断 · 已重试本步", systemImage: "arrow.clockwise")

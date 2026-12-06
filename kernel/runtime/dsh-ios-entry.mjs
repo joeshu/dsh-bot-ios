@@ -904,11 +904,11 @@ function isPrivateBotOrThread(sessionKey) {
 function inferCustomModelCapabilities(id) {
   const lower = String(id || '').toLowerCase()
   const isVision = /(?:vl|vision|4o|claude|gemini|glm-4v|glm-5|deepseek-v4|gpt-5|qwen2\.5-vl|llava|pixtral)/i.test(lower)
-  const isFlagship = /(?:v4|pro|reasoner|r1|thinking|claude|gpt-5|gpt-4|glm-5|o1|o3|qwq)/i.test(lower)
+  const isFlagship = /(?:v4|pro|reasoner|r1|thinking|claude|sonnet|opus|gpt-5|gpt-4|glm-5|glm-4\.5|glm-4\.7|o1|o3|qwq|qwen3|deepseek|kimi|k2|minimax|gemini-2\.5|gemini-3)/i.test(lower)
   return {
     id,
     name: id,
-    maxTokens: isFlagship ? 16384 : 8192,
+    maxTokens: isFlagship ? 32768 : 16384,
     inputModalities: isVision ? ['text', 'image'] : ['text'],
   }
 }
