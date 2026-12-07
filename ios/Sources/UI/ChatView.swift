@@ -1842,9 +1842,11 @@ public struct ChatView: View {
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
+            let streamErr = host.streamErrorsBySession[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
             let explanation = feedback == .expired ? "原步骤已失效，请核对后续写"
+                : (streamErr != nil && !(streamErr?.isEmpty ?? true)) ? streamErr!
                 : host.runtimeInterruptedSessions.contains(sessionId) ? "本轮已中断，原工具不会重跑"
-                : host.streamErrorsBySession[sessionId] ?? "本轮未完成"
+                : "本轮未完成"
             flowStatusRow(explanation, icon: "exclamationmark.triangle", tint: DS.Color.statusWarning,
                           title: previous == nil ? nil : "填入续写提示",
                           action: { fillContinuationPrompt(after: previous) })
@@ -1956,7 +1958,9 @@ public struct ChatView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 6)
         }
-        if !actionStatus.isEmpty {
+        let activeStreamErr = host.streamErrorsBySession[activeSessionId]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let duplicatesFlowError = !activeStreamErr.isEmpty && actionStatus == "未提交：\(activeStreamErr)"
+        if !actionStatus.isEmpty && !duplicatesFlowError {
             HStack(spacing: 6) {
                 Text(actionStatus)
                     .font(.caption)
@@ -2139,13 +2143,20 @@ public struct ChatView: View {
             }
 
             if msg.historyPreview == true {
+                let reasoningOnlyPreview = msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !msg.reasoning.isEmpty
                 Button {
                     activeSheet = .history(.message(msg))
                 } label: {
-                    Label("查看完整消息", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .dsFont(.captionRegular)
-                        .foregroundStyle(DS.Color.accent)
+                    Label(reasoningOnlyPreview ? "查看完整思考" : "查看完整消息",
+                          systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(reasoningOnlyPreview ? DS.Color.inkSecondary : DS.Color.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(DS.Color.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
                 }
+                .buttonStyle(.plain)
             }
 
             if isUser || !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || msg.assistantSlices() != nil {

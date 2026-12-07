@@ -298,6 +298,27 @@ public struct ToolsHubTabView: View {
         host.pendingApprovals.count + host.pendingDSHQuestions.count
     }
 
+    private var runningSessionCount: Int {
+        host.activeStreamingSessionIds.count
+    }
+
+    private var engineStatusMeta: (label: String, tint: Color) {
+        if runningSessionCount > 0 {
+            return ("运行中 \(runningSessionCount)", DS.Color.statusRunning)
+        }
+        if host.runtimeRecovering {
+            return ("恢复中", DS.Color.statusWarning)
+        }
+        switch host.state {
+        case .ready:
+            return ("引擎就绪", DS.Color.statusSuccess)
+        case .failed:
+            return ("引擎异常", DS.Color.statusDanger)
+        default:
+            return ("启动中", DS.Color.inkTertiary)
+        }
+    }
+
     private var isSplitRegular: Bool {
         horizontalSize == .regular && !dynamicType.isAccessibilitySize
     }
@@ -384,24 +405,40 @@ public struct ToolsHubTabView: View {
                                     Text("三引擎内存")
                                         .dsFont(.navMeta)
                                         .foregroundStyle(DS.Color.inkSecondary)
+                                    Spacer(minLength: 2)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(DS.Color.inkTertiary.opacity(0.7))
+                                        .accessibilityHidden(true)
                                 }
                                 let memMB = memoryGovernor.snapshot.physFootprintMB
+                                let availMB = memoryGovernor.snapshot.availableMB
                                 Text(memMB > 0 ? String(format: "%.0f MB", memMB) : "— MB")
                                     .dsFont(.display)
                                     .monospacedDigit()
                                     .foregroundStyle(memMB > 0 ? DS.Color.inkPrimary : DS.Color.inkTertiary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
-                                Text(memMB > 0 ? memoryGovernor.snapshot.tier.displayName : "待采集")
+                                let memSubtitle: String = {
+                                    guard memMB > 0 else { return "待采集" }
+                                    if availMB > 0 {
+                                        return "\(memoryGovernor.snapshot.tier.displayName) · 可用 \(Int(availMB))M"
+                                    }
+                                    return memoryGovernor.snapshot.tier.displayName
+                                }()
+                                Text(memSubtitle)
                                     .dsFont(.microBadge)
+                                    .monospacedDigit()
                                     .foregroundStyle(
                                         memMB <= 0
                                             ? DS.Color.inkTertiary
                                             : (memoryGovernor.snapshot.tier == .normal ? DS.Color.statusSuccess : DS.Color.statusWarning)
                                     )
+                                    .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .leading)
-                            .padding(DS.Space.sm)
+                            .frame(maxWidth: .infinity, minHeight: 68, maxHeight: .infinity, alignment: .leading)
+                            .padding(.horizontal, DS.Space.sm)
+                            .padding(.vertical, DS.Space.sm)
                             .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
@@ -422,22 +459,30 @@ public struct ToolsHubTabView: View {
                                     Image(systemName: "chart.bar.xaxis")
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(DS.Color.accent)
-                                    Text("用量与预算")
+                                    Text("今日用量")
                                         .dsFont(.navMeta)
                                         .foregroundStyle(DS.Color.inkSecondary)
+                                    Spacer(minLength: 2)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .foregroundStyle(DS.Color.inkTertiary.opacity(0.7))
+                                        .accessibilityHidden(true)
                                 }
-                                Text(budgetGovernor.activeBudgetWarning != nil ? "接近上限" : "状态正常")
+                                let todaySpend = budgetGovernor.todayEstimatedSpendUSD
+                                Text(todaySpend <= 0 ? "$0.00" : CostDisplayState.exact(todaySpend).formattedLabel)
                                     .dsFont(.display)
+                                    .monospacedDigit()
                                     .foregroundStyle(budgetGovernor.activeBudgetWarning != nil ? DS.Color.statusWarning : DS.Color.inkPrimary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
-                                Text(CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel)
-                                    .dsFont(.captionRegular)
-                                    .foregroundStyle(DS.Color.inkTertiary)
+                                Text(budgetGovernor.activeBudgetWarning != nil ? "接近预算上限" : "预算正常")
+                                    .dsFont(.microBadge)
+                                    .foregroundStyle(budgetGovernor.activeBudgetWarning != nil ? DS.Color.statusWarning : DS.Color.statusSuccess)
                                     .lineLimit(1)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: .infinity, alignment: .leading)
-                            .padding(DS.Space.sm)
+                            .frame(maxWidth: .infinity, minHeight: 68, maxHeight: .infinity, alignment: .leading)
+                            .padding(.horizontal, DS.Space.sm)
+                            .padding(.vertical, DS.Space.sm)
                             .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
@@ -453,24 +498,42 @@ public struct ToolsHubTabView: View {
 
                     // Compact live status strip using DS 4.0 Liquid Glass + floating depth
                     VStack(alignment: .leading, spacing: DS.Space.xs) {
-                        HStack(spacing: DS.Space.sm) {
-                            Label(
-                                host.bots.isEmpty ? "暂无智能体" : "智能体 \(host.bots.count)",
-                                systemImage: "cpu"
-                            )
-                            .dsFont(.captionRegular)
-                            .foregroundStyle(host.bots.isEmpty ? DS.Color.inkTertiary : DS.Color.inkSecondary)
+                        HStack(spacing: DS.Space.s8) {
+                            let statusMeta = engineStatusMeta
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(statusMeta.tint)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text(statusMeta.label)
+                                    .dsFont(.captionSemibold)
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                            }
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+
+                            Text("·")
+                                .foregroundStyle(DS.Color.inkTertiary)
+
+                            Text(host.bots.isEmpty ? "暂无智能体" : "智能体 \(host.bots.count)")
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .lineLimit(1)
+
                             Spacer(minLength: DS.Space.s4)
-                            Label(
-                                pendingCount > 0 ? "待处理 \(pendingCount) 项" : "无待处理审批",
-                                systemImage: pendingCount > 0 ? "exclamationmark.shield.fill" : "checkmark.shield"
-                            )
-                            .dsFont(.captionSemibold)
-                            .foregroundStyle(pendingCount > 0 ? DS.Color.statusWarning : DS.Color.statusSuccess)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+
+                            Button {
+                                openCardRoute(.team, haptic: .soft)
+                            } label: {
+                                Label(
+                                    pendingCount > 0 ? "待处理 \(pendingCount) 项" : "无待审批",
+                                    systemImage: pendingCount > 0 ? "exclamationmark.shield.fill" : "checkmark.shield"
+                                )
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(pendingCount > 0 ? DS.Color.statusWarning : DS.Color.statusSuccess)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            }
+                            .buttonStyle(.plain)
                         }
                         runtimeStatusBanner
                     }
@@ -484,34 +547,9 @@ public struct ToolsHubTabView: View {
                 .listRowBackground(Color.clear)
             }
 
-            // Group 2: Recents Rail with Liquid Glass Empty State
-            Section {
-                if recents.items.isEmpty {
-                    HStack(spacing: DS.Space.sm) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .dsFont(.intentTitle)
-                            .foregroundStyle(DS.Color.inkTertiary)
-                            .frame(width: 30, height: 30)
-                            .background(DS.Color.surface, in: Circle())
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("暂无最近访问")
-                                .dsFont(.captionSemibold)
-                                .foregroundStyle(DS.Color.inkSecondary)
-                            Text("打开下方工作区或工具后将自动记录，便于一键直达。")
-                                .dsFont(.captionRegular)
-                                .foregroundStyle(DS.Color.inkTertiary)
-                                .lineLimit(2)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(DS.Space.sm)
-                    .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous).strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                    .dsElevation(.card)
-                    .listRowInsets(EdgeInsets(top: DS.Space.s4, leading: DS.Space.md, bottom: DS.Space.s4, trailing: DS.Space.md))
-                    .listRowBackground(Color.clear)
-                    .transition(.opacity)
-                } else {
+            // Group 2: Recents Rail — shown only when user has actual recent visits
+            if !recents.items.isEmpty {
+                Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: DS.Space.xs) {
                             ForEach(recents.items) { item in
@@ -549,7 +587,6 @@ public struct ToolsHubTabView: View {
                                     .frame(minHeight: 32)
                             }
                             .buttonStyle(DSPressableButtonStyle())
-                            .disabled(recents.items.isEmpty)
                         }
                         .padding(.horizontal, DS.Space.xxs)
                         .padding(.vertical, DS.Space.xxs)
@@ -557,9 +594,9 @@ public struct ToolsHubTabView: View {
                     }
                     .listRowInsets(EdgeInsets(top: DS.Space.s4, leading: DS.Space.md, bottom: DS.Space.s4, trailing: DS.Space.md))
                     .listRowBackground(Color.clear)
+                } header: {
+                    workbenchSectionHeader("最近使用")
                 }
-            } header: {
-                workbenchSectionHeader("最近使用")
             }
 
             // Group 3: High-Frequency Core Workspace (2x2 Bento Grid — Deduplicated Canonical Entries)
@@ -578,8 +615,8 @@ public struct ToolsHubTabView: View {
                             icon: "person.3.sequence.fill",
                             tint: DS.Color.statusThinking,
                             title: "团队与审批",
-                            subtitle: "群聊房间与三类审批",
-                            badge: "0.3.8",
+                            subtitle: "群聊协作与审批收件箱",
+                            badge: pendingCount > 0 ? "\(pendingCount) 待审" : nil,
                             selected: isSplitRegular && activeSplitSelection == "team"
                         )
                     }
@@ -593,12 +630,13 @@ public struct ToolsHubTabView: View {
                             icon: "macwindow.on.rectangle",
                             tint: DS.Color.accent,
                             title: "Web 工作台",
-                            subtitle: "官方 Web UI 与导出",
+                            subtitle: host.state == .ready ? "本地 Web UI 与导出" : "等待引擎就绪…",
                             badge: "本机"
                         )
                     }
                     .buttonStyle(DSPressableButtonStyle(scale: 0.97))
-                    .disabled(showWebWorkbench)
+                    .disabled(showWebWorkbench || host.state != .ready)
+                    .opacity(host.state == .ready ? 1.0 : 0.65)
 
                     Button {
                         openCardRoute(.terminal, haptic: .light)
@@ -619,7 +657,7 @@ public struct ToolsHubTabView: View {
                     } label: {
                         bentoCoreTile(
                             icon: "safari.fill",
-                            tint: DS.Color.accent,
+                            tint: Color.cyan,
                             title: "内置浏览器",
                             subtitle: "检索填表与人工接管",
                             badge: "可接管"
@@ -643,8 +681,9 @@ public struct ToolsHubTabView: View {
                     toolRow(
                         icon: "folder.fill",
                         color: DS.Color.statusWarning,
-                        title: "沙盒工作区文件 (files/)",
-                        subtitle: "管理智能体可安全读写的本地文档、代码片段与导入附件",
+                        title: "工作区文件",
+                        subtitle: "管理本地文档、代码片段与导入附件",
+                        trailingTag: "files/",
                         selected: isSplitRegular && activeSplitSelection == "files"
                     )
                 }
@@ -657,7 +696,7 @@ public struct ToolsHubTabView: View {
                         icon: "brain.head.profile",
                         color: DS.Color.statusThinking,
                         title: "智能体记忆中心",
-                        subtitle: "按 Bot 切换管理常驻/本机记忆、一键撤销及旧记忆认领",
+                        subtitle: "管理常驻与本机记忆、撤销及历史认领",
                         selected: isSplitRegular && activeSplitSelection == "memory"
                     )
                 }
@@ -669,8 +708,9 @@ public struct ToolsHubTabView: View {
                     toolRow(
                         icon: "wand.and.stars",
                         color: DS.Color.accent,
-                        title: "Skill 技能管理 (SKILL.md)",
-                        subtitle: "新建与编辑本机 DSH 技能，对话中自动发现并调用",
+                        title: "Skill 技能管理",
+                        subtitle: "新建与编辑本机技能，对话自动调用",
+                        trailingTag: "SKILL.md",
                         selected: isSplitRegular && activeSplitSelection == "skills"
                     )
                 }
@@ -683,8 +723,21 @@ public struct ToolsHubTabView: View {
                         icon: "square.grid.2x2.fill",
                         color: DS.Color.statusThinking,
                         title: "能力中心",
-                        subtitle: "集中查看已登记工具、沙盒能力与授权状态",
+                        subtitle: "查看已登记工具、沙盒能力与授权状态",
                         selected: isSplitRegular && activeSplitSelection == "capabilities"
+                    )
+                }
+
+                NavigationLink {
+                    WorkbenchDestinationView(host: host, destination: .plugins)
+                        .onAppear { activeCardRoute = nil; recordNavigation("plugins", haptic: .soft) }
+                } label: {
+                    toolRow(
+                        icon: "shippingbox.fill",
+                        color: DS.Color.statusWarning,
+                        title: "插件管理",
+                        subtitle: "安装、启停与升级本机内置和扩展插件",
+                        selected: isSplitRegular && activeSplitSelection == "plugins"
                     )
                 }
 
@@ -695,8 +748,8 @@ public struct ToolsHubTabView: View {
                     toolRow(
                         icon: "puzzlepiece.extension.fill",
                         color: DS.Color.statusRunning,
-                        title: "Remote MCP 连接器市场",
-                        subtitle: "38 个官方 MCP 目录（GitHub / Notion / Exa 等）与自定义接入",
+                        title: "Remote MCP 连接器",
+                        subtitle: "官方 MCP 目录（GitHub / Notion / Exa）与自定义接入",
                         selected: isSplitRegular && activeSplitSelection == "connections"
                     )
                 }
@@ -714,7 +767,7 @@ public struct ToolsHubTabView: View {
                         icon: "hourglass",
                         color: DS.Color.statusThinking,
                         title: "运行任务",
-                        subtitle: "按 Bot 查看离线 Python/NumPy 计算任务、流式输出与取消控制",
+                        subtitle: "后台 Python 计算任务、流式输出与取消控制",
                         selected: isSplitRegular && activeSplitSelection == "jobs"
                     )
                 }
@@ -727,7 +780,7 @@ public struct ToolsHubTabView: View {
                         icon: "calendar.badge.clock",
                         color: DS.Color.statusWarning,
                         title: "定时任务",
-                        subtitle: "按 Bot 查看、编辑 RRULE 规则、暂停恢复与投递回执",
+                        subtitle: "定时调度规则、启停管理与投递记录",
                         selected: isSplitRegular && activeSplitSelection == "schedules"
                     )
                 }
@@ -740,7 +793,7 @@ public struct ToolsHubTabView: View {
                         icon: "arrow.triangle.branch",
                         color: DS.Color.accent,
                         title: "Git 工作树与 PR 追踪",
-                        subtitle: "查看本地变更 Diff、快照提交与 GitHub Pull Requests",
+                        subtitle: "本地变更 Diff、快照提交与 GitHub PR",
                         selected: isSplitRegular && activeSplitSelection == "git"
                     )
                 }
@@ -769,7 +822,7 @@ public struct ToolsHubTabView: View {
                             icon: "terminal.fill",
                             color: DS.Color.statusRunning,
                             title: "终端说明与设置",
-                            subtitle: "交互式 Alpine Linux 客体终端说明；每个终端隔离运行，退出后清理临时目录",
+                            subtitle: "隔离 Alpine Linux 终端说明与临时目录清理策略",
                             selected: isSplitRegular && activeSplitSelection == "virtualTerminal"
                         )
                     }
@@ -786,27 +839,24 @@ public struct ToolsHubTabView: View {
                             selected: isSplitRegular && activeSplitSelection == "quickjs"
                         )
                     }
-
-                    let memMB = memoryGovernor.snapshot.physFootprintMB
-                    let memText = memMB > 0
-                        ? String(format: "%.0f MB · %@", memMB, memoryGovernor.tier.displayName)
-                        : host.appVersion
-                    let spendText = CostDisplayState.exact(budgetGovernor.todayEstimatedSpendUSD).formattedLabel
-                    WidgetBlueprintCardView(
-                        title: "端侧运行态势（详细卡片）",
-                        metrics: [
-                            WidgetMetricItem(label: "端侧内存", value: memText),
-                            WidgetMetricItem(label: "今日花费", value: spendText),
-                            WidgetMetricItem(label: "智能体 / 群", value: "\(host.bots.count)"),
-                            WidgetMetricItem(label: "待处理项", value: "\(pendingCount)")
-                        ]
-                    )
-                    .padding(.vertical, DS.Space.s4)
                 } label: {
-                    Label("高级沙盒与详细态势（3 项）", systemImage: "wrench.and.screwdriver")
-                        .dsFont(.intentTitle)
-                        .foregroundStyle(DS.Color.inkPrimary)
-                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                    HStack(spacing: DS.Space.s12) {
+                        Image(systemName: "wrench.and.screwdriver.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .frame(width: 32, height: 32)
+                            .background(DS.Color.inkSecondary.opacity(0.10), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("高级沙盒与探针")
+                                .dsFont(.intentTitle)
+                                .foregroundStyle(DS.Color.inkPrimary)
+                            Text("终端说明与端侧 QuickJS 探针（2 项）")
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
 
                 DisclosureGroup(
@@ -830,19 +880,62 @@ public struct ToolsHubTabView: View {
                     }
                     .padding(.vertical, DS.Space.s4)
                 } label: {
-                    Label("DSH Agent 模式与审批说明", systemImage: "info.circle")
-                        .dsFont(.intentTitle)
-                        .foregroundStyle(DS.Color.inkPrimary)
-                        .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                    HStack(spacing: DS.Space.s12) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DS.Color.accent)
+                            .frame(width: 32, height: 32)
+                            .background(DS.Color.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("模式与审批说明")
+                                .dsFont(.intentTitle)
+                                .foregroundStyle(DS.Color.inkPrimary)
+                            Text("标准 / 创造 / PTC / 轻量模式能力边界")
+                                .dsFont(.captionRegular)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
             } header: {
                 workbenchSectionHeader("更多与诊断", subtitle: "按需展开")
+            } footer: {
+                Text("DS Bot iOS · v\(host.appVersion)（build \(host.buildNumber)）")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, DS.Space.xs)
+                    .padding(.bottom, DS.Space.md)
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(DS.Color.surfaceGrouped)
         .navigationTitle("工作台")
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    openCardRoute(.destination(.files), haptic: .soft)
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .accessibilityLabel("工作区文件")
+
+                Button {
+                    openCardRoute(.terminal, haptic: .soft)
+                } label: {
+                    Image(systemName: "terminal")
+                }
+                .accessibilityLabel("终端工作区")
+            }
+        }
+        .onAppear {
+            memoryGovernor.refreshSnapshot()
+        }
+        .refreshable {
+            memoryGovernor.refreshSnapshot()
+        }
         .sheet(isPresented: $showAgentBrowser) {
             AgentBrowserSheet(workspace: host.workspace)
         }
@@ -910,13 +1003,14 @@ public struct ToolsHubTabView: View {
         color: Color,
         title: String,
         subtitle: String,
+        trailingTag: String? = nil,
         selected: Bool = false
     ) -> some View {
         HStack(spacing: DS.Space.s12) {
             Image(systemName: icon)
-                .font(.title3)
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(color)
-                .frame(width: 36, height: 36)
+                .frame(width: 32, height: 32)
                 .background(color.opacity(selected ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -925,12 +1019,20 @@ public struct ToolsHubTabView: View {
                 Text(subtitle)
                     .dsFont(.captionRegular)
                     .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(2)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if let trailingTag, !trailingTag.isEmpty {
+                Text(trailingTag)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(DS.Color.surface, in: Capsule())
+            }
         }
         .frame(minHeight: DS.Space.minTap)
-        .padding(.vertical, DS.Space.s4)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
     }
 
@@ -959,17 +1061,20 @@ public struct ToolsHubTabView: View {
                         .background(tint.opacity(0.12), in: Capsule())
                 }
             }
-            Text(title)
-                .dsFont(.intentTitle)
-                .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.9)
-            Text(subtitle)
-                .dsFont(.captionRegular)
-                .foregroundStyle(DS.Color.inkTertiary)
-                .lineLimit(2)
+            Spacer(minLength: 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .dsFont(.intentTitle)
+                    .foregroundStyle(selected ? DS.Color.accent : DS.Color.inkPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                Text(subtitle)
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkTertiary)
+                    .lineLimit(1)
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
         .padding(DS.Space.sm)
         .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
         .overlay(

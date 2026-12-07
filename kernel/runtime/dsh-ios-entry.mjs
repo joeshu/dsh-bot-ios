@@ -3418,6 +3418,10 @@ rpc.handle('chat.send', async (params = {}) => {
   const turnId = String(params.turnId ?? '')
   if (!isValidSessionKey(botId) || !turnId) throw new TypeError('Invalid chat request')
   const id = dshSessionId(botId)
+  const existingTurn = runtime.activeTurns.get(id)
+  if (existingTurn && (existingTurn.done || (existingTurn.abortRequestedAt && Date.now() - existingTurn.abortRequestedAt >= 1_500))) {
+    await forceDetachStuckTurn(id)
+  }
   const occupied = new Set([...runtime.preparingTurns.keys(), ...runtime.activeTurns.keys()])
   if (occupied.has(id) || runtime.evictingAgents.has(id) || runtime.mutatingSessionHistory.has(id) || occupied.size >= MAX_CONCURRENT_TURNS) {
     throw new Error('Another DSH turn is already running or preparing')
@@ -3443,6 +3447,27 @@ rpc.handle('chat.send', async (params = {}) => {
   return preparation.finished
 })
 
+async function forceDetachStuckTurn(id) {
+  const stuckTurn = runtime.activeTurns.get(id)
+  if (stuckTurn) {
+    clearTimeout(stuckTurn.durabilityProbe)
+    stuckTurn.done = true
+    stuckTurn.detached = true
+    runtime.activeTurns.delete(id)
+  }
+  clearRedteamApprovalGrants(id)
+  const active = runtime.activeAgents.get(id)
+  if (active) {
+    try { active.agent?.cancel?.({ kind: 'user' }) } catch {}
+    runtime.activeAgents.delete(id)
+    runtime.allAgentHandles.delete(id)
+    await Promise.race([
+      Promise.resolve(active.handle?.dispose?.()).catch(() => {}),
+      new Promise((r) => setTimeout(r, 1_500)),
+    ])
+  }
+}
+
 function abortPreparation({ botId, turnId }) {
   rpc.notify('chat.done', { sessionId: botId, turnId, status: 'aborted', submitted: false })
   return { turnId, status: 'aborted', engine: 'node+dsh' }
@@ -3458,14 +3483,19 @@ async function prepareChatTurn(params, targetId, preparation) {
     ])
     // If still running and owned by native iOS (no active native turn, e.g. stuck after an error
     // or plugin background follow-up), cancel the stale step cleanly instead of deadlocking the chat.
+    let detachedNative = false
     if (existingAgent.status === 'running' && runtime.activeAgents.has(targetId) && !runtime.activeTurns.has(targetId)) {
       try { existingAgent.cancel?.({ kind: 'user' }) } catch {}
       await Promise.race([
         existingAgent.whenIdle?.().catch(() => {}),
         new Promise((r) => setTimeout(r, 2_500)),
       ])
+      if (existingAgent.status === 'running') {
+        await forceDetachStuckTurn(targetId)
+        detachedNative = true
+      }
     }
-    if (existingAgent.status === 'running') {
+    if (!detachedNative && existingAgent.status === 'running') {
       throw new Error('该会话正在 Web 工作台运行中，请等待完成或停止后再发送。')
     }
   }
@@ -3781,30 +3811,36 @@ async function startTurn(params, preparation) {
       let deltaThrough = 0
       try { deltaThrough = turn.flushDelta?.(true) ?? 0 } catch {}
       turn.done = true
-      runtime.activeTurns.delete(id)
-      clearRedteamApprovalGrants(id)
-      const durationMs = Math.max(1, Date.now() - (turn.startedAt ?? Date.now()))
-      rpc.notify('chat.done', {
-        sessionId: botId,
-        turnId,
-        status,
-        durationMs,
-        streamVersion: 1, deltaThrough,
-        ...(durabilityUnconfirmed ? { durabilityUnconfirmed: true } : {}),
-        ...(Number.isSafeInteger(nextSeq) ? { startSeq, durableThrough: nextSeq - 1 } : {}),
-        ...(persistedUserMessage ? { userMessage: persistedUserMessage } : {}),
-        ...(persistedUserMessages.length > 1 ? { userMessages: persistedUserMessages } : {}),
-        ...(persistedAssistantMessages.length > 0 ? projectChatCompletion(persistedAssistantMessages, { includeAggregate: false }) : {}),
-        ...(Number.isSafeInteger(nextSeq) ? { nextSeq } : {}),
-        ...(error ? { error: error.slice(0, 2048) } : {}),
-        ...(turnUsage ? { usage: turnUsage } : {}),
-      })
+      if (runtime.activeTurns.get(id) === turn) {
+        runtime.activeTurns.delete(id)
+        clearRedteamApprovalGrants(id)
+      }
+      if (!turn.detached) {
+        const durationMs = Math.max(1, Date.now() - (turn.startedAt ?? Date.now()))
+        rpc.notify('chat.done', {
+          sessionId: botId,
+          turnId,
+          status,
+          durationMs,
+          streamVersion: 1, deltaThrough,
+          ...(durabilityUnconfirmed ? { durabilityUnconfirmed: true } : {}),
+          ...(Number.isSafeInteger(nextSeq) ? { startSeq, durableThrough: nextSeq - 1 } : {}),
+          ...(persistedUserMessage ? { userMessage: persistedUserMessage } : {}),
+          ...(persistedUserMessages.length > 1 ? { userMessages: persistedUserMessages } : {}),
+          ...(persistedAssistantMessages.length > 0 ? projectChatCompletion(persistedAssistantMessages, { includeAggregate: false }) : {}),
+          ...(Number.isSafeInteger(nextSeq) ? { nextSeq } : {}),
+          ...(error ? { error: error.slice(0, 2048) } : {}),
+          ...(turnUsage ? { usage: turnUsage } : {}),
+        })
+      }
     }
   })().catch(() => {
     // A completion notification failure is not a fatal engine error.
-    try {
-      rpc.notify('chat.done', { sessionId: botId, turnId, status: 'error', error: '会话已结束，但无法返回完成信息。请从历史记录查看。' })
-    } catch {}
+    if (!turn.detached) {
+      try {
+        rpc.notify('chat.done', { sessionId: botId, turnId, status: 'error', error: '会话已结束，但无法返回完成信息。请从历史记录查看。' })
+      } catch {}
+    }
   })
   return { turnId, status: 'accepted', engine: 'node+dsh' }
 }
@@ -4016,13 +4052,28 @@ rpc.handle('chat.abort', async ({ turnId }) => {
     return { aborted: true, sessionId: preparation.botId }
   }
   const [id, activeTurn] = item
+  activeTurn.abortRequestedAt = Date.now()
   activeTurn.flushDelta?.(true)
   const active = runtime.activeAgents.get(id)
   active?.agent.cancel({ kind: 'user' })
   void rpc.request('native.tool.cancel', { botId: activeTurn.botId, sessionId: activeTurn.botId, turnId }, 5_000).catch(() => {})
   if (active) {
-    await active.agent.whenIdle().catch(() => {})
-    await ctx.sessions.flush(active.agent.session).catch(() => {})
+    let settled = false
+    await Promise.race([
+      active.agent.whenIdle().then(() => { settled = true }).catch(() => { settled = true }),
+      new Promise((r) => setTimeout(r, 4_000)),
+    ])
+    if (settled) {
+      await ctx.sessions.flush(active.agent.session).catch(() => {})
+    } else {
+      await forceDetachStuckTurn(id)
+      rpc.notify('chat.done', {
+        sessionId: activeTurn.botId,
+        turnId,
+        status: 'aborted',
+        durationMs: Math.max(1, Date.now() - (activeTurn.startedAt ?? Date.now())),
+      })
+    }
   }
   return { aborted: true, sessionId: activeTurn.botId }
 })
@@ -4057,6 +4108,7 @@ rpc.handle('agent.suspend', async () => {
   const cancelTools = []
   for (const [id, active] of runtime.activeAgents) {
     const turn = runtime.activeTurns.get(id)
+    if (turn) turn.abortRequestedAt = Date.now()
     if (active.agent.status === 'running') {
       const pendingJobNotices = [...(active.agent.inbox?.nextStep ?? []), ...(active.agent.inbox?.nextTurn ?? [])]
         .filter((message) => message.source?.kind === 'tool-jobs')

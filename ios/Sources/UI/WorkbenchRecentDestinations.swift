@@ -50,7 +50,7 @@ struct WorkbenchDestinationView: View {
             case .jobs: JobsBotPickerView(host: host)
             case .schedules: ScheduleBotPickerView(host: host)
             case .skills: SkillsManagerView(host: host)
-            case .memory: MemoryVaultView(host: host, botId: "main", allowsSwitchingBot: true)
+            case .memory: MemoryVaultView(host: host, botId: host.bots.first(where: { !$0.isPrivate })?.id ?? "main", allowsSwitchingBot: true)
             case .plugins: PluginManagerView(host: host)
             case .connections: ConnectorMarketplaceView(host: host)
             case .terminal: TerminalWorkspaceView(host: host)

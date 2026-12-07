@@ -113,13 +113,17 @@ enum ChatSessionMenu {
     }
 
     static func toolbar(in context: Context) -> [Group] {
-        let common: [ChatSessionAction] = [.settings, .tools, .sideChat]
+        // Keep the top-right session menu focused strictly on high-frequency, session-scoped actions.
+        // Global/workspace surfaces (plugins, workbench, schedules, browser, rules, diagnostics) live in
+        // their dedicated tabs or the "/" Spotlight command palette.
+        let common: [ChatSessionAction] = [.search, .files, .compact, .export]
+        var sessionConfig: [ChatSessionAction] = [.settings, .tools, .statistics, .sideChat, .editBot]
+        if context.isGroup { sessionConfig.append(.goal) }
+        if context.isPrivate { sessionConfig.append(.lock) }
         return groups([
             ("本话题", nil, common),
-            ("工作区", "folder", [.capabilities, .tasks, .files, .browser, .workbench, .plugins, .schedules, .skills, .rules]),
-            ("智能体", "person.text.rectangle", context.isGroup ? [.profile, .editBot, .goal] : [.profile, .editBot]),
-            ("记录与管理", "doc.text", [.search, .statistics, .diagnostics, .branches, .export, .compact, .lock]),
-            ("更改历史", "exclamationmark.circle", [.rewind, .clear]),
+            ("会话设置", "slider.horizontal.3", sessionConfig),
+            ("更改历史", "arrow.uturn.backward.circle", [.rewind, .clear]),
         ], in: context)
     }
 

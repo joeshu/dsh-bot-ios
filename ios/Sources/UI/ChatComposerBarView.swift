@@ -620,7 +620,11 @@ extension ChatView {
                                 defer { submittingSessionIDs.remove(sessionId) }
                                 guard await host.sendMessage(sessionId: sessionId, text: payload, model: model, imagePaths: imagePaths) else {
                                     if activeSessionId == sessionId, composerGeneration == generation {
-                                        actionStatus = "消息未提交，文字和附件仍在当前输入框。"
+                                        if let reason = host.streamErrorsBySession[sessionId], !reason.isEmpty {
+                                            actionStatus = "未提交：\(reason)"
+                                        } else {
+                                            actionStatus = "消息未提交，文字和附件仍在当前输入框。"
+                                        }
                                     }
                                     return
                                 }

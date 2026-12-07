@@ -853,10 +853,10 @@ struct ChatSessionMetricsButton: View {
                 return "准备 \(ToolIntentPresenter.localizedToolBadge(for: name).label)"
             case .thinking, .connecting, .generating:
                 let prefix = streamMetrics.phase == .thinking ? "思考 · " : ""
-                if streamMetrics.bytesPerSecond >= 51 {
+                if streamMetrics.bytesPerSecond >= 1024 {
                     return prefix + String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
                 }
-                if streamMetrics.bytesPerSecond > 0 {
+                if streamMetrics.bytesPerSecond >= 16 {
                     return prefix + "\(streamMetrics.bytesPerSecond) B/s"
                 }
                 if let first = streamMetrics.firstTokenMs {
@@ -898,9 +898,9 @@ struct ChatSessionMetricsButton: View {
         if let input = contextTokens {
             values.append("最近一次上下文输入 \(input.formatted()) tokens")
         }
-        if running, streamMetrics.bytesPerSecond >= 51 {
+        if running, streamMetrics.bytesPerSecond >= 1024 {
             values.append(String(format: "当前输出速率 %.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024))
-        } else if running, streamMetrics.bytesPerSecond > 0 {
+        } else if running, streamMetrics.bytesPerSecond >= 16 {
             values.append("当前输出速率 \(streamMetrics.bytesPerSecond) B/s")
         } else if !running, let rate = metrics?.tokensPerSecond {
             values.append(String(format: "平均输出速率 %.1f tokens 每秒", rate))

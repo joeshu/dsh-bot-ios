@@ -84,13 +84,38 @@ struct ChatTrajectoryView: View {
         activities.filter { $0.phase == "completed" }.count
     }
 
+    private var failedCount: Int {
+        activities.filter { $0.phase == "failed" || $0.phase == "error" }.count
+    }
+
+    private var fileCount: Int {
+        activities.filter { !($0.fileSummary ?? "").isEmpty }.count
+    }
+
+    private var effectiveTurnCount: Int {
+        if turnCount > 0 { return turnCount }
+        guard !activities.isEmpty else { return 0 }
+        let distinctTurns = Set(activities.map(\.turnId).filter { !$0.isEmpty }).count
+        return max(1, distinctTurns)
+    }
+
+    private func filterBadgeCount(for item: Filter) -> Int? {
+        switch item {
+        case .current: return stepNumbers.isEmpty ? nil : stepNumbers.count
+        case .all: return activities.isEmpty ? nil : activities.count
+        case .failed: return failedCount > 0 ? failedCount : nil
+        case .files: return fileCount > 0 ? fileCount : nil
+        case .approvals: return audits.isEmpty ? nil : audits.count
+        }
+    }
+
     var body: some View {
         let steps = visibleSteps
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     trajectoryTotals
-                    Label("工具耗时合计 \(totalDurationText)", systemImage: "clock")
+                    Label("耗时 \(totalDurationText)", systemImage: "clock")
                 }
                 .fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 4) {
@@ -99,29 +124,37 @@ struct ChatTrajectoryView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .font(.caption2.monospacedDigit())
+            .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(DS.Color.surface.opacity(0.6))
 
-            // Filter pills
+            // Filter pills with live counts
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Filter.allCases.filter { $0 != .current || !stepNumbers.isEmpty || filter == .current }) { item in
                         let selected = filter == item
+                        let count = filterBadgeCount(for: item)
                         Button {
                             filter = item
                         } label: {
-                            Text(item == .approvals && !audits.isEmpty ? "\(item.rawValue) (\(audits.count))" : item.rawValue)
-                                .font(.caption.weight(selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? DS.Color.onAccent : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(selected ? DS.Color.accent : DS.Color.surface)
-                                .clipShape(Capsule())
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                            HStack(spacing: 4) {
+                                Text(item.rawValue)
+                                if let count {
+                                    Text("\(count)")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(selected ? DS.Color.onAccent.opacity(0.88) : (item == .failed ? DS.Color.statusDanger : .secondary))
+                                }
+                            }
+                            .font(.caption.weight(selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? DS.Color.onAccent : .primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(selected ? DS.Color.accent : DS.Color.surface)
+                            .clipShape(Capsule())
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -181,7 +214,7 @@ struct ChatTrajectoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(steps) { step in
                             trajectoryRow(step: step.number, item: step.activity)
                         }
@@ -232,14 +265,21 @@ struct ChatTrajectoryView: View {
     }
 
     private var trajectoryTotals: some View {
-        Text("\(turnCount) 轮 · \(activities.count) 步 · \(successCount) 成功")
+        let turns = effectiveTurnCount
+        if turns > 0 {
+            return Text("\(turns) 轮 · \(activities.count) 步 · \(successCount) 成功")
+        }
+        return Text("\(activities.count) 步 · \(successCount) 成功")
     }
 
     private func trajectoryRow(step: Int?, item: DSHToolActivity) -> some View {
         let isExpanded = expandedID == item.id
+        let intent = ToolIntentPresenter.present(item)
+        let badge = ToolIntentPresenter.localizedToolBadge(for: item.toolName)
+        let isFailed = item.phase == "error" || item.phase == "failed"
         let statusColor: Color = switch item.phase {
         case "completed": DS.Color.statusSuccess
-        case "failed": DS.Color.statusDanger
+        case "failed", "error": DS.Color.statusDanger
         case "started": DS.Color.accent
         default: .secondary
         }
@@ -249,9 +289,9 @@ struct ChatTrajectoryView: View {
                     .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
-                    .frame(minWidth: 26, minHeight: 23)
+                    .frame(minWidth: 28, minHeight: 22)
                     .background(DS.Color.surface, in: Capsule())
-                    .padding(.top, 10)
+                    .padding(.top, 11)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -261,42 +301,82 @@ struct ChatTrajectoryView: View {
                         if !isExpanded { detailTab = item.result.isEmpty ? .input : .result }
                     }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
                         Image(systemName: toolGlyph(item.toolName))
-                            .font(.caption.weight(.medium))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(statusColor)
+                            .frame(width: 20, height: 20)
+                            .background(statusColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .accessibilityHidden(true)
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 8) {
-                                stepTitle(item)
-                                Spacer(minLength: 0)
-                                stepStatus(item: item, color: statusColor)
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            VStack(alignment: .leading, spacing: 4) {
-                                stepTitle(item)
-                                stepStatus(item: item, color: statusColor)
-                                if item.phase == "error" || item.phase == "failed" {
-                                    let intent = ToolIntentPresenter.present(item)
-                                    if let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
-                                    Text(reason)
-                                        .dsFont(.captionRegular)
-                                        .foregroundStyle(DS.Color.statusDanger)
-                                        .lineLimit(2)
-                                        .fixedSize(horizontal: false, vertical: true)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(intent.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 6) {
+                                Text(badge.label)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(DS.Color.canvas.opacity(0.9), in: Capsule())
+
+                                if intent.addedLines > 0 || intent.removedLines > 0 {
+                                    HStack(spacing: 3) {
+                                        if intent.addedLines > 0 {
+                                            Text("+\(intent.addedLines)")
+                                                .foregroundStyle(DS.Color.statusSuccess)
+                                        }
+                                        if intent.removedLines > 0 {
+                                            Text("-\(intent.removedLines)")
+                                                .foregroundStyle(DS.Color.statusDanger)
+                                        }
                                     }
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                }
+
+                                if item.phase != "completed" {
+                                    Text(phaseLabel(item.phase))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(statusColor)
+                                }
+
+                                if let duration = item.formattedDuration {
+                                    let isSlow = (item.durationMs ?? 0) >= 1000
+                                    Text(duration)
+                                        .font(.caption2.weight(isSlow ? .semibold : .regular).monospacedDigit())
+                                        .foregroundStyle(isSlow ? DS.Color.statusWarning : .tertiary)
+                                }
+
+                                if item.phase == "completed" {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(DS.Color.statusSuccess)
+                                        .accessibilityHidden(true)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if isFailed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
+                                Text(reason)
+                                    .dsFont(.captionRegular)
+                                    .foregroundStyle(DS.Color.statusDanger)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
                         Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(minHeight: 44)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -310,22 +390,17 @@ struct ChatTrajectoryView: View {
                     trajectoryDetail(item)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     .strokeBorder(
-                        (item.phase == "error" || item.phase == "failed") ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline,
+                        isFailed ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline,
                         lineWidth: DS.Border.hairline
                     )
             )
         }
-    }
-
-    private func stepTitle(_ item: DSHToolActivity) -> some View {
-        Text(ToolIntentPresenter.present(item).title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
-            .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func trajectoryDetail(_ item: DSHToolActivity) -> some View {

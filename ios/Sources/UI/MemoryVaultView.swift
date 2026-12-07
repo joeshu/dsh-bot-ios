@@ -39,13 +39,22 @@ public struct MemoryVaultView: View {
     @State private var newMemLayer = "pinned"
     @State private var searchText = ""
     @State private var layerFilter = "all"
+    @State private var pendingUndoRecord: Record?
+    @State private var isSavingMemory = false
     @Environment(\.scenePhase) private var phase
 
     public init(host: LocalAgentHost, botId: String, allowsSwitchingBot: Bool = false) {
         self.host = host
         self.initialBotId = botId
         self.allowsSwitchingBot = allowsSwitchingBot
-        _activeBotId = State(initialValue: botId)
+        let resolvedInitial: String
+        if allowsSwitchingBot,
+           host.bots.first(where: { $0.id == botId })?.isPrivate == true {
+            resolvedInitial = host.bots.first(where: { !$0.isPrivate })?.id ?? "main"
+        } else {
+            resolvedInitial = botId
+        }
+        _activeBotId = State(initialValue: resolvedInitial)
     }
 
     private var publicBots: [BotProfile] {
@@ -56,8 +65,12 @@ public struct MemoryVaultView: View {
         host.bots.first(where: { $0.id == activeBotId })?.name ?? activeBotId
     }
 
+    private var isBlockedPrivateBot: Bool {
+        allowsSwitchingBot && host.bots.first(where: { $0.id == activeBotId })?.isPrivate == true
+    }
+
     private var filteredJournal: [Record] {
-        guard journalBotId == activeBotId else { return [] }
+        guard !isBlockedPrivateBot, journalBotId == activeBotId else { return [] }
         return journal.filter { row in
             let matchesLayer = layerFilter == "all" || row.layer == layerFilter
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -68,8 +81,10 @@ public struct MemoryVaultView: View {
 
     public var body: some View {
         List {
-            KnowledgeBaseAndTimelineSection(host: host, botId: activeBotId)
-                .id(activeBotId)
+            if !isBlockedPrivateBot {
+                KnowledgeBaseAndTimelineSection(host: host, botId: activeBotId)
+                    .id(activeBotId)
+            }
             if allowsSwitchingBot && publicBots.count > 1 {
                 Section("选择智能体记忆空间") {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -127,8 +142,7 @@ public struct MemoryVaultView: View {
                             memoryRow(row)
                             Spacer()
                             Button("撤销", role: .destructive) {
-                                let targetBot = activeBotId
-                                Task { await mutate("memory.undo", id: row.id, botId: targetBot) }
+                                pendingUndoRecord = row
                             }
                             .buttonStyle(.bordered)
                             .font(.caption)
@@ -183,6 +197,7 @@ public struct MemoryVaultView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showAddMemory = true } label: { Label("新增", systemImage: "plus") }
+                    .disabled(isBlockedPrivateBot)
             }
         }
         .sheet(isPresented: $showAddMemory) {
@@ -203,14 +218,17 @@ public struct MemoryVaultView: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { Button("取消") { showAddMemory = false } }
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("保存") {
+                        Button(isSavingMemory ? "保存中…" : "保存") {
+                            guard !isSavingMemory, !isBlockedPrivateBot else { return }
                             let decision = PrivacyGate.evaluateMemoryWrite(title: newMemTitle, content: newMemContent)
                             if case .hardBlock(let reason) = decision {
                                 status = "隐私闸门拦截：\(reason)"
                                 DSHaptics.notify(.error)
                                 return
                             }
+                            isSavingMemory = true
                             Task {
+                                defer { isSavingMemory = false }
                                 do {
                                     guard let rpc = host.rpc() else { throw IPCFrameError.channelClosed }
                                     _ = try await rpc.request("memory.add", params: [
@@ -229,12 +247,33 @@ public struct MemoryVaultView: View {
                             }
                         }
                         .disabled(
-                            newMemTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            isSavingMemory
+                            || isBlockedPrivateBot
+                            || newMemTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             || newMemContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                     }
                 }
             }
+        }
+        .confirmationDialog(
+            "确认撤销这条记忆？",
+            isPresented: Binding(
+                get: { pendingUndoRecord != nil },
+                set: { if !$0 { pendingUndoRecord = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let record = pendingUndoRecord {
+                Button("撤销「\(record.title)」", role: .destructive) {
+                    let targetBot = activeBotId
+                    pendingUndoRecord = nil
+                    Task { await mutate("memory.undo", id: record.id, botId: targetBot) }
+                }
+            }
+            Button("取消", role: .cancel) { pendingUndoRecord = nil }
+        } message: {
+            Text("撤销后该记忆将不再注入后续对话。")
         }
         .task(id: activeBotId) { await reload() }
     }
@@ -269,6 +308,13 @@ public struct MemoryVaultView: View {
 
     private func reload() async {
         let targetBot = activeBotId
+        if allowsSwitchingBot,
+           host.bots.first(where: { $0.id == targetBot })?.isPrivate == true {
+            journal = []
+            journalBotId = targetBot
+            status = "私密智能体的记忆受独立硬件锁保护，请从私密会话内查看。"
+            return
+        }
         let generation = UUID()
         reloadGeneration = generation
         do {
