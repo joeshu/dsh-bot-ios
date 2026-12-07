@@ -69,7 +69,7 @@ test('P6 & Web Composer Parity: 28pt uniform controls, real model name, collapsi
   assert.ok(dockIdx > cardEndIdx, 'ChatSessionMetricsButton must be placed outside and below the composer card (.dock)');
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
-  assert.match(streaming, /streamMetrics\.bytesPerSecond >= 51/, 'low byte rates (<51 B/s) must not format as misleading 0.0 KiB/s');
+  assert.match(streaming, /streamMetrics\.bytesPerSecond >= 1024/, 'sub-KiB rates (<1024 B/s) must format as B/s instead of 0.x KiB/s');
   assert.match(streaming, /Circle\(\)\s*\.trim\(from:\s*0/, 'below-composer .dock must render ContextMeter ring gauge');
 });
 
@@ -292,6 +292,40 @@ test('18-item deep streaming & chat UI audit: hot-path O(1) caches, retry priori
   assert.match(chatView, /max\(240,\s*min\(520,\s*\(conversationWidth > 0 \? conversationWidth : 390\) \* 0\.84\)\)/, '#12: user bubbles must enforce responsive 84% max-width cap');
   assert.match(chatView, /timeline\.dayDividerLabelsByRowID\[row\.id\]/, '#13: timeline must render cross-day divider capsules');
   assert.match(chatView, /!current\.contains\("失败"\)/, '#18: actionStatus auto-dismiss must cover all non-error confirmation notices');
+});
+
+test('IMG_1229/1230/1231 real-device audit: zombie turn deadlock recovery, auto-title from first message, live thinking timer, and UI polish', () => {
+  const entry = read('kernel/runtime/dsh-ios-entry.mjs');
+  assert.match(entry, /async function forceDetachStuckTurn\(id\)/, 'kernel must provide async forceDetachStuckTurn to prevent permanent session deadlocks');
+  assert.match(entry, /existingTurn && \(existingTurn\.done \|\| \(existingTurn\.abortRequestedAt && Date\.now\(\) - existingTurn\.abortRequestedAt >= 1_500\)\)/, 'chat.send must auto-detach done or stale aborted turns after grace window');
+  assert.match(entry, /if \(runtime\.activeTurns\.get\(id\) === turn\)/, 'startTurn finally block must not delete a replacement turn from activeTurns');
+  assert.match(entry, /if \(!turn\.detached\)/, 'detached turns must not double-emit chat.done');
+  assert.match(entry, /activeTurn\.abortRequestedAt = Date\.now\(\)/, 'chat.abort must stamp abortRequestedAt before awaiting bounded whenIdle');
+  assert.match(entry, /if \(turn\) turn\.abortRequestedAt = Date\.now\(\)/, 'agent.suspend must stamp abortRequestedAt on interrupted turns');
+
+  const profiles = read('ios/Sources/Runtime/BotExtensionsAndProfiles.swift');
+  assert.match(profiles, /public static func isPlaceholderThreadTitle\(/, 'BotThreadStore must detect 新话题 N placeholders');
+  assert.match(profiles, /public static func synthesizedThreadTitle\(/, 'BotThreadStore must synthesize concise titles from first user message');
+  assert.match(profiles, /public func autoTitleThreadIfPlaceholder\(/, 'BotThreadStore must auto-rename placeholder threads');
+
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift');
+  assert.match(host, /BotThreadStore\.shared\.autoTitleThreadIfPlaceholder\(/, 'sendMessage must auto-title placeholder threads on first send');
+  assert.match(host, /retireInterruptedRecovery\(for: targetSessionId\)/, 'sendMessage must retire interrupted state once chat.send succeeds');
+
+  const composer = read('ios/Sources/UI/ChatComposerBarView.swift');
+  assert.match(composer, /actionStatus = "未提交：\\\(reason\)"/, 'composer must surface concrete rejection reason instead of opaque generic text');
+
+  const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift');
+  assert.match(cards, /let effectiveNow = max\(now, Date\(\)\)/, 'ToolElapsedLabel must always render non-empty Text so ChatActivityClockView.onAppear fires');
+
+  const clock = read('ios/Sources/UI/ChatActivityClock.swift');
+  assert.match(clock, /ZStack \{\s*content\(clock\.now\)\s*\}/, 'ChatActivityClockView must wrap content in ZStack for reliable onAppear');
+
+  const header = read('ios/Sources/UI/ChatCockpitHeaderView.swift');
+  assert.match(header, /\.frame\(width:\s*18,\s*height:\s*44,\s*alignment:\s*\.trailing\)/, 'top nav phase dot must sit snugly beside topic title');
+
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
+  assert.match(streaming, /if streamMetrics\.bytesPerSecond >= 16/, 'dock must not display misleading 1 B/s low-rate readings');
 });
 
 

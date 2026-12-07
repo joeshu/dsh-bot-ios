@@ -23,8 +23,8 @@ extension ChatView {
                     DSHaptics.impact(.soft)
                 } label: {
                     StreamPhaseIndicatorDot(streamMetrics: host.liveStream(for: activeSessionId).liveMetrics)
-                        .scaleEffect(1.2)
-                        .frame(width: 36, height: 44)
+                        .scaleEffect(1.15)
+                        .frame(width: 18, height: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

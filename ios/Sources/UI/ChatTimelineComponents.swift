@@ -179,6 +179,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                         .foregroundStyle(DS.Color.inkTertiary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 26)
                         .padding(.bottom, 2)
                 }
             }

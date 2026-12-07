@@ -126,6 +126,71 @@ public final class BotThreadStore: ObservableObject {
         save()
     }
 
+    public static func isPlaceholderThreadTitle(_ title: String) -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed == "新话题" || trimmed == "新建话题" || trimmed == "未命名话题" { return true }
+        if trimmed.hasPrefix("新话题 ") {
+            let suffix = trimmed.dropFirst("新话题 ".count).trimmingCharacters(in: .whitespaces)
+            return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
+        }
+        return false
+    }
+
+    public static func synthesizedThreadTitle(from firstUserText: String, maxLength: Int = 18) -> String? {
+        let lines = firstUserText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                // Skip attachment/reference wrapper lines or fenced code markers
+                if line.hasPrefix("```") || line.hasPrefix("[附件") || line.hasPrefix("[引用") || line.hasPrefix("files/") {
+                    return false
+                }
+                return true
+            }
+        guard var candidate = lines.first else { return nil }
+        // Strip leading markdown heading / list / quote prefixes
+        while let first = candidate.first, ["#", "*", "-", ">", "`", "•", "·"].contains(first) {
+            candidate = String(candidate.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        // Strip common leading filler phrases
+        for prefix in ["请帮我", "帮我", "请问", "麻烦帮我", "请", "你好，", "你好,", "你好 "] {
+            if candidate.hasPrefix(prefix), candidate.count > prefix.count + 3 {
+                candidate = String(candidate.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        // Take first clause if separated by strong punctuation
+        let separators = CharacterSet(charactersIn: "。！？!?；;")
+        if let range = candidate.rangeOfCharacter(from: separators), range.lowerBound > candidate.startIndex {
+            let firstClause = String(candidate[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            if firstClause.count >= 4 {
+                candidate = firstClause
+            }
+        }
+        // Collapse internal whitespace
+        candidate = candidate.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        candidate = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "，,。.!！?？:：;；\"'“”‘’"))
+        guard !candidate.isEmpty else { return nil }
+        if candidate.count > maxLength {
+            return String(candidate.prefix(maxLength)) + "…"
+        }
+        return candidate
+    }
+
+    public func autoTitleThreadIfPlaceholder(botId: String, threadId: String, firstUserText: String) {
+        var list = threads(for: botId, includeArchived: true)
+        guard let idx = list.firstIndex(where: { $0.id == threadId }),
+              !list[idx].isDefault,
+              Self.isPlaceholderThreadTitle(list[idx].title),
+              let generated = Self.synthesizedThreadTitle(from: firstUserText) else { return }
+        list[idx].title = generated
+        threadsByBot[botId] = list
+        save()
+    }
+
     public func togglePin(botId: String, threadId: String) {
         var list = threads(for: botId, includeArchived: true)
         guard let idx = list.firstIndex(where: { $0.id == threadId }) else { return }

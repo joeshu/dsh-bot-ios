@@ -225,62 +225,71 @@ public struct ConnectorMarketplaceView: View {
                     }
                 }
 
-                ForEach(groupedCategories, id: \.id) { group in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(group.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 20)
+                if groupedCategories.isEmpty {
+                    DSEmptyStateView(
+                        icon: "puzzlepiece.extension",
+                        title: "未找到匹配的连接器",
+                        subtitle: searchText.isEmpty ? "当前目录下暂无可用连接器。" : "未找到与「\(searchText)」匹配的 Remote MCP 连接器，可尝试右上角「自定义」接入。"
+                    )
+                    .padding(.vertical, 32)
+                } else {
+                    ForEach(groupedCategories, id: \.id) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 20)
 
-                        VStack(spacing: 0) {
-                            ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
-                                Button {
-                                    activeItem = item
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .fill(item.tintColor)
-                                                .frame(width: 42, height: 42)
-                                            Image(systemName: item.icon)
-                                                .font(.system(size: 18, weight: .semibold))
-                                                .foregroundStyle(.white)
-                                        }
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            HStack(spacing: 6) {
-                                                Text(item.name)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(.primary)
-                                                if isConfigured(item) {
-                                                    DSStatusBadge("已连接", color: DS.Color.statusSuccess)
-                                                } else if item.auth == .none {
-                                                    DSStatusBadge("免认证", color: DS.Color.accent)
-                                                }
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.items.enumerated()), id: \.element.id) { idx, item in
+                                    Button {
+                                        activeItem = item
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                    .fill(item.tintColor)
+                                                    .frame(width: 42, height: 42)
+                                                Image(systemName: item.icon)
+                                                    .font(.system(size: 18, weight: .semibold))
+                                                    .foregroundStyle(.white)
                                             }
-                                            Text(item.subtitle)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                HStack(spacing: 6) {
+                                                    Text(item.name)
+                                                        .font(.subheadline.weight(.semibold))
+                                                        .foregroundStyle(.primary)
+                                                    if isConfigured(item) {
+                                                        DSStatusBadge("已连接", color: DS.Color.statusSuccess)
+                                                    } else if item.auth == .none {
+                                                        DSStatusBadge("免认证", color: DS.Color.accent)
+                                                    }
+                                                }
+                                                Text(item.subtitle)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.tertiary)
                                         }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.tertiary)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 11)
+                                        .contentShape(Rectangle())
                                     }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 11)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
+                                    .buttonStyle(.plain)
 
-                                if idx < group.items.count - 1 {
-                                    Divider().padding(.leading, 68)
+                                    if idx < group.items.count - 1 {
+                                        Divider().padding(.leading, 68)
+                                    }
                                 }
                             }
+                            .background(Color(.secondarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
+                            .padding(.horizontal, 16)
                         }
-                        .background(Color(.secondarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
-                        .padding(.horizontal, 16)
                     }
                 }
             }
@@ -332,7 +341,12 @@ public struct ConnectorMarketplaceView: View {
     }
 
     private func reload() async {
-        if let c = try? await host.rpc()?.request("connectors.list") {
+        do {
+            guard let rpc = host.rpc() else {
+                statusBanner = "DSH 引擎尚未连接，暂无法同步已配置的连接器。"
+                return
+            }
+            let c = try await rpc.request("connectors.list")
             let raw = c["connectors"] as? [[String: Any]] ?? []
             savedConnectors = raw.compactMap { d in
                 guard let id = d["id"] as? String else { return nil }
@@ -343,6 +357,8 @@ public struct ConnectorMarketplaceView: View {
                     endpoint: d["endpoint"] as? String ?? ""
                 )
             }
+        } catch {
+            statusBanner = "读取已连接配置失败：\(error.localizedDescription)"
         }
     }
 

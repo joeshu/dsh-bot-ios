@@ -751,6 +751,7 @@ public struct GitWorktreeTrackerView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
+                .disabled(isLoading)
             }
         }
         .task {
@@ -819,7 +820,10 @@ public struct GitWorktreeTrackerView: View {
     }
 
     private func fetchPRs() async {
-        guard let rpc = host.rpc() else { return }
+        guard let rpc = host.rpc() else {
+            statusBanner = "DSH 引擎尚未连接。"
+            return
+        }
         isLoading = true
         statusBanner = "正在从 GitHub 同步 PR 列表…"
         defer { isLoading = false }

@@ -12,6 +12,7 @@ public struct AgentBrowserSheet: View {
     @ObservedObject private var controller = AgentBrowserController.shared
     @State private var addressText: String = ""
     @State private var showActionLog: Bool = false
+    @State private var showClearDataConfirm: Bool = false
     let workspace: URL?
     let onHandbackToBot: ((String) -> Void)?
 
@@ -274,7 +275,7 @@ public struct AgentBrowserSheet: View {
                         }
                         Divider()
                         Button(role: .destructive) {
-                            controller.clearBrowsingData()
+                            showClearDataConfirm = true
                         } label: {
                             Label("清除浏览器 Cookie 与缓存", systemImage: "trash")
                         }
@@ -283,6 +284,19 @@ public struct AgentBrowserSheet: View {
                     }
                 }
                 #endif
+            }
+            .confirmationDialog(
+                "确认清除内置浏览器的全部 Cookie 与缓存？",
+                isPresented: $showClearDataConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("全部清除", role: .destructive) {
+                    controller.clearBrowsingData()
+                    DSHaptics.notify(.success)
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("清除后，你在内置浏览器中已登录的网页会话将需要重新登录。")
             }
             .onAppear {
                 if let workspace {

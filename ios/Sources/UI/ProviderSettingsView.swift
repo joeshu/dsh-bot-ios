@@ -74,14 +74,21 @@ private func modelCapabilityBadges(_ modelId: String) -> [String] {
     let lower = modelId.lowercased()
     var badges: [String] = []
     if lower.contains("thinking") || lower.contains("reasoner") || lower.contains("r1")
-        || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.contains("o3-") {
+        || lower.hasPrefix("o1") || lower.hasPrefix("o3") || lower.contains("o3-")
+        || lower.hasPrefix("o4") || lower.contains("o4-")
+        || lower.contains("deepseek-v4") || lower.contains("glm-5") {
         badges.append("思考")
     }
-    if lower.contains("4o") || lower.contains("claude") || lower.contains("gemini") || lower.contains("vl") || lower.contains("vision") {
+    if lower.contains("4o") || lower.contains("claude") || lower.contains("gemini") || lower.contains("vl") || lower.contains("vision") || lower.contains("gpt-5") {
         badges.append("视觉")
     }
     if lower.contains("flash") || lower.contains("mini") || lower.contains("haiku") {
         badges.append("快速")
+    }
+    if lower.contains("gemini") || lower.contains("gpt-4.1") {
+        badges.append("1M")
+    } else if lower.contains("claude") || lower.contains("o3") || lower.contains("o4") || lower.contains("gpt-5") {
+        badges.append("200K")
     }
     return badges
 }
@@ -909,7 +916,7 @@ public struct ModelPickerSheet: View {
     }
 
     private func selectModel(_ model: String, on provider: LLMProviderRecord) {
-        guard !bindingModel, !host.isSessionStreaming(sessionId) else { return }
+        guard !bindingModel else { return }
         modelBindFailed = false
         bindingModel = true
         DSHaptics.impact(.light)
@@ -941,7 +948,7 @@ public struct ModelPickerSheet: View {
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            if showProviderBadge {
+                            if showProviderBadge && providers.count > 1 {
                                 Text(provider.name)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -967,7 +974,7 @@ public struct ModelPickerSheet: View {
                     Spacer(minLength: 4)
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(DS.Color.statusRunning)
+                            .foregroundStyle(DS.Color.accent)
                     }
                 }
                 .contentShape(Rectangle())
@@ -995,27 +1002,89 @@ public struct ModelPickerSheet: View {
         }
     }
 
+    private func compactProviderHost(_ rawURL: String) -> String {
+        if let url = URL(string: rawURL), let host = url.host, !host.isEmpty {
+            if let port = url.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return rawURL
+    }
+
     public var body: some View {
         NavigationStack {
             List {
                 Section {
-                    if !currentModel.isEmpty || !initialModel.isEmpty {
-                        LabeledContent("当前模型", value: currentModel.isEmpty ? initialModel : currentModel)
+                    HStack(spacing: 10) {
+                        Image(systemName: "cpu")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DS.Color.accent)
+                            .frame(width: 28, height: 28)
+                            .background(DS.Color.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(currentModel.isEmpty ? (initialModel.isEmpty ? "未选择模型" : initialModel) : currentModel)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("切换后于下次发送生效，进行中回合保持原模型")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 4)
+                        if bindingModel {
+                            ProgressView().controlSize(.small)
+                        }
                     }
-                    Text("运行中可选择模型，下次发送及待发送队列使用新选择。当前回合和“重试本步”继续使用原模型；已启动的子任务保持自己的模型。全局默认请到模型服务设置。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if bindingModel { ProgressView("正在保存本话题的模型…") }
+                    .padding(.vertical, 2)
                 }
                 if modelBindFailed {
                     Text("未确认模型切换，请检查服务商配置后重试。")
+                        .font(.caption)
                         .foregroundStyle(DS.Color.statusDanger)
                 }
                 if !favoriteEntries.isEmpty {
                     Section("常用模型（一键切换）") {
-                        ForEach(favoriteEntries) { entry in
-                            modelOptionRow(model: entry.model, provider: entry.provider, showProviderBadge: true)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(favoriteEntries) { entry in
+                                    let isSelected = currentProviderId == entry.provider.id && currentModel == entry.model
+                                    Button {
+                                        selectModel(entry.model, on: entry.provider)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if isSelected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(DS.Color.onAccent)
+                                            } else {
+                                                Image(systemName: "star.fill")
+                                                    .font(.system(size: 9))
+                                                    .foregroundStyle(.orange)
+                                            }
+                                            Text(entry.model)
+                                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                                .lineLimit(1)
+                                        }
+                                        .foregroundStyle(isSelected ? DS.Color.onAccent : .primary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            isSelected ? DS.Color.accent : DS.Color.surfaceElevated,
+                                            in: Capsule()
+                                        )
+                                        .overlay(
+                                            Capsule()
+                                                .strokeBorder(isSelected ? Color.clear : DS.Color.hairline, lineWidth: DS.Border.hairline)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                     }
                 }
 
@@ -1045,19 +1114,23 @@ public struct ModelPickerSheet: View {
                             HStack(spacing: 6) {
                                 Text(provider.name)
                                     .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
                                 if provider.isDefault {
                                     Text("默认")
                                         .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DS.Color.statusRunning)
+                                        .foregroundStyle(DS.Color.accent)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(DS.Color.accent.opacity(0.10), in: Capsule())
                                 }
                                 Text("· \(protocolDisplayName(provider.protocolKind))")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 Spacer()
                                 if hasKey {
-                                    Text("密钥已配置")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DS.Color.statusRunning)
+                                    Label("已配置", systemImage: "checkmark.shield.fill")
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(DS.Color.statusSuccess)
                                 } else {
                                     Button("去配密钥") {
                                         quickEditProvider = QuickEditTarget(existing: provider)
@@ -1068,7 +1141,7 @@ public struct ModelPickerSheet: View {
                             }
                             .textCase(nil)
                         } footer: {
-                            Text(provider.baseUrl)
+                            Text(compactProviderHost(provider.baseUrl))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.tertiary)
                         }

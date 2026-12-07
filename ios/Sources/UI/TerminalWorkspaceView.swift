@@ -349,6 +349,7 @@ public struct TerminalWorkspaceView: View {
                                     Image(systemName: item.isFavorite ? "star.fill" : "star")
                                         .foregroundStyle(item.isFavorite ? DS.Color.statusWarning : .secondary)
                                 }
+                                .buttonStyle(.borderless)
                             }
                         }
                     }
@@ -381,7 +382,8 @@ public struct TerminalWorkspaceView: View {
             set: { if !$0 { openFileBrowserPath = nil } }
         )) {
             NavigationStack {
-                WorkspaceFilesView(host: host)
+                let targetFileName = (openFileBrowserPath as NSString?)?.lastPathComponent ?? ""
+                WorkspaceFilesView(host: host, initialSearchQuery: targetFileName)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("关闭") { openFileBrowserPath = nil }
@@ -446,19 +448,63 @@ public struct TerminalWorkspaceView: View {
         commandInput = ""
         historyIndex = -1
 
+        if cmd == "clear" {
+            tabs[idx].outputLines = []
+            return
+        }
+
         if cmd.hasPrefix("cd ") {
             let target = String(cmd.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
             let nextCwd = target.hasPrefix("/workspace") ? target : "/workspace/\(target.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
             tabs[idx].cwd = nextCwd
             tabs[idx].outputLines.append("已切换工作目录：\(nextCwd)")
-            Task { await host.updateTerminalTabCwd(tabId: tabId, cwd: nextCwd) }
+            Task {
+                await host.updateTerminalTabCwd(tabId: tabId, cwd: nextCwd)
+                await host.recordTerminalCommand(tabId: tabId, command: cmd, cwd: cwd)
+                history = await host.searchTerminalHistory(query: "")
+            }
+            return
         }
 
         Task {
             await host.recordTerminalCommand(tabId: tabId, command: cmd, cwd: cwd)
             history = await host.searchTerminalHistory(query: "")
-            let files = await host.extractTerminalFileRefs(outputText: cmd)
-            if !files.isEmpty { detectedFiles = files }
+
+            do {
+                let result = try await ARM64GuestPTYCommandRunner.shared.execute(
+                    command: cmd,
+                    sessionID: "terminal-\(tabId)",
+                    turnID: UUID().uuidString,
+                    timeoutSeconds: 60,
+                    cwd: cwd
+                )
+                let lines = result.output
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .components(separatedBy: .newlines)
+                    .filter { !$0.isEmpty }
+                await MainActor.run {
+                    guard let liveIdx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+                    if !lines.isEmpty {
+                        tabs[liveIdx].outputLines.append(contentsOf: lines)
+                    }
+                    if result.truncated {
+                        tabs[liveIdx].outputLines.append("…（输出过长已截断）")
+                    }
+                    if result.exitCode != 0 {
+                        tabs[liveIdx].outputLines.append("[退出码 \(result.exitCode)]")
+                    }
+                }
+                let files = await host.extractTerminalFileRefs(outputText: result.output)
+                if !files.isEmpty {
+                    await MainActor.run { detectedFiles = files }
+                }
+            } catch {
+                await MainActor.run {
+                    guard let liveIdx = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+                    tabs[liveIdx].outputLines.append("[执行失败] \(error.localizedDescription)")
+                }
+            }
+            await refreshPTYTelemetry()
         }
     }
 }

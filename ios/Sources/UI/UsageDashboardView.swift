@@ -98,7 +98,7 @@ public struct UsageDashboardView: View {
                         Text("累计预估花费")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(summaryAvailable ? String(format: "$%.4f", totalCostUsd) : "未读取")
+                        Text(summaryAvailable ? (totalCostUsd <= 0 ? "$0.00" : CostDisplayState.exact(totalCostUsd).formattedLabel) : "未读取")
                             .font(.title3.monospacedDigit().bold())
                             .foregroundStyle(DS.Color.accent)
                     }
@@ -127,20 +127,22 @@ public struct UsageDashboardView: View {
                 }
             }
 
-            Section("明细拆分（输入 / 缓存 / 输出 / 花费）") {
-                ForEach(buckets) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.bucket)
-                                .font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Text(String(format: "$%.4f", item.costUsd))
-                                .font(DS.Font.monoFootnote)
-                                .foregroundStyle(DS.Color.accent)
+            if !buckets.isEmpty {
+                Section("明细拆分（输入 / 缓存 / 输出 / 花费）") {
+                    ForEach(buckets) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.bucket)
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Text(item.costUsd <= 0 ? "$0.00" : CostDisplayState.exact(item.costUsd).formattedLabel)
+                                    .font(DS.Font.monoFootnote)
+                                    .foregroundStyle(DS.Color.accent)
+                            }
+                            Text("调用 \(item.calls) 次 · 输入 \(item.inputTokens)（缓存 \(item.cacheReadTokens)）· 输出 \(item.outputTokens)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
-                        Text("调用 \(item.calls) 次 · 输入 \(item.inputTokens)（缓存 \(item.cacheReadTokens)）· 输出 \(item.outputTokens)")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
                     }
                 }
             }

@@ -26,13 +26,12 @@ struct ToolElapsedLabel: View {
     let startedAt: Date
     var body: some View {
         ChatActivityClockView { now in
-            let runningElapsedSeconds = max(0, Int(now.timeIntervalSince(startedAt)))
-            if runningElapsedSeconds > 0 {
-                Text("\(runningElapsedSeconds)s")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("已运行 \(runningElapsedSeconds) 秒")
-            }
+            let effectiveNow = max(now, Date())
+            let runningElapsedSeconds = max(1, Int(effectiveNow.timeIntervalSince(startedAt)))
+            Text("\(runningElapsedSeconds)s")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("已运行 \(runningElapsedSeconds) 秒")
         }
     }
 }
@@ -737,7 +736,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 }
             }
         }
-        .padding(.leading, 28)
+        .padding(.leading, 18)
     }
 
     private var previewRailColor: Color {
@@ -803,7 +802,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 }
             }
         }
-        .frame(minHeight: DS.Space.minTap)
+        .frame(minHeight: 32)
     }
 
     public var body: some View {

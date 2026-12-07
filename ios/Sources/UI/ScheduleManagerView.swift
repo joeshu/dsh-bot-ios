@@ -10,20 +10,30 @@ public struct ScheduleBotPickerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            let publicBots = host.sortBySessionActivity(host.bots.filter { !$0.isPrivate })
             Section("选择 Bot") {
-                ForEach(host.sortBySessionActivity(host.bots.filter { !$0.isPrivate })) { bot in
-                    NavigationLink {
-                        ScheduleManagerView(host: host, botId: bot.id)
-                    } label: {
-                        HStack(spacing: 10) {
-                            DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot),
-                                        isPrivate: false, size: 36)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(bot.name).font(.subheadline.weight(.semibold))
-                                    DSPresetBadge(presetId: bot.agentPreset, label: bot.agentPresetLabel)
+                if publicBots.isEmpty {
+                    DSEmptyStateView(
+                        icon: "calendar.badge.clock",
+                        title: "暂无可配置定时的智能体",
+                        subtitle: "请先在「对话」标签页创建一个公开智能体后再配置定时任务。"
+                    )
+                    .listRowBackground(Color.clear)
+                } else {
+                    ForEach(publicBots) { bot in
+                        NavigationLink {
+                            ScheduleManagerView(host: host, botId: bot.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                DSBotAvatar(initials: bot.name, color: DS.Style.botAvatarColor(bot),
+                                            isPrivate: false, size: 36)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(bot.name).font(.subheadline.weight(.semibold))
+                                        DSPresetBadge(presetId: bot.agentPreset, label: bot.agentPresetLabel)
+                                    }
+                                    Text(bot.roleLabel).font(.caption).foregroundStyle(.secondary)
                                 }
-                                Text(bot.roleLabel).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

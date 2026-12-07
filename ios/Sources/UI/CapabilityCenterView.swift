@@ -155,7 +155,7 @@ struct CapabilityCenterView: View {
                 Section("文件与知识") {
                     NavigationLink("工作区文件") { WorkspaceFilesView(host: host) }
                     NavigationLink("本地技能") { SkillsManagerView(host: host) }
-                    NavigationLink("记忆管理") { MemoryVaultView(host: host, botId: bot?.id ?? "main", allowsSwitchingBot: bot == nil) }
+                    NavigationLink("记忆管理") { MemoryVaultView(host: host, botId: bot?.id ?? host.bots.first(where: { !$0.isPrivate })?.id ?? "main", allowsSwitchingBot: bot == nil) }
                 }
                 Section("任务与自动化") {
                     if let bot {

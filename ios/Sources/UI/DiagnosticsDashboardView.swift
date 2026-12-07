@@ -79,6 +79,8 @@ public struct DiagnosticsDashboardView: View {
     @State private var expandedErrorIDs: Set<String> = []
     @State private var exportedBundle: (filename: String, content: String)?
     @State private var statusBanner: String?
+    @State private var statusIsError = false
+    @State private var isLoading = false
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -87,19 +89,38 @@ public struct DiagnosticsDashboardView: View {
     public var body: some View {
         List {
             Section("三引擎健康（状态 / 运行时长 / 重启次数）") {
-                ForEach(engines) { eng in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(eng.engine.uppercased()).font(.subheadline.weight(.semibold))
-                            Text("运行 \(eng.uptimeSeconds)s · 重启 \(eng.restartCount) 次")
-                                .font(.caption2.monospaced())
+                if engines.isEmpty {
+                    if isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在采集三引擎健康指标…")
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        DSStatusBadge(
-                            eng.status,
-                            color: eng.status == "running" ? DS.Color.statusRunning : DS.Color.accent
-                        )
+                    } else if host.state != .ready {
+                        Text("本机运行环境尚未就绪，待连接后下拉刷新查看三引擎状态。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("暂无引擎遥测记录，下拉可重新采集。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    ForEach(engines) { eng in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(eng.engine.uppercased()).font(.subheadline.weight(.semibold))
+                                Text("运行 \(eng.uptimeSeconds)s · 重启 \(eng.restartCount) 次")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            DSStatusBadge(
+                                eng.status,
+                                color: eng.status == "running" ? DS.Color.statusRunning : DS.Color.accent
+                            )
+                        }
                     }
                 }
             }
@@ -210,16 +231,20 @@ public struct DiagnosticsDashboardView: View {
                 DSActionButton("导出脱敏诊断包", icon: "doc.zipper", variant: .prominent) {
                     Task {
                         exportedBundle = await host.exportDiagnosticsSupportBundle()
+                        statusIsError = exportedBundle == nil
                         statusBanner = exportedBundle == nil ? "无法生成支持诊断包。" : "已生成本机运行诊断，可先预览再分享。"
                         DSHaptics.notify(exportedBundle == nil ? .error : .success)
                     }
                 }
                 if let statusBanner {
-                    Text(statusBanner).font(.caption).foregroundStyle(DS.Color.statusRunning)
+                    Text(statusBanner)
+                        .font(.caption)
+                        .foregroundStyle(statusIsError ? DS.Color.statusDanger : DS.Color.statusRunning)
                 }
             }
         }
         .navigationTitle("诊断仪表盘")
+        .refreshable { await reload() }
         .sheet(isPresented: Binding(
             get: { exportedBundle != nil },
             set: { if !$0 { exportedBundle = nil } }
@@ -246,6 +271,8 @@ public struct DiagnosticsDashboardView: View {
     }
 
     private func reload() async {
+        isLoading = true
+        defer { isLoading = false }
         let snap = await host.fetchDiagnosticsSnapshot()
         engines = snap.engines
         memorySeries = snap.memorySeries

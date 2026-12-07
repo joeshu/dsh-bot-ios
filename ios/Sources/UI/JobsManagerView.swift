@@ -218,7 +218,7 @@ private struct JobRow: View {
                     .foregroundStyle(statusColor)
             }
             if let progress = job["progress"] as? String, !progress.isEmpty {
-                Label(progress, systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                Label(progress, systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)

@@ -159,6 +159,9 @@ public final class LocalAgentHost: ObservableObject {
         var firstVisibleTextUptime: TimeInterval?
         var lastStreamFlushUptime: TimeInterval = -.infinity
         var lastStreamRateSampleUptime: TimeInterval = -.infinity
+        var streamRateWindowSamples: [(uptime: TimeInterval, bytes: Int)] = []
+        var lastStreamDeltaUptime: TimeInterval?
+        var activeGenerationDuration: TimeInterval = 0
         var lastActivityAt = Date()
         var firstTokenMs: Int?
         var lastDraftSavedUptime: TimeInterval = -.infinity
@@ -2899,6 +2902,13 @@ public final class LocalAgentHost: ObservableObject {
               activeTurnsBySession.count < Self.maxConcurrentNativeTurns,
               !activeTurnsBySession.values.contains(where: { $0.effectiveApiBaseURL != effectiveURL }) else { return false }
         if lastCancelledSessionId == targetSessionId { lastCancelledSessionId = nil }
+        if let threadID = address.threadID {
+            BotThreadStore.shared.autoTitleThreadIfPlaceholder(
+                botId: address.botID,
+                threadId: threadID,
+                firstUserText: trimmed
+            )
+        }
         let turnId = UUID().uuidString
         messagesBySession[targetSessionId, default: []].append(ChatMessageItem(id: turnId, sessionId: targetSessionId, role: "user", content: trimmed))
         persistWorkspace()
@@ -3042,6 +3052,7 @@ public final class LocalAgentHost: ObservableObject {
                 removeUnsubmittedMessage(sessionId: targetSessionId, turnId: turnId)
                 return false
             }
+            retireInterruptedRecovery(for: targetSessionId)
             return true
         } catch {
             if let frameError = error as? IPCFrameError,
@@ -6283,8 +6294,10 @@ public final class LocalAgentHost: ObservableObject {
         ctx.streamFlushEpoch &+= 1
         ctx.lastStreamFlushUptime = ProcessInfo.processInfo.systemUptime
         var grew = false
+        var deltaBytes = 0
         ctx.streamState.performBatchUpdate {
             if !ctx.pendingReasoningBuffer.isEmpty {
+                deltaBytes += ctx.pendingReasoningBuffer.utf8.count
                 ctx.recoveryReasoning.append(ctx.pendingReasoningBuffer)
                 ctx.streamState.appendReasoning(ctx.pendingReasoningBuffer)
                 ctx.pendingReasoningBuffer = ""
@@ -6297,6 +6310,7 @@ public final class LocalAgentHost: ObservableObject {
                 grew = true
             }
             if !ctx.pendingContentBuffer.isEmpty {
+                deltaBytes += ctx.pendingContentBuffer.utf8.count
                 if ctx.firstVisibleTextUptime == nil {
                     ctx.firstVisibleTextUptime = ProcessInfo.processInfo.systemUptime
                 }
@@ -6322,17 +6336,33 @@ public final class LocalAgentHost: ObservableObject {
                     ctx.streamState.elapsedSeconds = elapsedSeconds
                 }
                 let uptime = ProcessInfo.processInfo.systemUptime
-                if let firstText = ctx.firstVisibleTextUptime, uptime - firstText >= 1.0,
+                if deltaBytes > 0 {
+                    if let prev = ctx.lastStreamDeltaUptime {
+                        let gap = uptime - prev
+                        ctx.activeGenerationDuration += (gap > 0 && gap <= 2.0) ? gap : 0.05
+                    } else {
+                        ctx.activeGenerationDuration += 0.05
+                    }
+                    ctx.lastStreamDeltaUptime = uptime
+                    ctx.streamRateWindowSamples.append((uptime: uptime, bytes: deltaBytes))
+                    let cutoff = uptime - 2.5
+                    if let firstKeep = ctx.streamRateWindowSamples.firstIndex(where: { $0.uptime >= cutoff }) {
+                        if firstKeep > 0 {
+                            ctx.streamRateWindowSamples.removeFirst(firstKeep)
+                        }
+                    } else {
+                        ctx.streamRateWindowSamples.removeAll(keepingCapacity: true)
+                    }
+                }
+                if !ctx.streamRateWindowSamples.isEmpty,
                    uptime - ctx.lastStreamRateSampleUptime >= 1.0 {
-                    ctx.lastStreamRateSampleUptime = uptime
-                    let speed = Int(Double(ctx.streamState.contentByteCount) / (uptime - firstText))
-                    if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
-                } else if let firstAny = ctx.firstStreamTokenAt,
-                          now.timeIntervalSince(firstAny) >= 1.0,
-                          uptime - ctx.lastStreamRateSampleUptime >= 1.0 {
-                    ctx.lastStreamRateSampleUptime = uptime
-                    let speed = Int(Double(ctx.streamState.contentByteCount + ctx.streamState.reasoningByteCount) / now.timeIntervalSince(firstAny))
-                    if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
+                    let span = uptime - ctx.streamRateWindowSamples[0].uptime
+                    if span >= 0.35 || ctx.streamRateWindowSamples.count >= 3 {
+                        ctx.lastStreamRateSampleUptime = uptime
+                        let windowBytes = ctx.streamRateWindowSamples.reduce(0) { $0 + $1.bytes }
+                        let speed = Int(Double(windowBytes) / max(0.5, span))
+                        if ctx.streamState.bytesPerSecond != speed { ctx.streamState.bytesPerSecond = speed }
+                    }
                 }
             }
         }
@@ -6411,15 +6441,27 @@ public final class LocalAgentHost: ObservableObject {
             }
         }
         var telemetry = telemetryBySession[targetSessionId] ?? SessionLiveTelemetry()
+        var turnOutputTokens = 0
         if let usage = params["usage"] as? [String: Any] {
             telemetry.inputTokens += usage["inputTokens"] as? Int ?? 0
             telemetry.cacheReadTokens += usage["cacheReadTokens"] as? Int ?? 0
-            telemetry.outputTokens += usage["outputTokens"] as? Int ?? 0
+            turnOutputTokens = usage["outputTokens"] as? Int ?? 0
+            telemetry.outputTokens += turnOutputTokens
         }
-        if let dur = params["durationMs"] as? Int, dur > 0 {
-            telemetry.modelDurationMs += dur
-        } else {
-            telemetry.modelDurationMs += max(1, Int(Date().timeIntervalSince(ctx.startedAt) * 1_000))
+        if turnOutputTokens > 0 {
+            let activeGenMs = Int((ctx.activeGenerationDuration * 1_000).rounded())
+            if activeGenMs >= 200 {
+                telemetry.modelDurationMs += activeGenMs
+            } else {
+                let wallMs: Int
+                if let dur = params["durationMs"] as? Int, dur > 0 {
+                    wallMs = dur
+                } else {
+                    wallMs = max(1, Int(Date().timeIntervalSince(ctx.startedAt) * 1_000))
+                }
+                let ttftMs = ctx.firstTokenMs ?? 0
+                telemetry.modelDurationMs += max(200, wallMs - min(ttftMs, max(0, wallMs - 200)))
+            }
         }
         if let ttft = ctx.firstTokenMs, ttft > 0 {
             telemetry.ttftSumMs += ttft

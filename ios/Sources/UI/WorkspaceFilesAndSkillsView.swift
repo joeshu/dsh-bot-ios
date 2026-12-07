@@ -47,13 +47,16 @@ public struct WorkspaceFilesView: View {
     @State private var selectedPreview: (url: URL, name: String, content: String, isEditable: Bool)?
     @State private var editedPreviewContent = ""
     @State private var isEditingPreview = false
+    @State private var previewSaveError = ""
+    @State private var pendingDeleteEntry: FileEntry?
     @State private var showNewFile = false
     @State private var newFileName = ""
     @State private var newFileContent = ""
     @State private var status = ""
 
-    public init(host: LocalAgentHost) {
+    public init(host: LocalAgentHost, initialSearchQuery: String = "") {
         self.host = host
+        _searchText = State(initialValue: initialSearchQuery)
     }
 
     private var filesRoot: URL {
@@ -80,20 +83,17 @@ public struct WorkspaceFilesView: View {
                     Text("图片/PDF").tag("media")
                 }
                 .pickerStyle(.segmented)
-                HStack(spacing: DS.Space.s8) {
-                    NavigationLink {
-                        TerminalWorkspaceView(host: host, initialDirectory: "/workspace")
-                    } label: {
-                        Label("在 iSH 终端打开", systemImage: "terminal")
-                            .font(.caption.weight(.semibold))
-                    }
-                    Spacer()
-                    NavigationLink {
-                        SessionOrganizerView(host: host)
-                    } label: {
-                        Label("会话导出 (MD/PDF)", systemImage: "square.and.arrow.up")
-                            .font(.caption.weight(.semibold))
-                    }
+                NavigationLink {
+                    TerminalWorkspaceView(host: host, initialDirectory: "/workspace")
+                } label: {
+                    Label("在 iSH 终端打开工作区", systemImage: "terminal")
+                        .font(.subheadline.weight(.medium))
+                }
+                NavigationLink {
+                    SessionOrganizerView(host: host)
+                } label: {
+                    Label("会话归档与导出 (MD/PDF)", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
                 }
             }
             Section {
@@ -133,6 +133,13 @@ public struct WorkspaceFilesView: View {
                             }
                         }
                         .contextMenu {
+                            if !entry.isDirectory {
+                                Button {
+                                    richPreviewURL = entry.url
+                                } label: {
+                                    Label("代码编辑器打开", systemImage: "chevron.left.forwardslash.chevron.right")
+                                }
+                            }
                             #if canImport(UIKit)
                             Button {
                                 UIPasteboard.general.string = "files/\(entry.name)"
@@ -148,16 +155,14 @@ public struct WorkspaceFilesView: View {
                                 }
                             }
                             Button(role: .destructive) {
-                                try? FileManager.default.removeItem(at: entry.url)
-                                reload()
+                                pendingDeleteEntry = entry
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
                         }
                         .swipeActions(edge: .trailing) {
                             Button("删除", role: .destructive) {
-                                try? FileManager.default.removeItem(at: entry.url)
-                                reload()
+                                pendingDeleteEntry = entry
                             }
                         }
                     }
@@ -177,7 +182,7 @@ public struct WorkspaceFilesView: View {
                 CodeEditorPreviewSheet(
                     fileURL: url,
                     fileName: url.lastPathComponent,
-                    onSaved: {},
+                    onSaved: { reload() },
                     onOpenInTerminal: { dir in
                         richPreviewURL = nil
                         openTerminalAtDir = dir
@@ -185,12 +190,43 @@ public struct WorkspaceFilesView: View {
                 )
             }
         }
+        .confirmationDialog(
+            "确认删除「\(pendingDeleteEntry?.name ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDeleteEntry != nil },
+                set: { if !$0 { pendingDeleteEntry = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let entry = pendingDeleteEntry {
+                Button(entry.isDirectory ? "删除整个目录" : "删除文件", role: .destructive) {
+                    pendingDeleteEntry = nil
+                    do {
+                        try FileManager.default.removeItem(at: entry.url)
+                        status = "已删除：files/\(entry.name)"
+                        DSHaptics.notify(.success)
+                        reload()
+                    } catch {
+                        status = "删除失败：\(error.localizedDescription)"
+                        DSHaptics.notify(.error)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteEntry = nil }
+        } message: {
+            Text(pendingDeleteEntry?.isDirectory == true ? "此操作会永久移除该目录及其下全部文件。" : "删除后无法恢复。")
+        }
         .sheet(isPresented: Binding(
             get: { openTerminalAtDir != nil },
             set: { if !$0 { openTerminalAtDir = nil } }
         )) {
             NavigationStack {
                 TerminalWorkspaceView(host: host, initialDirectory: openTerminalAtDir)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { openTerminalAtDir = nil }
+                        }
+                    }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
@@ -263,11 +299,20 @@ public struct WorkspaceFilesView: View {
         }
         .sheet(isPresented: Binding(
             get: { selectedPreview != nil },
-            set: { if !$0 { selectedPreview = nil; isEditingPreview = false } }
+            set: { if !$0 { selectedPreview = nil; isEditingPreview = false; previewSaveError = "" } }
         )) {
             if let preview = selectedPreview {
                 NavigationStack {
-                    Group {
+                    VStack(spacing: 0) {
+                        if !previewSaveError.isEmpty {
+                            Text(previewSaveError)
+                                .font(.caption)
+                                .foregroundStyle(DS.Color.statusDanger)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(DS.Color.statusDanger.opacity(0.08))
+                        }
                         if isEditingPreview && preview.isEditable {
                             TextEditor(text: $editedPreviewContent)
                                 .font(.caption.monospaced())
@@ -293,15 +338,18 @@ public struct WorkspaceFilesView: View {
                                             try Data(editedPreviewContent.utf8).write(to: preview.url, options: .atomic)
                                             selectedPreview = (preview.url, preview.name, editedPreviewContent, true)
                                             isEditingPreview = false
+                                            previewSaveError = ""
                                             status = "已保存：files/\(preview.name)"
                                             reload()
                                         } catch {
-                                            status = "保存失败：\(error.localizedDescription)"
+                                            previewSaveError = "保存失败：\(error.localizedDescription)"
+                                            status = previewSaveError
                                         }
                                     }
                                     .fontWeight(.semibold)
                                 } else {
                                     Button("编辑") {
+                                        previewSaveError = ""
                                         editedPreviewContent = preview.content
                                         isEditingPreview = true
                                     }
@@ -313,6 +361,7 @@ public struct WorkspaceFilesView: View {
                             Button("完成") {
                                 selectedPreview = nil
                                 isEditingPreview = false
+                                previewSaveError = ""
                             }
                         }
                     }
@@ -438,19 +487,27 @@ public struct SkillsManagerView: View {
     2. 步骤二
     """
     @State private var status = ""
+    @State private var pendingDeleteSkill: SkillEntry?
+    @State private var didMigrateLegacySkills = false
 
     public init(host: LocalAgentHost) {
         self.host = host
     }
 
     private var skillsRoot: URL {
-        let fm = FileManager.default
-        let dir = LocalAgentTransport.defaultWorkspace
+        let dir = host.workspace
             .appendingPathComponent("files", isDirectory: true)
             .appendingPathComponent("skills", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Non-destructively migrate any legacy skills stored at `<workspace>/skills/` into `<workspace>/files/skills/`
-        let legacyDir = LocalAgentTransport.defaultWorkspace.appendingPathComponent("skills", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func migrateLegacySkillsIfNeeded() {
+        guard !didMigrateLegacySkills else { return }
+        didMigrateLegacySkills = true
+        let fm = FileManager.default
+        let dir = skillsRoot
+        let legacyDir = host.workspace.appendingPathComponent("skills", isDirectory: true)
         if let legacyItems = try? fm.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
             for item in legacyItems {
                 let srcFile = item.hasDirectoryPath ? item.appendingPathComponent("SKILL.md") : item
@@ -464,7 +521,6 @@ public struct SkillsManagerView: View {
                 }
             }
         }
-        return dir
     }
 
     private func skillSummary(_ content: String) -> String {
@@ -516,6 +572,7 @@ public struct SkillsManagerView: View {
                 } else {
                     ForEach(filteredSkills) { skill in
                         Button {
+                            status = ""
                             editingSkill = skill
                             editContent = skill.content
                         } label: {
@@ -529,8 +586,7 @@ public struct SkillsManagerView: View {
                         }
                         .swipeActions(edge: .trailing) {
                             Button("删除", role: .destructive) {
-                                try? FileManager.default.removeItem(at: skill.fileURL.deletingLastPathComponent())
-                                reload()
+                                pendingDeleteSkill = skill
                             }
                         }
                     }
@@ -543,9 +599,38 @@ public struct SkillsManagerView: View {
         .searchable(text: $searchText, prompt: "搜索技能名称或描述")
         .navigationTitle("Skill 技能管理")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog(
+            "确认删除技能「\(pendingDeleteSkill?.name ?? "")」？",
+            isPresented: Binding(
+                get: { pendingDeleteSkill != nil },
+                set: { if !$0 { pendingDeleteSkill = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let skill = pendingDeleteSkill {
+                Button("删除技能", role: .destructive) {
+                    pendingDeleteSkill = nil
+                    do {
+                        try FileManager.default.removeItem(at: skill.fileURL.deletingLastPathComponent())
+                        status = "已删除技能：\(skill.name)"
+                        DSHaptics.notify(.success)
+                        reload()
+                    } catch {
+                        status = "删除失败：\(error.localizedDescription)"
+                        DSHaptics.notify(.error)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { pendingDeleteSkill = nil }
+        } message: {
+            Text("删除后该技能目录与 SKILL.md 将被永久移除。")
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showCreate = true } label: { Label("新建", systemImage: "plus") }
+                Button {
+                    status = ""
+                    showCreate = true
+                } label: { Label("新建", systemImage: "plus") }
             }
         }
         .sheet(isPresented: $showCreate) {
@@ -557,7 +642,11 @@ public struct SkillsManagerView: View {
                     TextEditor(text: $newContent)
                         .font(.caption.monospaced())
                         .frame(minHeight: 200)
-                    if !status.isEmpty { Text(status).font(.caption) }
+                    if !status.isEmpty {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
                 }
                 .navigationTitle("新建 SKILL.md")
                 .navigationBarTitleDisplayMode(.inline)
@@ -569,7 +658,11 @@ public struct SkillsManagerView: View {
                                 .lowercased()
                                 .map { ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "-" }
                             let folder = String(safe).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                            guard !folder.isEmpty else { return }
+                            guard !folder.isEmpty else {
+                                status = "技能目录名需包含至少一个英文字母或数字（例如 my-skill）。"
+                                DSHaptics.notify(.warning)
+                                return
+                            }
                             let dir = skillsRoot.appendingPathComponent(folder, isDirectory: true)
                             let file = dir.appendingPathComponent("SKILL.md", isDirectory: false)
                             do {
@@ -592,6 +685,11 @@ public struct SkillsManagerView: View {
                     TextEditor(text: $editContent)
                         .font(.caption.monospaced())
                         .frame(minHeight: 260)
+                    if !status.isEmpty {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
                 }
                 .navigationTitle(target.name)
                 .navigationBarTitleDisplayMode(.inline)
@@ -614,6 +712,7 @@ public struct SkillsManagerView: View {
     }
 
     private func reload() {
+        migrateLegacySkillsIfNeeded()
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(
             at: skillsRoot,

@@ -41,11 +41,13 @@ struct ChatActivityClockView<Content: View>: View {
     }
 
     var body: some View {
-        content(clock.now)
-            .onAppear {
-                visible = true
-                if phase == .active { clock.subscribe(readerID) }
-            }
+        ZStack {
+            content(clock.now)
+        }
+        .onAppear {
+            visible = true
+            if phase == .active { clock.subscribe(readerID) }
+        }
             .onDisappear {
                 visible = false
                 clock.unsubscribe(readerID)
