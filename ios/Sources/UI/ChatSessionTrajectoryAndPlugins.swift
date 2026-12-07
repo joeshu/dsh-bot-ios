@@ -346,9 +346,10 @@ struct ChatTrajectoryView: View {
 
                                 if let duration = item.formattedDuration {
                                     let isSlow = (item.durationMs ?? 0) >= 1000
+                                    let durationColor: Color = isSlow ? DS.Color.statusWarning : DS.Color.inkTertiary
                                     Text(duration)
                                         .font(.caption2.weight(isSlow ? .semibold : .regular).monospacedDigit())
-                                        .foregroundStyle(isSlow ? DS.Color.statusWarning : .tertiary)
+                                        .foregroundStyle(durationColor)
                                 }
 
                                 if item.phase == "completed" {
