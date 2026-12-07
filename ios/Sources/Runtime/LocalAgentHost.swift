@@ -128,6 +128,7 @@ public final class LocalAgentHost: ObservableObject {
     @Published public private(set) var isStreaming: Bool = false
     @Published public private(set) var streamFirstTokenMs: Int?
     @Published public private(set) var retryRequests: [String: String] = [:]
+    @Published public private(set) var retryErrorReasons: [String: String] = [:]
     @Published public private(set) var unconfirmedSubmissionSessions: Set<String> = []
     @Published public private(set) var submittingRetryIDs: Set<String> = []
     @Published public private(set) var approvalReceiptErrors: Set<String> = []
@@ -3352,8 +3353,12 @@ public final class LocalAgentHost: ObservableObject {
             guard activeTurnsBySession[sessionId] === ctx, !ctx.sentCancellation,
                   retryRequests[sessionId] == requestId else { return }
             retryRequests.removeValue(forKey: sessionId)
+            retryErrorReasons.removeValue(forKey: sessionId)
             retryFeedbackBySession[sessionId] = accepted ? .accepted : .expired
             ctx.lastActivityAt = Date()
+            if accepted {
+                ctx.streamState.resetStepClock()
+            }
         } catch {
             if activeTurnsBySession[sessionId] === ctx, !ctx.sentCancellation,
                retryRequests[sessionId] == requestId {
@@ -4106,6 +4111,7 @@ public final class LocalAgentHost: ObservableObject {
         ctx.streamFlushEpoch &+= 1
         ctx.streamState.sealLastSegmentIfNeeded()
         retryRequests.removeValue(forKey: targetSessionId)
+        retryErrorReasons.removeValue(forKey: targetSessionId)
         retryFeedbackBySession.removeValue(forKey: targetSessionId)
         ctx.streamState.phase = .cancelling
         approvalReceiptErrors.subtract(pendingApprovals.lazy.filter { $0.turnId == turnId }.map(\.id))
@@ -6415,6 +6421,9 @@ public final class LocalAgentHost: ObservableObject {
             unconfirmedSubmissionSessions.remove(targetSessionId)
         }
         let pendingRetry = retryRequests[targetSessionId] != nil ? retryRequests.removeValue(forKey: targetSessionId) : nil
+        if retryErrorReasons[targetSessionId] != nil {
+            retryErrorReasons.removeValue(forKey: targetSessionId)
+        }
         flushPendingStreamBuffers(for: targetSessionId)
         let terminalStatus = params["status"] as? String
         let runtimeInterrupted = ctx.interruptionRequested || params["interruptedByRuntime"] as? Bool == true
@@ -6824,6 +6833,13 @@ public final class LocalAgentHost: ObservableObject {
                     }
                     self.flushPendingStreamBuffers(for: sessionId)
                     self.retryRequests[sessionId] = requestId
+                    let reason = (params["reason"] as? String ?? params["errorMessage"] as? String ?? params["errorCode"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let reason, !reason.isEmpty {
+                        self.retryErrorReasons[sessionId] = reason
+                    } else {
+                        self.retryErrorReasons.removeValue(forKey: sessionId)
+                    }
                     ctx.streamState.sealLastSegmentIfNeeded()
                 case "chat.delta":
                     guard !ctx.sentCancellation else { continue }

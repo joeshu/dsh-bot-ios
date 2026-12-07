@@ -504,6 +504,7 @@ public struct StreamingTurnRow: View, Equatable {
             && lhs.activeTurnActivities == rhs.activeTurnActivities
             && lhs.showsBotIdentity == rhs.showsBotIdentity
             && lhs.hasRunningTurnToolInTimeline == rhs.hasRunningTurnToolInTimeline
+            && lhs.awaitingRetry == rhs.awaitingRetry
     }
 
     let botName: String
@@ -511,6 +512,7 @@ public struct StreamingTurnRow: View, Equatable {
     let activeTurnActivities: [DSHToolActivity]
     let showsBotIdentity: Bool
     let hasRunningTurnToolInTimeline: Bool
+    let awaitingRetry: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
     let onSelectToSteer: ((String) -> Void)?
@@ -524,6 +526,7 @@ public struct StreamingTurnRow: View, Equatable {
         activeTurnActivities: [DSHToolActivity] = [],
         showsBotIdentity: Bool = true,
         hasRunningTurnToolInTimeline: Bool = false,
+        awaitingRetry: Bool = false,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
         onSelectToSteer: ((String) -> Void)? = nil,
@@ -534,6 +537,7 @@ public struct StreamingTurnRow: View, Equatable {
         self.activeTurnActivities = activeTurnActivities
         self.showsBotIdentity = showsBotIdentity
         self.hasRunningTurnToolInTimeline = hasRunningTurnToolInTimeline
+        self.awaitingRetry = awaitingRetry
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
         self.onSelectToSteer = onSelectToSteer
@@ -667,7 +671,7 @@ public struct StreamingTurnRow: View, Equatable {
                 }
                 .animation(nil, value: liveStream.contentByteCount)
                 .animation(nil, value: liveStream.reasoningByteCount)
-            } else if (liveStream.liveToolSummary ?? "").isEmpty && !hasRunningTurnToolInTimeline {
+            } else if !awaitingRetry && (liveStream.liveToolSummary ?? "").isEmpty && !hasRunningTurnToolInTimeline {
                 HStack(spacing: DS.Space.xs) {
                     if !reduceMotion {
                         ProgressView()
@@ -743,8 +747,8 @@ public struct StreamingTurnRow: View, Equatable {
                         .strokeBorder(phaseAccent.opacity(0.28), lineWidth: DS.Border.hairline)
                 )
             }
-            // Keep slow-connection guidance with the live turn; don't show a network warning during tool work.
-            if liveStream.phase != .cancelling {
+            // Keep slow-connection guidance with the live turn; don't show a network warning during tool work or while paused awaiting retry.
+            if liveStream.phase != .cancelling && !awaitingRetry {
                 StreamStallNoticeRow(phase: liveStream.phase, lastProgressDate: liveStream.lastProgressDate)
             }
         }
@@ -818,6 +822,7 @@ struct ChatSessionMetricsButton: View {
     @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
     let metrics: SessionLiveTelemetry?
     let running: Bool
+    var awaitingRetry: Bool = false
     let onOpen: () -> Void
 
     private var inferredContextWindowTokens: Double {
@@ -833,6 +838,7 @@ struct ChatSessionMetricsButton: View {
 
     private var phaseDotColor: Color {
         guard running else { return DS.Color.inkTertiary.opacity(0.45) }
+        if awaitingRetry { return DS.Color.statusWarning }
         switch streamMetrics.phase {
         case .thinking: return DS.Color.statusThinking
         case .awaitingApproval, .cancelling: return DS.Color.statusWarning
@@ -842,6 +848,9 @@ struct ChatSessionMetricsButton: View {
 
     private var rateLabel: String {
         if running {
+            if awaitingRetry {
+                return "请求中断 · 等待重试"
+            }
             switch streamMetrics.phase {
             case .cancelling:
                 return "正在停止…"
