@@ -984,6 +984,12 @@ public final class StreamingTurnState: ObservableObject {
         }
     }
 
+    public func resetStepClock() {
+        let now = Date()
+        activeStepStartedAt = now
+        lastProgressDate = now
+    }
+
     public func presentationID(for segment: StreamingSegment) -> String {
         "\(turnId ?? "unbound"):\(segment.id)"
     }

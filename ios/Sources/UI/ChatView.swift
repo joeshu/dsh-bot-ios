@@ -1691,6 +1691,7 @@ public struct ChatView: View {
                 activeTurnActivities: timeline.liveActivities,
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
                 hasRunningTurnToolInTimeline: live.turnId.map { timeline.runningTurnIDs.contains($0) } ?? false,
+                awaitingRetry: host.retryRequests[activeSessionId] != nil,
                 onViewToolFull: { activity in
                     guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                     activeSheet = .history(.tool(activity))
@@ -1828,9 +1829,14 @@ public struct ChatView: View {
             flowStatusRow("发送回执未到，请勿重复发送", icon: "clock", tint: DS.Color.statusWarning)
         } else if let requestId = host.retryRequests[sessionId] {
             let submitting = host.submittingRetryIDs.contains(requestId)
+            let retryReason = host.retryErrorReasons[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let retryPrompt: String = submitting ? "正在确认重试…"
+                : feedback == .unconfirmed ? "重试回执未到，可核对同一步"
+                : (retryReason != nil && !(retryReason?.isEmpty ?? true))
+                    ? "模型请求中断：\(retryReason!)"
+                    : "模型请求中断，可在两分钟内重试本步"
             flowStatusRow(
-                submitting ? "正在确认重试…" : feedback == .unconfirmed
-                    ? "重试回执未到，可核对同一步" : "模型请求中断，可在两分钟内重试本步",
+                retryPrompt,
                 icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                 title: submitting ? nil : "重试本步",
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }

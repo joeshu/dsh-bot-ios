@@ -1511,7 +1511,31 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         const attemptSeq = failed?.turn === turn && failed?.step === step ? failed?.sequence : undefined
         active.pendingRetry = { requestId, settle, attemptSeq }
         signal.addEventListener('abort', cancel, { once: true })
-        rpc.notify('chat.retryAvailable', { sessionId: botId, turnId: active.turnId, requestId })
+        const codeLabels = {
+          SERVER: '服务商返回错误',
+          STREAM_CLOSED: '流式连接中断',
+          TIMEOUT: '请求超时',
+          TRANSPORT: '网络连接失败',
+          RATE_LIMIT: '触发限流',
+          EMPTY_RESPONSE: '模型返回空响应',
+          MALFORMED_RESPONSE: '响应格式异常',
+        }
+        const rawCode = String(failure?.code ?? '')
+        const httpStatus = Number(failure?.status ?? failure?.statusCode ?? failure?.httpStatus ?? 0) || 0
+        const rawMsg = String(failure?.message ?? failure?.cause?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 140)
+        const baseLabel = codeLabels[rawCode] ?? (rawCode || '请求失败')
+        const statusPart = httpStatus > 0 ? ` (${httpStatus})` : ''
+        const reason = rawMsg && !rawMsg.toLowerCase().startsWith(baseLabel.toLowerCase())
+          ? `${baseLabel}${statusPart}：${rawMsg}`
+          : `${baseLabel}${statusPart}`
+        rpc.notify('chat.retryAvailable', {
+          sessionId: botId,
+          turnId: active.turnId,
+          requestId,
+          errorCode: rawCode,
+          ...(rawMsg ? { errorMessage: rawMsg } : {}),
+          reason,
+        })
       })
     })
     const toolDrafts = new ToolDraftTracker()

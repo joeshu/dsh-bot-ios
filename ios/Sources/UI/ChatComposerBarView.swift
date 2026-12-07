@@ -449,53 +449,32 @@ extension ChatView {
                     .accessibilityLabel(isPlanMode ? "关闭计划模式" : "开启计划模式")
                     }
 
-                    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        if let retryReqId = host.retryRequests[activeSessionId],
-                           !host.submittingRetryIDs.contains(retryReqId) {
-                            Button {
-                                DSHaptics.impact(.light)
-                                let sid = activeSessionId
-                                Task { await host.retryModelStep(sessionId: sid, requestId: retryReqId) }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("重试")
-                                        .dsFont(.microBadge)
-                                }
-                                .foregroundStyle(DS.Color.statusWarning)
-                                .padding(.horizontal, 7)
-                                .frame(minHeight: 28)
-                                .background(DS.Color.statusWarning.opacity(0.12), in: Capsule())
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
+                    if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       !host.isSessionStreaming(activeSessionId),
+                       let interrupted = sessionMessages.last,
+                       interrupted.role == "assistant",
+                       interrupted.incomplete == true {
+                        Button {
+                            DSHaptics.impact(.soft)
+                            fillContinuationPrompt(after: interrupted)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "text.append")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("续写")
+                                    .dsFont(.microBadge)
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(DSPressableButtonStyle())
-                            .accessibilityLabel("重试中断的模型步骤")
-                        } else if !host.isSessionStreaming(activeSessionId),
-                                  let interrupted = sessionMessages.last,
-                                  interrupted.role == "assistant",
-                                  interrupted.incomplete == true {
-                            Button {
-                                DSHaptics.impact(.soft)
-                                fillContinuationPrompt(after: interrupted)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "text.append")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("续写")
-                                        .dsFont(.microBadge)
-                                }
-                                .foregroundStyle(DS.Color.accent)
-                                .padding(.horizontal, 7)
-                                .frame(minHeight: 28)
-                                .background(DS.Color.accentSoft, in: Capsule())
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(DSPressableButtonStyle())
-                            .accessibilityLabel("从检查点填入续写提示")
+                            .foregroundStyle(DS.Color.accent)
+                            .padding(.horizontal, 7)
+                            .frame(minHeight: 28)
+                            .background(DS.Color.accentSoft, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(DSPressableButtonStyle())
+                        .fixedSize(horizontal: !dynamicType.isAccessibilitySize, vertical: false)
+                        .accessibilityLabel("从检查点填入续写提示")
                     }
 
                     Spacer(minLength: 4)
@@ -678,6 +657,7 @@ extension ChatView {
                 streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
                 metrics: host.telemetryBySession[activeSessionId],
                 running: host.isSessionStreaming(activeSessionId),
+                awaitingRetry: host.retryRequests[activeSessionId] != nil,
                 onOpen: { activeSheet = .statistics }
             )
             .padding(.bottom, DS.Space.s4)
