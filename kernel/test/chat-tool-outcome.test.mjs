@@ -28,8 +28,10 @@ test('live, full history and compact timeline use the same outcome function', ()
   const ui = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
   assert.match(ui, /if allCompleted \{ return "全部执行完成" \}/)
   const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
-  assert.match(chat, /\.overlay\(alignment: \.bottom(?:Trailing)?\) \{ jumpToLatestRow\(proxy: proxy\) \}/,
-    'return-to-latest must overlay the transcript rather than resize it')
+  assert.match(chat, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)[\s\S]*?jumpToLatestRow\(proxy: proxy\)\s*conversationFooterNotices/,
+    'return-to-latest must reserve space after the transcript so receipts remain readable')
+  assert.doesNotMatch(chat, /\.overlay\(alignment: \.bottom(?:Trailing)?\) \{ jumpToLatestRow\(proxy: proxy\) \}/,
+    'return-to-latest must not cover a failed tool receipt')
 })
 
 test('an already displayed tool is not a second speech boundary when its result arrives', () => {

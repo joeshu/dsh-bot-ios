@@ -17,6 +17,47 @@ final class StreamingPresentationTests: XCTestCase {
         XCTAssertEqual(StreamingMarkdownPresentation.classify(text), .plain(text))
     }
 
+    func testLiveCodeCopyUsesTheCompleteSourceBeyondPreviewLimits() {
+        let body = (1...1200).map { "  let 值\($0) = \"🙂 e\u{301}\"\t" }.joined(separator: "\n") + "\n"
+        let source = "````swift\n" + body
+        guard case .code(let preview) = StreamingMarkdownPresentation.classify(source) else {
+            XCTFail("Expected an open code fence"); return
+        }
+        XCTAssertTrue(preview.hasOmittedPrefix)
+        XCTAssertLessThan(preview.body.utf8.count, body.utf8.count)
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: source), body)
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: source + "````\nAfter code"), body)
+    }
+
+    func testFullCodeCopyPreservesWhitespaceAndOnlyStripsAValidClosingFence() {
+        let body = "  leading 🙂\r\n\tindented\r\n```\r\n````suffix\r\n~~~~\r\n    ````\r\n  \r\n"
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: "````swift\r\n" + body), body)
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: "````swift\r\n" + body + "   `````\t\r\n"), body)
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: "~~~\r\n  x\r\n~~~"), "  x\r\n")
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: "```swift"), "")
+        XCTAssertEqual(StreamingMarkdownPresentation.fullCodeBody(in: "~~~\n"), "")
+        XCTAssertNil(StreamingMarkdownPresentation.fullCodeBody(in: "```inline```"))
+        XCTAssertNil(StreamingMarkdownPresentation.fullCodeBody(in: "ordinary text\n```swift\ncode"))
+    }
+
+    func testBoundedCodeLineNumbersAreExactOrExplicitlyUnknown() {
+        let smallBody = (1...100).map { "line \($0)" }.joined(separator: "\n")
+        guard case .code(let small) = StreamingMarkdownPresentation.classify("```\n" + smallBody) else {
+            XCTFail("Expected a bounded code preview"); return
+        }
+        XCTAssertTrue(small.hasOmittedPrefix)
+        XCTAssertTrue(small.hasExactLineNumbers)
+        XCTAssertEqual(small.startLine, 65)
+
+        let largeBody = String(repeating: String(repeating: "字", count: 100) + "\n", count: 1000)
+        guard case .code(let large) = StreamingMarkdownPresentation.classify("```\n" + largeBody) else {
+            XCTFail("Expected a bounded giant code preview"); return
+        }
+        XCTAssertTrue(large.hasOmittedPrefix)
+        XCTAssertFalse(large.hasExactLineNumbers, "Never label the suffix using a guessed start line")
+        XCTAssertLessThanOrEqual(large.body.split(separator: "\n", omittingEmptySubsequences: false).count, 36)
+    }
+
     @MainActor
     func testSplitCRLFAndFenceStayStableWithoutChangingCopyText() {
         let state = StreamingTurnState()

@@ -164,11 +164,62 @@ final class ChatTranscriptProjection {
         var cappedAfterSequence: Int? = nil
     }
 
+    private static func toolReceiptsByUserMessage(rows: [ChatTranscriptRow], liveActivities: [DSHToolActivity]) -> [String: [DSHToolActivity]] {
+        var groups: [String: [DSHToolActivity]] = [:]
+        var userBoundaries: [(id: String, sequence: Int?, timestamp: Date)] = []
+        var userID: String?
+        var seen: Set<String> = []
+        for row in rows {
+            let receipts: [DSHToolActivity]
+            switch row {
+            case .message(let message) where message.role == "user":
+                userID = message.id
+                userBoundaries.append((message.id, message.sequence, message.timestamp))
+                continue
+            case .tool(let receipt): receipts = [receipt]
+            case .toolBurst(let burst): receipts = burst
+            default: continue
+            }
+            if let userID {
+                groups[userID, default: []].append(contentsOf: receipts.filter { seen.insert($0.id).inserted })
+            }
+        }
+
+        let sequencedUsers = userBoundaries.compactMap { boundary -> (id: String, sequence: Int)? in
+            guard let sequence = boundary.sequence else { return nil }
+            return (boundary.id, sequence)
+        }
+        for activity in liveActivities where seen.insert(activity.id).inserted {
+            let ownerID: String?
+            if let exactTurn = userBoundaries.last(where: { $0.id == activity.turnId }) {
+                // Before the user message is committed, its temporary ID is the turn ID.
+                ownerID = exactTurn.id
+            } else if let sequence = activity.callSequence ?? activity.sequence {
+                // A tool that began before a steer stays with the original user turn.
+                var low = 0
+                var high = sequencedUsers.count
+                while low < high {
+                    let middle = low + (high - low) / 2
+                    if sequencedUsers[middle].sequence <= sequence { low = middle + 1 }
+                    else { high = middle }
+                }
+                ownerID = low > 0 ? sequencedUsers[low - 1].id : nil
+            } else {
+                ownerID = userBoundaries.last(where: { $0.timestamp <= activity.timestamp })?.id
+            }
+            if let ownerID {
+                groups[ownerID, default: []].append(activity)
+            }
+        }
+        return groups
+    }
+
     struct Snapshot {
         let rows: [ChatTranscriptRow]
         let sessionActivities: [DSHToolActivity]
         let sessionAudits: [DSHApprovalAudit]
         let liveActivities: [DSHToolActivity]
+        let toolReceiptsByUserMessage: [String: [DSHToolActivity]]
         let linkedAuditsByToolID: [String: [DSHApprovalAudit]]
         let approvalSummariesByToolID: [String: String]
         let maxActivitySequence: Int?
@@ -317,6 +368,7 @@ final class ChatTranscriptProjection {
                          uniquingKeysWith: { first, _ in first })
         let result = Snapshot(rows: rows, sessionActivities: sessionActivities, sessionAudits: sessionAudits,
                               liveActivities: live,
+                              toolReceiptsByUserMessage: Self.toolReceiptsByUserMessage(rows: rows, liveActivities: live),
                               linkedAuditsByToolID: linkedAudits,
                               approvalSummariesByToolID: approvalSummaries,
                               maxActivitySequence: maxSeq,

@@ -612,6 +612,18 @@ extension EnvironmentValues {
     }
 }
 
+private struct ReportTableCell: ViewModifier {
+    let compact: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: 76, maxWidth: 240, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, DS.Space.s12)
+            .padding(.vertical, compact ? DS.Space.xs : DS.Space.sm)
+    }
+}
+
 public struct DSMarkdownText: View, Equatable {
     public static func == (lhs: DSMarkdownText, rhs: DSMarkdownText) -> Bool {
         lhs.raw == rhs.raw && lhs.headingMessageID == rhs.headingMessageID
@@ -649,7 +661,8 @@ public struct DSMarkdownText: View, Equatable {
     @State private var copiedBlockId: Int?
     @State private var savedBlockId: Int?
     @State private var expandedCodeIds: Set<Int> = []
-    @State private var wrappedCodeIds: Set<Int> = []
+    @AppStorage("dsbot.chat.wrapCode") private var wrapsCode = false
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     public init(_ raw: String, headingMessageID: String? = nil, compactSpacing: Bool = false) {
         self.raw = raw
@@ -704,7 +717,7 @@ public struct DSMarkdownText: View, Equatable {
                 .font(typography.headingFont(level: level))
                 .textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, 2)
+                .padding(.top, compactSpacing ? 2 : (level <= 2 ? DS.Space.sm : DS.Space.xs))
             if let headingMessageID {
                 let anchor = DSMarkdownHeadingAnchor(messageID: headingMessageID, segmentID: id)
                 title.id(anchor)
@@ -749,37 +762,39 @@ public struct DSMarkdownText: View, Equatable {
                 }
             }
         case .table(_, let headers, let rows):
-            ScrollView(.horizontal, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { idx, cell in
+            ScrollView(.horizontal) {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
                             Text(cell)
-                                .font(typography.metaCaptionFont.weight(.semibold))
-                                .frame(minWidth: 88, alignment: .leading)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, compactSpacing ? DS.Space.xxs : 6)
-                            if idx < headers.count - 1 { Divider() }
+                                .font(.caption.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                                .modifier(ReportTableCell(compact: compactSpacing))
                         }
                     }
-                    .background(DSTheme.surfaceSecondary)
-                    Divider()
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                        HStack(spacing: 0) {
-                            ForEach(0..<headers.count, id: \.self) { cIdx in
-                                let val = cIdx < row.count ? row[cIdx] : ""
-                                inlineMarkdownText(val)
-                                    .font(typography.metaCaptionFont)
-                                    .frame(minWidth: 88, alignment: .leading)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, compactSpacing ? DS.Space.xxs : 5)
-                                if cIdx < headers.count - 1 { Divider() }
+                    .background(DS.Color.surface)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                        Rectangle()
+                            .fill(DS.Color.hairline)
+                            .frame(height: DS.Border.hairline)
+                            .gridCellUnsizedAxes(.horizontal)
+                            .accessibilityHidden(true)
+                        GridRow {
+                            ForEach(headers.indices, id: \.self) { column in
+                                inlineMarkdownText(column < row.count ? row[column] : "")
+                                    .modifier(ReportTableCell(compact: compactSpacing))
                             }
                         }
-                        if rIdx < rows.count - 1 { Divider() }
+                        .background(rowIndex.isMultiple(of: 2) ? DS.Color.canvas : DS.Color.surface.opacity(0.46))
                     }
                 }
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.22), lineWidth: 0.75))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .background(DS.Color.canvas)
+            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+                    .allowsHitTesting(false)
             }
         case .code(let id, let lang, let body):
             codeBlockView(id: id, lang: lang, body: body)
@@ -812,7 +827,7 @@ public struct DSMarkdownText: View, Equatable {
         let lines = body.components(separatedBy: .newlines)
         let isLong = lines.count > 42
         let isExpanded = expandedCodeIds.contains(id)
-        let isWrapped = wrappedCodeIds.contains(id)
+        let isWrapped = wrapsCode
         let displayedLines = (isLong && !isExpanded) ? Array(lines.prefix(36)) : lines
         let lowerLang = lang.lowercased()
         let isDiff = lowerLang == "diff" || lowerLang == "patch"
@@ -844,38 +859,60 @@ public struct DSMarkdownText: View, Equatable {
             }
         }
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left.forwardslash.chevron.right")
-                        .font(.caption2)
-                    Text(lang.isEmpty ? "CODE" : lang.uppercased())
-                        .font(.caption2.weight(.semibold))
-                    Text("· \(lines.count) 行")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-                .foregroundColor(.secondary)
-                Spacer()
+        @ViewBuilder
+        func codeMetadata() -> some View {
+            let layout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(spacing: 4))
+            layout {
+                Label(lang.isEmpty ? "CODE" : lang.uppercased(), systemImage: "chevron.left.forwardslash.chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("\(lines.count) 行")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.secondary)
+        }
+
+        @ViewBuilder
+        func codeActions(compact: Bool) -> some View {
+            HStack(spacing: 2) {
                 Button {
-                    if isWrapped { wrappedCodeIds.remove(id) } else { wrappedCodeIds.insert(id) }
+                    wrapsCode.toggle()
                     DSHaptics.impact(.light)
                 } label: {
                     Image(systemName: "text.word.spacing")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(isWrapped ? DSTheme.brand : Color.secondary)
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
                 .help(isWrapped ? "关闭自动换行" : "开启自动换行")
+                .accessibilityLabel("代码自动换行")
+                .accessibilityValue(isWrapped ? "已开启" : "已关闭")
+                .accessibilityHint("应用到流式输出和历史消息中的代码块")
                 if !isPrivateSession {
                     Button {
                         saveCodeSnippetToWorkspace(lang: lang, body: body, blockId: id)
                     } label: {
-                        Label(savedBlockId == id ? "已存入" : "存工作区", systemImage: savedBlockId == id ? "checkmark.circle.fill" : "folder.badge.plus")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(savedBlockId == id ? DSTheme.success : Color.secondary)
+                        Group {
+                            if compact {
+                                Image(systemName: savedBlockId == id ? "checkmark.circle.fill" : "folder.badge.plus")
+                            } else {
+                                Label("存工作区", systemImage: savedBlockId == id ? "checkmark.circle.fill" : "folder.badge.plus")
+                            }
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(savedBlockId == id ? DSTheme.success : Color.secondary)
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(DSPressableButtonStyle())
+                    .accessibilityLabel("保存代码到工作区")
+                    .accessibilityValue(savedBlockId == id ? "已存入" : "")
                 }
                 Button {
                     #if canImport(UIKit)
@@ -888,14 +925,47 @@ public struct DSMarkdownText: View, Equatable {
                         if copiedBlockId == id { copiedBlockId = nil }
                     }
                 } label: {
-                    Label(
-                        copiedBlockId == id ? "已复制" : "复制",
-                        systemImage: copiedBlockId == id ? "checkmark" : "doc.on.doc"
-                    )
+                    Group {
+                        if compact {
+                            Image(systemName: copiedBlockId == id ? "checkmark" : "doc.on.doc")
+                        } else {
+                            Label("复制", systemImage: copiedBlockId == id ? "checkmark" : "doc.on.doc")
+                        }
+                    }
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(copiedBlockId == id ? DSTheme.success : DSTheme.brand)
+                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DSPressableButtonStyle())
+                .accessibilityLabel("复制代码")
+                .accessibilityValue(copiedBlockId == id ? "已复制" : "")
+            }
+        }
+
+        @ViewBuilder
+        func compactCodeToolbar() -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                codeMetadata()
+                HStack {
+                    Spacer(minLength: 0)
+                    codeActions(compact: true)
+                }
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if dynamicType.isAccessibilitySize {
+                compactCodeToolbar()
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        codeMetadata().fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 4)
+                        codeActions(compact: false).fixedSize(horizontal: true, vertical: false)
+                    }
+                    compactCodeToolbar()
+                }
             }
             Divider().opacity(0.45)
             if isWrapped || isDiff {
@@ -948,7 +1018,7 @@ public struct DSMarkdownText: View, Equatable {
                     Text(isExpanded ? "收起代码" : "展开全部 \(lines.count) 行")
                         .dsFont(.captionSemibold)
                         .foregroundStyle(DS.Color.accent)
-                        .frame(maxWidth: .infinity, alignment: .center)
+                        .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .center)
                         .padding(.top, 2)
                 }
                 .buttonStyle(DSPressableButtonStyle())

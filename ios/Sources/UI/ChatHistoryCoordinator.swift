@@ -143,7 +143,27 @@ extension ChatView {
             actionStatus = "输入框已有文字，不会覆盖。"
             return
         }
-        let sessionActs = host.dshToolActivities.filter { $0.sessionId == activeSessionId }
+        guard let message, message.sessionId == activeSessionId,
+              message.role == "assistant" || message.role == "user" else { return }
+        let timeline = currentTimelineSnapshot
+        var entries: [ChatContinuationCheckpoint.Entry] = []
+        entries.reserveCapacity(timeline.rows.count)
+        for row in timeline.rows {
+            switch row {
+            case .message(let item):
+                entries.append(.message(id: item.id, isUser: item.role == "user"))
+            case .tool(let item):
+                entries.append(.tool(id: item.id, turnID: item.turnId))
+            case .toolBurst(let items):
+                entries.append(contentsOf: items.map { .tool(id: $0.id, turnID: $0.turnId) })
+            case .approval:
+                continue
+            }
+        }
+        let toolIDs = ChatContinuationCheckpoint.toolIDs(for: message.id, in: entries)
+        let sessionActs = ChatTimelineOrdering.ordered(timeline.sessionActivities.filter { toolIDs.contains($0.id) }) {
+            .init(id: $0.id, sequence: $0.callSequence ?? $0.sequence, timestamp: $0.timestamp)
+        }
         let completedSteps = sessionActs.filter { $0.phase == "completed" }.suffix(8)
         let failedStep = sessionActs.last { $0.phase == "error" || $0.phase == "failed" }
         var checkpointLines: [String] = []
@@ -157,21 +177,20 @@ extension ChatView {
         }
         if let failedStep {
             let target = failedStep.fileSummary.map { " (\($0))" } ?? ""
-            checkpointLines.append("最后中断步骤：\(failedStep.displayLabel)\(target)")
+            checkpointLines.append("本轮曾失败的步骤（请核实是否已恢复）：\(failedStep.displayLabel)\(target)")
         }
         let checkpointBlock = checkpointLines.isEmpty ? "" : "\n" + checkpointLines.joined(separator: "\n") + "\n"
 
-        if let message, message.role == "assistant" {
+        if message.role == "assistant" {
             let tail = String(message.content.trimmingCharacters(in: .whitespacesAndNewlines).suffix(1200))
             if tail.isEmpty && !message.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                input = "上一轮深度思考达到输出长度上限，未能输出正文或工具调用。请不要再从头重复长篇思考，直接基于已有上下文给出精简答复，或直接执行下一步最关键的单个工具操作。\(checkpointBlock)"
+                input = "上一轮留下了思考内容，但尚未生成正文。请基于已有上下文和已确认的检查点给出精简答复，不要从头重复长篇思考。如需执行工具，请先核实待完成的操作。\(checkpointBlock)"
             } else {
                 let tailSection = tail.isEmpty ? "（上一轮尚未输出正文，请直接从上方检查点继续）" : tail
                 input = "手动续写（新回合，不恢复原执行）。请从最后已确认的检查点继续，不要重复已完成步骤。\(checkpointBlock)已输出片段：\n" + tailSection
                     + "\n请接着回答。如需继续执行工具，请先列出待核实的操作。"
             }
         } else {
-            guard let message, message.role == "user" else { return }
             input = "手动续写（新回合，不恢复原执行）。请核对前一轮的进度并从检查点继续文字回答，不要重复已完成步骤。\(checkpointBlock)原问题：\n" + String(message.content.prefix(1600))
                 + "\n如有工具操作，请先说明其已知结果和仍需确认的事项。"
         }

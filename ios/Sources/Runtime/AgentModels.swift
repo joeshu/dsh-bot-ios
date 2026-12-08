@@ -891,7 +891,16 @@ public final class StreamingTurnState: ObservableObject {
         willSet { if newValue != phase { willMutateState() } }
         didSet {
             if phase != oldValue {
-                lastProgressDate = Date()
+                let now = Date()
+                lastProgressDate = now
+                // A growing argument draft stays in the same preparation phase.
+                if case .preparingTool(let nextTool, _) = phase,
+                   case .preparingTool(let previousTool, _) = oldValue,
+                   nextTool == previousTool {
+                    // Keep the start time of the existing call draft.
+                } else {
+                    phaseStartedAt = now
+                }
                 let cancelling = (phase == .cancelling)
                 if liveMetrics.isCancelling != cancelling { liveMetrics.isCancelling = cancelling }
                 if liveMetrics.phase != phase { liveMetrics.phase = phase }
@@ -915,6 +924,7 @@ public final class StreamingTurnState: ObservableObject {
     public var elapsedSeconds: Int = 0
     /// Updated on every content/reasoning/phase progression without sending objectWillChange.
     public private(set) var lastProgressDate: Date = Date()
+    public private(set) var phaseStartedAt: Date = Date()
     public var startedAt: Date? {
         willSet { if newValue != startedAt { willMutateState() } }
     }
@@ -953,6 +963,7 @@ public final class StreamingTurnState: ObservableObject {
             self.startedAt = now
             self.activeStepStartedAt = now
             self.lastProgressDate = now
+            self.phaseStartedAt = now
             self.recentSteerNote = steerNote
             if self.liveToolSummary != nil { self.liveToolSummary = nil }
             self.liveMetrics.reset()
@@ -988,6 +999,7 @@ public final class StreamingTurnState: ObservableObject {
         let now = Date()
         activeStepStartedAt = now
         lastProgressDate = now
+        phaseStartedAt = now
     }
 
     public func presentationID(for segment: StreamingSegment) -> String {

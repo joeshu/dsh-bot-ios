@@ -167,6 +167,8 @@ public final class LocalAgentHost: ObservableObject {
         var firstTokenMs: Int?
         var lastDraftSavedUptime: TimeInterval = -.infinity
         var lastDraftSavedByteCount: Int = 0
+        var requestedModel: String?
+        var routedModel: String?
         var dispatchStarted = false
         var interruptionRequested = false
         var sentCancellation = false
@@ -207,6 +209,11 @@ public final class LocalAgentHost: ObservableObject {
 
     public func isBotStreaming(_ botId: String) -> Bool {
         activeTurnsBySession.keys.contains { resolveAddress($0)?.botID == botId }
+    }
+
+    func turnModel(for sessionId: String) -> (requested: String?, routed: String?) {
+        let turn = activeTurnsBySession[sessionId]
+        return (turn?.requestedModel, turn?.routedModel)
     }
 
     public func liveStream(for sessionId: String) -> StreamingTurnState {
@@ -2914,6 +2921,7 @@ public final class LocalAgentHost: ObservableObject {
         messagesBySession[targetSessionId, default: []].append(ChatMessageItem(id: turnId, sessionId: targetSessionId, role: "user", content: trimmed))
         persistWorkspace()
         let ctx = ActiveTurnContext(sessionId: targetSessionId, turnId: turnId, effectiveApiBaseURL: effectiveURL, steerNote: nil)
+        ctx.requestedModel = boundRoute?.model ?? model
         activeTurnsBySession[targetSessionId] = ctx
         streamFirstTokenMs = nil
         setStreamError(nil, for: targetSessionId)
@@ -6734,6 +6742,11 @@ public final class LocalAgentHost: ObservableObject {
                       let ctx = self.activeTurnsBySession[sessionId],
                       ctx.turnId == turnId else { continue }
                 switch method {
+                case "chat.modelRouted":
+                    guard let model = params["model"] as? String, !model.isEmpty,
+                          ctx.routedModel != model else { continue }
+                    self.objectWillChange.send()
+                    ctx.routedModel = model
                 case "chat.userCommitted":
                     guard let raw = params["message"] as? [String: Any],
                           raw["sessionId"] as? String == sessionId, raw["role"] as? String == "user",
@@ -6877,16 +6890,9 @@ public final class LocalAgentHost: ObservableObject {
                     // An argument preview is not an executed tool boundary.
                     let draftName = params["toolName"] as? String ?? "工具"
                     let argChars = params["argChars"] as? Int ?? 0
-                    let preview = DSHToolIntent.decode(params["intent"])?.summary
-                        ?? SecretRedactor.redactCommonTokens(String((params["preview"] as? String ?? "").prefix(160))).trimmingCharacters(in: .whitespacesAndNewlines)
                     ctx.streamState.phase = .preparingTool(draftName, argChars)
-                    if !preview.isEmpty {
-                        ctx.streamState.liveToolSummary = "\(draftName): \(preview)"
-                    } else if argChars > 0 {
-                        ctx.streamState.liveToolSummary = "\(draftName) · 已生成 \(argChars) 字参数…"
-                    } else {
-                        ctx.streamState.liveToolSummary = "准备调用 \(draftName)…"
-                    }
+                    let title = DSHToolIntent.decode(params["intent"])?.summary
+                    if ctx.streamState.liveToolSummary != title { ctx.streamState.liveToolSummary = title }
                 case "chat.done":
                     if let sequence = params["durableThrough"] as? Int, sequence >= 0 {
                         ctx.durability.acknowledge(through: sequence)

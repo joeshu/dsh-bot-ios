@@ -446,6 +446,7 @@ public struct DSHToolBurstCard: View, Equatable {
         lhs.activities == rhs.activities
             && lhs.approvalSummaries == rhs.approvalSummaries
             && lhs.compact == rhs.compact
+            && lhs.focusedToolRowID == rhs.focusedToolRowID
     }
 
     let activities: [DSHToolActivity]
@@ -453,6 +454,7 @@ public struct DSHToolBurstCard: View, Equatable {
     let onViewFull: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
     let compact: Bool
+    let focusedToolRowID: String?
     private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPresentationSession) private var session
@@ -465,13 +467,16 @@ public struct DSHToolBurstCard: View, Equatable {
         approvalSummaries: [String: String] = [:],
         onViewFull: @escaping (DSHToolActivity) -> Void,
         onOpenFile: ((String) -> Void)? = nil,
-        compact: Bool = true
+        compact: Bool = true,
+        focusedToolRowID: String? = nil
     ) {
         self.activities = activities
         self.approvalSummaries = approvalSummaries
         self.onViewFull = onViewFull
         self.onOpenFile = onOpenFile
         self.compact = compact
+        self.focusedToolRowID = focusedToolRowID
+        _isExpanded = State(initialValue: focusedToolRowID != nil)
         self.burstStats = Self.computeBurstStats(activities)
     }
 
@@ -579,59 +584,27 @@ public struct DSHToolBurstCard: View, Equatable {
         let id: String
         let icon: String
         let title: String
-        let repeatCount: Int
-        let duration: String?
         let isFailed: Bool
         let isRunning: Bool
-        let errorSnippet: String?
     }
 
-    private var collapsedPreviewSteps: (items: [CollapsedPreviewStep], omittedCount: Int) {
-        var grouped: [(step: DSHToolActivity, title: String, icon: String, repeatCount: Int, totalMs: Int, isFailed: Bool, isRunning: Bool, err: String?)] = []
-        for item in activities {
-            let pres = ToolIntentPresenter.present(item)
-            let isFailed = item.phase == "failed"
-            let isRunning = item.phase == "started"
-            let err = isFailed ? (pres.errorSnippet ?? ToolCardPreviewSummary.result(item)) : nil
-            if let lastIdx = grouped.indices.last,
-               grouped[lastIdx].title == pres.title,
-               grouped[lastIdx].isFailed == isFailed,
-               grouped[lastIdx].isRunning == isRunning {
-                grouped[lastIdx].repeatCount += 1
-                grouped[lastIdx].totalMs += max(0, item.durationMs ?? 0)
-            } else {
-                grouped.append((item, pres.title, isFailed ? "exclamationmark.circle.fill" : pres.icon, 1, max(0, item.durationMs ?? 0), isFailed, isRunning, err))
-            }
-        }
-        func makeItem(_ g: (step: DSHToolActivity, title: String, icon: String, repeatCount: Int, totalMs: Int, isFailed: Bool, isRunning: Bool, err: String?)) -> CollapsedPreviewStep {
-            CollapsedPreviewStep(
-                id: g.step.id,
-                icon: g.icon,
-                title: g.title,
-                repeatCount: g.repeatCount,
-                duration: g.totalMs > 0 ? ToolIntentPresenter.formatCompactDuration(ms: g.totalMs) : nil,
-                isFailed: g.isFailed,
-                isRunning: g.isRunning,
-                errorSnippet: g.err
+    private var collapsedPreviewSteps: [CollapsedPreviewStep] {
+        // A finished burst is a receipt, not another expanded transcript.
+        // Keep the user's attention on the reply; all purposes and results
+        // remain available from the header disclosure.
+        guard !allCompleted else { return [] }
+        let failedID = activities.last(where: { $0.phase == "failed" })?.id
+        let runningID = runningActivity?.id
+        return activities.filter { $0.id == failedID || $0.id == runningID }.map { item in
+            let intent = ToolIntentPresenter.present(item)
+            return CollapsedPreviewStep(
+                id: item.id,
+                icon: item.phase == "failed" ? "exclamationmark.circle.fill" : intent.icon,
+                title: intent.title,
+                isFailed: item.phase == "failed",
+                isRunning: item.phase == "started"
             )
         }
-        if grouped.count <= 3 {
-            return (grouped.map(makeItem), 0)
-        }
-        if failedCount > 0 || runningActivity != nil {
-            let priority = grouped.filter { $0.isFailed || $0.isRunning }
-            var selected = Array(priority.prefix(2))
-            if selected.count < 3 {
-                for g in grouped where !selected.contains(where: { $0.step.id == g.step.id }) {
-                    selected.append(g)
-                    if selected.count == 3 { break }
-                }
-            }
-            let omitted = max(0, grouped.count - selected.count)
-            return (selected.map(makeItem), omitted)
-        }
-        let chosen = [grouped[0], grouped[1], grouped[grouped.count - 1]]
-        return (chosen.map(makeItem), grouped.count - 3)
     }
 
     private var recentActionSteps: [DSHToolActivity] {
@@ -659,33 +632,11 @@ public struct DSHToolBurstCard: View, Equatable {
     private var compactBurstTitle: String {
         if runningActivity != nil { return "正在执行 · 第 \(activities.count) 步" }
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
-        if isExpanded { return "\(activities.count) 项工具操作 · 点击收起" }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if summary.contains("展开查看各步用途") {
             return "\(activities.count) 项工具操作"
         }
         return summary
-    }
-
-    private var compactToolSummary: String {
-        ToolIntentPresenter.groupSummary(activities)
-    }
-
-    private var compactBurstSubtitle: String? {
-        if let failed = activities.last(where: { $0.phase == "failed" }) {
-            let title = ToolIntentPresenter.present(failed).title
-            if let err = ToolCardPreviewSummary.result(failed), !err.isEmpty {
-                return "失败：\(title) · \(err)"
-            }
-            return "失败：\(title)"
-        }
-        let summary = compactToolSummary
-        if !summary.isEmpty && !summary.contains("展开查看各步用途") && summary != compactBurstTitle {
-            return summary
-        }
-        let pills = localizedToolPills.prefix(3).map { $0.count > 1 ? "\($0.label) ×\($0.count)" : $0.label }
-        guard !pills.isEmpty else { return nil }
-        return pills.joined(separator: " · ")
     }
 
     private var statusTint: Color {
@@ -714,7 +665,7 @@ public struct DSHToolBurstCard: View, Equatable {
 
             Text(compactBurstTitle)
                 .font(DS.Font.intentTitle)
-                .foregroundStyle(DS.Color.inkPrimary)
+                .foregroundStyle(runningActivity == nil ? DS.Color.inkSecondary : DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
         }
     }
@@ -736,23 +687,30 @@ public struct DSHToolBurstCard: View, Equatable {
                 }
             }
         }
-        .padding(.leading, 18)
+        .padding(.leading, 28)
+        .padding(.bottom, 4)
     }
 
     private var previewRailColor: Color {
-        if failedCount > 0 { return DS.Color.statusDanger.opacity(0.45) }
-        if runningActivity != nil { return DS.Color.statusRunning.opacity(0.45) }
+        if failedCount > 0 { return DS.Color.statusWarning.opacity(0.28) }
+        if runningActivity != nil { return DS.Color.statusRunning.opacity(0.28) }
         return DS.Color.hairline
     }
 
     private var compactHeaderTrailing: some View {
-        HStack(spacing: 4) {
-            if !allCompleted && !outcomeSummary.isEmpty {
-                Text(outcomeSummary)
-                    .font(.caption2.weight(.semibold))
+        HStack(spacing: 6) {
+            if failedCount > 0 {
+                Text("\(failedCount) 项失败")
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(statusTint)
                     .lineLimit(1)
-            } else if allCompleted, !dynamicType.isAccessibilitySize, let diff = burstDiffCounts {
+            } else if !allCompleted && !outcomeSummary.isEmpty {
+                Text(outcomeSummary)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(statusTint)
+                    .lineLimit(1)
+            }
+            if isExpanded, allCompleted, !dynamicType.isAccessibilitySize, let diff = burstDiffCounts {
                 HStack(spacing: 3) {
                     if diff.added > 0 {
                         Text("+\(diff.added)")
@@ -760,21 +718,22 @@ public struct DSHToolBurstCard: View, Equatable {
                             .foregroundStyle(DS.Color.statusSuccess)
                     }
                     if diff.removed > 0 {
-                        Text("-\(diff.removed)")
+                        Text("−\(diff.removed)")
                             .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.statusDanger)
                     }
                 }
             }
-            if let duration = totalDurationLabel {
-                Text(duration.replacingOccurrences(of: "累计 ", with: ""))
+            if (isExpanded || (allCompleted && activities.contains { ($0.durationMs ?? 0) >= 1_000 })),
+               let duration = totalDurationLabel {
+                Text(duration)
                     .font(DS.Font.metaMono)
                     .foregroundStyle(DS.Color.inkTertiary)
                     .lineLimit(1)
             }
             if allCompleted {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11))
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(DS.Color.statusSuccess)
                     .accessibilityHidden(true)
             }
@@ -815,7 +774,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {
                         compactHeader
-                        if !isExpanded && !localizedToolPills.isEmpty {
+                        if !isExpanded && allCompleted && !localizedToolPills.isEmpty {
                             compactCategoryStrip
                         }
                     } else {
@@ -903,7 +862,7 @@ public struct DSHToolBurstCard: View, Equatable {
                         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                     }
 
-                    if compact && !isExpanded && !preview.items.isEmpty {
+                    if compact && !isExpanded && !preview.isEmpty {
                         HStack(alignment: .top, spacing: 8) {
                             RoundedRectangle(cornerRadius: 1, style: .continuous)
                                 .fill(previewRailColor)
@@ -912,62 +871,35 @@ public struct DSHToolBurstCard: View, Equatable {
                                 .padding(.vertical, 2)
                                 .accessibilityHidden(true)
 
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(preview.items) { step in
-                                    VStack(alignment: .leading, spacing: 1.5) {
-                                        HStack(spacing: 5) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(preview) { step in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(alignment: .firstTextBaseline, spacing: 6) {
                                             Image(systemName: step.icon)
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isRunning ? DS.Color.statusRunning : DS.Color.inkTertiary))
+                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : DS.Color.statusRunning)
                                                 .frame(width: 12)
                                             Text(step.title)
                                                 .dsFont(.captionRegular)
-                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isRunning ? DS.Color.inkPrimary : DS.Color.inkSecondary))
-                                                .lineLimit(1)
-                                                .truncationMode(.tail)
-                                            if step.repeatCount > 1 {
-                                                Text("×\(step.repeatCount)")
-                                                    .dsFont(.microBadge)
-                                                    .foregroundStyle(DS.Color.inkTertiary)
-                                            }
-                                            Spacer(minLength: 4)
+                                                .foregroundStyle(DS.Color.inkSecondary)
+                                                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
                                             if step.isRunning, let running = runningActivity {
                                                 ToolElapsedLabel(startedAt: running.startedAt ?? running.timestamp)
-                                                    .font(DS.Font.metaMono)
-                                                    .foregroundStyle(DS.Color.statusRunning)
-                                            } else if let dur = step.duration {
-                                                Text(dur)
-                                                    .font(DS.Font.metaMono)
-                                                    .foregroundStyle(DS.Color.inkTertiary)
                                             }
                                         }
-                                        if step.isFailed, let err = step.errorSnippet, !err.isEmpty {
-                                            Text("↳ \(err)")
+                                        if step.isFailed {
+                                            Text("执行失败 · 展开查看原因与结果")
                                                 .dsFont(.navMeta)
-                                                .foregroundStyle(DS.Color.statusDanger)
-                                                .lineLimit(1)
-                                                .truncationMode(.tail)
-                                                .padding(.leading, 17)
+                                                .foregroundStyle(DS.Color.inkTertiary)
+                                                .padding(.leading, 18)
                                         }
                                     }
-                                }
-                                if preview.omittedCount > 0 {
-                                    Text("… 另有 \(preview.omittedCount) 步操作")
-                                        .dsFont(.navMeta)
-                                        .foregroundStyle(DS.Color.inkTertiary)
-                                        .padding(.leading, 17)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.bottom, 4)
-                    } else if compact && !isExpanded && recentActionSteps.isEmpty, let subtitle = compactBurstSubtitle {
-                        Text(subtitle)
-                            .dsFont(.captionRegular)
-                            .foregroundStyle(failedCount > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.leading, 26)
+                        .padding(.bottom, 5)
                     }
 
                     if !compact {
@@ -1015,7 +947,7 @@ public struct DSHToolBurstCard: View, Equatable {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: DS.Space.xxs) {
-                        ForEach(Array(activities.prefix(visibleActivityCount))) { activity in
+                        ForEach(visibleActivities) { activity in
                             ChatTimelineProcessTool(
                                 activity: activity,
                                 approval: approvalSummaries[activity.id],
@@ -1027,6 +959,13 @@ public struct DSHToolBurstCard: View, Equatable {
                                 }
                             )
                             .equatable()
+                            .background {
+                                if focusedToolRowID == "tool-\(activity.id)" {
+                                    RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous)
+                                        .fill(DS.Color.accentSoft)
+                                }
+                            }
+                            .id("burst-item-\(activity.id)")
                         }
                         if visibleActivityCount < activities.count {
                             Button("再显示 \(min(12, activities.count - visibleActivityCount)) 项工具") {
@@ -1043,12 +982,23 @@ public struct DSHToolBurstCard: View, Equatable {
         }
         .padding(.horizontal, compact ? DS.Space.sm : 12)
         .padding(.vertical, compact ? DS.Space.xxs : 10)
-        .background(DS.Color.surfaceElevated.opacity(0.55))
+        .background(allCompleted ? DS.Color.surface.opacity(0.45) : DS.Color.surfaceElevated)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.34) : DS.Color.hairline, lineWidth: DS.Border.hairline)
+                .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.22) : DS.Color.hairline, lineWidth: DS.Border.hairline)
         )
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+        .onChange(of: focusedToolRowID) { id in
+            if id != nil { isExpanded = true }
+        }
+    }
+
+    private var visibleActivities: [DSHToolActivity] {
+        let prefix = activities.prefix(visibleActivityCount)
+        guard let focusedToolRowID,
+              let activity = activities.dropFirst(visibleActivityCount).first(where: { "tool-\($0.id)" == focusedToolRowID })
+        else { return Array(prefix) }
+        return Array(prefix) + [activity]
     }
 }
 

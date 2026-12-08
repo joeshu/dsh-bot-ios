@@ -115,6 +115,10 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID,arch=arm64" \
             -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/ChatDesignTests.xcresult" \
             -only-testing:DSBotStandaloneTests/ChatPresentationContinuityTests \
+            -only-testing:DSBotStandaloneTests/ChatContinuationCheckpointTests \
+            -only-testing:DSBotStandaloneTests/ChatMessageRecoveryPresentationTests \
+            -only-testing:DSBotStandaloneTests/ChatThinkingPresentationTests \
+            -only-testing:DSBotStandaloneTests/ChatStreamStatusPresentationTests \
             -only-testing:DSBotStandaloneTests/ChatLayoutSnapshotsTests \
             -only-testing:DSBotStandaloneTests/ComposerElevationIdentityTests \
             -only-testing:DSBotStandaloneTests/ProviderMutationFailureTests \
