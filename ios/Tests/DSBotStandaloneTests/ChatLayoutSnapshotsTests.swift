@@ -137,7 +137,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
             let content = AnyView(ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.sm) {
                     ChatThinkingDisclosure(content: "**Step 1** — restrict redirect targets in HttpPool for segment fetches to allowlisted domains.", presentationID: "snap-think", isComplete: false, durationSeconds: 18, isCurrentTurn: true)
-                    ChatParallelToolClusterView(activities: [read1, read2, edit], sessionID: "snap", isCurrentTurn: true, onOpen: { _ in }, onOpenFile: { _ in })
+                    ChatParallelToolClusterView(activities: [read1, read2, edit], sessionID: "snap", isCurrentTurn: true, focusedToolRowID: nil, onOpen: { _ in }, onOpenFile: { _ in })
                     DSMarkdownText("文件已完整读完（2190 行），已完成基线验证并修复 `_build_danmaku_context`。")
                 }
                 .padding(.horizontal, DS.Space.md)
@@ -169,7 +169,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
                             "核查 `_bg_resign` 的异常记录与恢复路径。",
                         ][group])
                         DSHToolBurstCard(
-                            activities: screenshotToolGroup(session: session, group: group),
+                            activities: self.screenshotToolGroup(session: session, group: group),
                             onViewFull: { _ in }, compact: true
                         )
                     }
