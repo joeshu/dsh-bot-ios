@@ -87,23 +87,34 @@ extension ChatView {
             await Task.yield()
             guard activeSessionId == session, !isLocked, !followsLiveOutput,
                   selectedTimelineStepID == partID else { return }
-            proxy.scrollTo(partID, anchor: .center)
+            let anchor = partID.hasPrefix("tool-") ? "burst-item-" + String(partID.dropFirst(5)) : partID
+            proxy.scrollTo(anchor, anchor: .center)
         }
     }
 
     @ViewBuilder
     func jumpToLatestRow(proxy: ScrollViewProxy) -> some View {
-        let isAwayFromBottom = bottomDistance.map { $0 >= 36 } ?? true
+        let isAwayFromBottom = bottomDistance.map { $0 >= 36 } ?? false
         if !followsLiveOutput && (isAwayFromBottom || newProgressWhileReading)
             && (!sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId)) {
             Button {
                 DSHaptics.impact(.soft)
                 cancelHeadingScroll()
                 activeSectionTitle = ""
+                isLocatingStep = false
+                selectedTimelineStepID = nil
+                offsetRestoration = nil
+                pendingSearchMessageID = nil
+                pendingReaderMessageID = nil
+                restoringReaderPosition = false
+                pendingFollowResume?.cancel()
+                pendingFollowResume = nil
+                pendingTailScroll?.cancel()
+                pendingTailScroll = nil
                 followsLiveOutput = true
-                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
-                    proxy.scrollTo("chat_bottom", anchor: .bottom)
-                }
+                // Removing the dock changes the viewport. Scroll after layout
+                // and honor the explicit tap even during scroll deceleration.
+                requestTailScroll(using: proxy, userInitiated: true)
             } label: {
                 let streaming = host.isSessionStreaming(activeSessionId)
                 HStack(spacing: DS.Space.xs) {
@@ -113,27 +124,28 @@ extension ChatView {
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                     }
-                    Label(newProgressWhileReading ? "有新进展 · 回到最新"
+                    Label(newProgressWhileReading ? "有新进展 · 继续跟随"
                           : streaming ? "回到生成中" : "回到最新",
                           systemImage: "arrow.down")
                 }
                 .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
                 .padding(.horizontal, DS.Space.s12)
-                .frame(minHeight: 34)
-                .dsLiquidGlass(in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
+                .frame(minHeight: DS.Space.minTap)
+                .background(DS.Color.accentSoft, in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.12), lineWidth: DS.Border.hairline))
                 .contentShape(Capsule())
             }
             .buttonStyle(DSPressableButtonStyle())
             .accessibilityHint("跳到底部并继续跟随新回复")
-            .dsElevation(.floating)
-            .padding(.bottom, 6)
-            .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
+            .padding(.vertical, DS.Space.xs)
+            .frame(maxWidth: .infinity)
+            .background(DS.Color.canvas)
+            .transition(.opacity)
         }
     }
 
-    func requestTailScroll(using proxy: ScrollViewProxy, streaming: Bool = false) {
+    func requestTailScroll(using proxy: ScrollViewProxy, streaming: Bool = false, userInitiated: Bool = false) {
         guard followsLiveOutput, pendingSearchMessageID == nil, pendingReaderMessageID == nil else { return }
         if streaming, let distance = bottomDistance, distance <= 4 { return }
         // Coalesce messages, tool receipts, questions and streaming deltas within a frame.
@@ -146,7 +158,7 @@ extension ChatView {
             guard !Task.isCancelled else { return }
             pendingTailScroll = nil
             guard activeSessionId == session, followsLiveOutput, !isLocked,
-                  !scrollPosition.isUserInteracting,
+                  userInitiated || !scrollPosition.isUserInteracting,
                   pendingSearchMessageID == nil, pendingReaderMessageID == nil,
                   !restoringReaderPosition else { return }
             if streaming, let distance = bottomDistance, distance <= 4 { return }

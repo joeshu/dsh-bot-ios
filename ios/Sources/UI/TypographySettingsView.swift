@@ -126,7 +126,7 @@ public final class DSTypographySettings: ObservableObject {
 
     public func headingFont(level: Int) -> Font {
         let delta: Double = level <= 1 ? 2.0 : (level == 2 ? 0.75 : 0.0)
-        return .system(size: scaledPointSize(min(headingSize, chatBodySize + 1) + min(delta, 1), for: .body), weight: level <= 2 ? .semibold : .medium, design: fontDesign.swiftUIDesign)
+        return .system(size: scaledPointSize(min(headingSize, chatBodySize + 1) + min(delta, 1), for: .body), weight: level <= 2 ? .bold : .semibold, design: fontDesign.swiftUIDesign)
     }
 
     public var metaCaptionFont: Font {

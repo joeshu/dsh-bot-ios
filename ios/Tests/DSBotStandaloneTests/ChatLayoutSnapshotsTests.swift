@@ -147,6 +147,262 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         }
     }
 
+    /// These fixtures exercise the real compact tool cards without starting a runtime.
+    /// Full ChatView scroll/dock geometry still needs a populated device session.
+    @MainActor
+    func testToolDenseConversationScreenshotScenarios() async throws {
+        let cases: [(CGFloat, ColorScheme, DynamicTypeSize, String)] = [
+            (390, .light, .large, "390-light"),
+            (320, .dark, .large, "320-dark"),
+            (320, .light, .accessibility2, "320-AX2"),
+        ]
+        for (width, appearance, size, suffix) in cases {
+            let session = "dense-screenshot-" + suffix
+            let content = AnyView(ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ChatAssistantIdentity(name: "Chief", timestamp: nil)
+                    ForEach(0..<4) { group in
+                        DSMarkdownText([
+                            "确认缓存读取逻辑，然后修复容量控制。",
+                            "将 `warm_channels` 改为并发预热。",
+                            "关闭服务时释放 `server_close()` 的套接字。",
+                            "核查 `_bg_resign` 的异常记录与恢复路径。",
+                        ][group])
+                        DSHToolBurstCard(
+                            activities: screenshotToolGroup(session: session, group: group),
+                            onViewFull: { _ in }, compact: true
+                        )
+                    }
+                    DSMarkdownText("四处修改已完成。接下来验证 `fetch_stream` 的 `Accept-Encoding: identity` 分支。")
+                }
+                .padding(16)
+            }
+            .background(DS.Color.canvas)
+            .environment(\.chatPresentationSession, session))
+            try await capture(content, name: "dense-tools-" + suffix,
+                              width: width, appearance: appearance, typeSize: size)
+        }
+    }
+
+    @MainActor
+    func testCompletedToolBurstKeepsReadingSpace() {
+        let session = "compact-success-measurement"
+        let root = DSHToolBurstCard(activities: screenshotToolGroup(session: session, group: 0),
+                                   onViewFull: { _ in }, compact: true)
+            .environment(\.chatPresentationSession, session)
+            .environment(\.dynamicTypeSize, .large)
+            .environment(\.colorScheme, .light)
+        let controller = UIHostingController(rootView: root)
+        let fit = controller.sizeThatFits(in: CGSize(width: 390, height: 10_000))
+        XCTAssertTrue(fit.height.isFinite)
+        XCTAssertGreaterThanOrEqual(fit.height, 44, "Collapsed cards must remain easy to open")
+        XCTAssertLessThan(fit.height, 120, "A successful burst must leave space for the assistant's answer")
+        XCTAssertLessThanOrEqual(fit.width, 391)
+    }
+
+    @MainActor
+    func testFailureAndContinuationChronologyScreenshotScenarios() async throws {
+        for appearance in [ColorScheme.light, .dark] {
+            let suffix = appearance == .light ? "light" : "dark"
+            let session = "retry-screenshot-" + suffix
+            let failed = screenshotTool(session: session, id: "failed", sequence: 2,
+                                        tool: "run_code", phase: "failed",
+                                        purpose: "运行 selftest，核查版本号与全部断言",
+                                        result: "Tool failed: IPC error (-32000): Traceback (most recent call last):\nNameError: name '__file__' is not defined")
+            let compiled = screenshotTool(session: session, id: "compiled", sequence: 1,
+                                          tool: "run_code", phase: "completed",
+                                          purpose: "编译验证修改后的文件", result: "PASS")
+            let resumed = screenshotTool(session: session, id: "resumed", sequence: 4,
+                                        tool: "run_code", phase: "started",
+                                        purpose: "使用 runpy.run_path 以 __main__ 身份继续自检", result: "")
+            let content = AnyView(ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ChatAssistantIdentity(name: "Chief", timestamp: nil)
+                    DSMarkdownText("语法检查已通过，正在运行内置自检。")
+                    DSHToolBurstCard(activities: [compiled, failed], onViewFull: { _ in }, compact: true)
+                    // Historical retry metadata is synthetic; it does not assert that a retry succeeded.
+                    Label("已重试本步", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                        .foregroundStyle(DS.Color.inkTertiary)
+                    HStack {
+                        Spacer()
+                        Text("继续")
+                            .font(.body)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(DS.Color.accentSoft, in: RoundedRectangle(cornerRadius: 18))
+                    }
+                    DSMarkdownText("从已确认的编译结果继续，调整自检入口。")
+                    ChatTimelineProcessTool(activity: resumed, approval: nil, sessionID: session,
+                                            isCurrentTurn: true, onOpen: {}, onOpenFile: nil)
+                }
+                .padding(16)
+            }
+            .background(DS.Color.canvas)
+            .environment(\.chatPresentationSession, session))
+            try await capture(content, name: "failure-continue-320-" + suffix,
+                              width: 320, appearance: appearance, typeSize: .large)
+            try await capture(content, name: "failure-continue-390-AX2-" + suffix,
+                              width: 390, appearance: appearance, typeSize: .accessibility2)
+        }
+    }
+
+    private func screenshotToolGroup(session: String, group: Int) -> [DSHToolActivity] {
+        (0..<3).map { index in
+            screenshotTool(session: session, id: "group-\(group)-\(index)",
+                           sequence: group * 4 + index + 1,
+                           tool: index == 2 ? "workspace_edit" : "workspace_read", phase: "completed",
+                           purpose: index == 2 ? "更新实现并保留现有检查点" : "读取并核查当前实现", result: "ok")
+        }
+    }
+
+    private func screenshotTool(session: String, id: String, sequence: Int,
+                                tool: String, phase: String, purpose: String,
+                                result: String) -> DSHToolActivity {
+        let arguments = try! JSONSerialization.data(withJSONObject: [
+            "purpose": purpose,
+            "path": "files/migu_live_stream_session_recovery.py",
+        ], options: [.sortedKeys])
+        return DSHToolActivity(id: id, callId: "call-" + id, sessionId: session, turnId: "turn-" + session,
+                               toolName: tool, phase: phase, arguments: String(decoding: arguments, as: UTF8.self),
+                               result: result, fileSummary: "files/migu_live_stream_session_recovery.py",
+                               timestamp: phase == "started" ? Date() : Date(timeIntervalSince1970: 1_700_000_000 + Double(sequence)),
+                               sequence: sequence, durationMs: phase == "started" ? nil : 240)
+    }
+
+    @MainActor
+    func testExpandedSixtyThousandCharacterThoughtKeepsBoundedTranscriptHeight() {
+        let session = "long-thinking-height-" + UUID().uuidString
+        defer { ChatPresentationState.shared.remove(session: session) }
+        let source = String(repeating: "核查状态。", count: 12_000)
+        XCTAssertGreaterThan(source.count, 50_000)
+        for complete in [false, true] {
+            let item = complete ? "completed" : "live"
+            ChatPresentationState.shared.setExpanded(true, session: session, item: item)
+            let root = ChatThinkingDisclosure(content: source, presentationID: item,
+                                               isComplete: complete, isCurrentTurn: true)
+                .environment(\.chatPresentationSession, session)
+                .environment(\.dynamicTypeSize, .large)
+            let controller = UIHostingController(rootView: root)
+            for width in [CGFloat(320), CGFloat(390)] {
+                let fit = controller.sizeThatFits(in: CGSize(width: width, height: 10_000))
+                XCTAssertTrue(fit.height.isFinite)
+                XCTAssertLessThanOrEqual(fit.width, width + 1)
+                XCTAssertLessThan(fit.height, 360, "Full thought text belongs in the reader, not in the transcript")
+            }
+        }
+    }
+
+    @MainActor
+    func testLongThinkingAndHistoricalFailureScreenshotScenarios() async throws {
+        let source = String(repeating: "核查状态。", count: 12_000) + "接着核查剩余分支。"
+        for appearance in [ColorScheme.light, .dark] {
+            for size in [DynamicTypeSize.large, .accessibility2] {
+                let suffix = "\(appearance == .light ? "light" : "dark")-\(size == .large ? "standard" : "AX2")"
+                let session = "long-thought-screenshot-" + suffix
+                let item = "long-thought"
+                ChatPresentationState.shared.setExpanded(true, session: session, item: item)
+                defer { ChatPresentationState.shared.remove(session: session) }
+                let failed = historicalFailureForScreenshot(session: session)
+                let running = screenshotTool(session: session, id: "latest-check", sequence: 5,
+                                             tool: "run_code", phase: "started",
+                                             purpose: "从已通过的编译检查点继续验证 selftest", result: "")
+                let content = AnyView(ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ChatAssistantIdentity(name: "Chief", timestamp: nil)
+                        ChatTimelineProcessTool(activity: failed, approval: nil, sessionID: session,
+                                                isCurrentTurn: false, onOpen: {}, onOpenFile: nil)
+                        DSMarkdownText("保留上一步的失败记录，从已确认的检查点继续。")
+                        ChatThinkingDisclosure(content: source, presentationID: item,
+                                               isComplete: false, isCurrentTurn: true,
+                                               contentByteCount: source.utf8.count,
+                                               contentCharacterCount: source.count)
+                        ChatTimelineProcessTool(activity: running, approval: nil, sessionID: session,
+                                                isCurrentTurn: true, onOpen: {}, onOpenFile: nil)
+                    }
+                    .padding(16)
+                }
+                .environment(\.chatPresentationSession, session)
+                .background(DS.Color.canvas))
+                try await capture(content, name: "long-thinking-historical-failure-320-" + suffix,
+                                  width: 320, appearance: appearance, typeSize: size)
+            }
+        }
+    }
+
+    @MainActor
+    func testHistoricalFailureDoesNotExpandHugeIPCOutputInTranscript() {
+        let session = "historical-failure-height-" + UUID().uuidString
+        defer { ChatPresentationState.shared.remove(session: session) }
+        let root = ChatTimelineProcessTool(activity: historicalFailureForScreenshot(session: session),
+                                          approval: nil, sessionID: session, isCurrentTurn: false,
+                                          onOpen: {}, onOpenFile: nil)
+            .environment(\.chatPresentationSession, session)
+            .environment(\.dynamicTypeSize, .large)
+        let controller = UIHostingController(rootView: root)
+        let fit = controller.sizeThatFits(in: CGSize(width: 390, height: 10_000))
+        XCTAssertTrue(fit.height.isFinite)
+        XCTAssertLessThan(fit.height, 140, "Historical failure details must stay behind their disclosure")
+        XCTAssertLessThanOrEqual(fit.width, 391)
+    }
+
+    @MainActor
+    func testGeneratingOpenCodeFenceScreenshotScenarios() async throws {
+        let stream = StreamingTurnState()
+        stream.begin(sessionId: "open-fence-screenshot", turnId: "long-code-turn")
+        stream.appendContent("正在整理验证脚本：\n\n```python\n"
+            + String(repeating: "def verify_stream_checkpoint_continuity(): return True\n", count: 1_000))
+        stream.phase = .generating
+        let row = StreamingTurnRow(botName: "Chief", liveStream: stream, onStreamGrowth: {})
+        for appearance in [ColorScheme.light, .dark] {
+            let content = AnyView(ScrollView { row.padding(16) }.background(DS.Color.canvas))
+            try await capture(content, name: "generating-open-fence-320-\(appearance == .light ? "light" : "dark")",
+                              width: 320, appearance: appearance, typeSize: .large)
+        }
+    }
+
+    private func historicalFailureForScreenshot(session: String) -> DSHToolActivity {
+        screenshotTool(session: session, id: "historical-failure", sequence: 1,
+                       tool: "run_code", phase: "failed",
+                       purpose: "以 __main__ 身份运行 selftest，核对全部断言",
+                       result: "Tool failed: IPC error (-32000): Traceback (most recent call last):\n"
+                           + String(repeating: "  File \"migu_live_stream_session_recovery.py\", line 980, in selftest\nAssertionError: selftest failed\n", count: 400))
+    }
+
+    @MainActor
+    func testReadingLayoutWithStepNavigationAndResultsTable() async throws {
+        let session = "reading-layout"
+        let tools = screenshotToolGroup(session: session, group: 0)
+        let markdown = """
+        ## 验证结果
+
+        完成 **3 项检查**，其中一项需要后续复核。
+
+        | 检查项 | 结果 | 备注 |
+        | --- | --- | --- |
+        | 编译 | 通过 | 修改后的文件无语法错误 |
+        | 会话恢复与流式刷新 | 待复核 | 在开启辅助字号时核对步骤定位 |
+        | 文件读取 | 通过 | 已读取 1,190 行 |
+        """
+        let content = AnyView(VStack(spacing: 8) {
+            ChatTimelineNavigator(position: 3, count: 12, title: "检查会话恢复与流式刷新",
+                                  onStep: { _ in }, onOpenTrajectory: {}, onDismiss: {})
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ChatThinkingDisclosure(content: "先检查编译结果，再确认需要复核的项目。", presentationID: session)
+                    DSHToolBurstCard(activities: tools, onViewFull: { _ in }, focusedToolRowID: "tool-\(tools[1].id)")
+                    DSMarkdownText(markdown)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(DS.Color.canvas)
+        .environment(\.chatPresentationSession, session))
+        try await capture(content, name: "reading-results-390-light", width: 390, appearance: .light, typeSize: .large)
+        try await capture(content, name: "reading-results-320-dark-AX2", width: 320, appearance: .dark, typeSize: .accessibility2)
+    }
+
     @MainActor
     func testBottomApprovalDockSnapshots() async throws {
         let approval = PendingApproval(

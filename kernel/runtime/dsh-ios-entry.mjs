@@ -3745,6 +3745,7 @@ async function startTurn(params, preparation) {
     clearRedteamApprovalGrants(id)
     throw error
   }
+  rpc.notify('chat.modelRouted', { sessionId: botId, turnId, model: dshModel })
   void (async () => {
     let status = 'completed'
     let error

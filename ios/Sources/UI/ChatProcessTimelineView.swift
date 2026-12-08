@@ -56,7 +56,7 @@ struct ChatProcessEntry: Identifiable {
         return Self(
             id: "tool-" + activity.id,
             targetID: target ?? "tool-" + activity.id,
-            partID: nil,
+            partID: target == nil ? nil : "tool-" + activity.id,
             kind: .tool,
             title: intent.title,
             preview: [intent.outcomeSummary, intent.errorSnippet ?? intent.operation].compactMap { $0 }.joined(separator: " · "),

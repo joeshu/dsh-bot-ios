@@ -7,12 +7,15 @@ enum StreamingMarkdownPresentation {
         let body: String
         let hasOmittedPrefix: Bool
         let startLine: Int
+        let hasExactLineNumbers: Bool
 
-        init(language: String, body: String, hasOmittedPrefix: Bool = false, startLine: Int = 1) {
+        init(language: String, body: String, hasOmittedPrefix: Bool = false, startLine: Int = 1,
+             hasExactLineNumbers: Bool = true) {
             self.language = language
             self.body = body
             self.hasOmittedPrefix = hasOmittedPrefix
             self.startLine = startLine
+            self.hasExactLineNumbers = hasExactLineNumbers
         }
     }
 
@@ -44,7 +47,8 @@ enum StreamingMarkdownPresentation {
                             language: String(hint.prefix(24)),
                             body: preview.body,
                             hasOmittedPrefix: preview.hasOmittedPrefix,
-                            startLine: preview.startLine
+                            startLine: preview.startLine,
+                            hasExactLineNumbers: preview.hasExactLineNumbers
                         ))
                     }
                 }
@@ -56,7 +60,52 @@ enum StreamingMarkdownPresentation {
         return text.utf8.count <= maxInlineParseBytes ? .inline(text) : .plain(text)
     }
 
-    private static func boundedCodePreview(_ body: Substring) -> (body: String, hasOmittedPrefix: Bool, startLine: Int) {
+    /// Called on explicit copy, independently of the bounded live preview. Keep
+    /// every code byte, including indentation and line endings before a closing
+    /// fence; a shorter fence or one with trailing content is still code.
+    static func fullCodeBody(in text: String) -> String? {
+        func line(in source: Substring) -> (body: Substring, next: String.Index?) {
+            let scalars = source.unicodeScalars
+            guard let end = scalars.firstIndex(where: { $0.value == 10 || $0.value == 13 }) else {
+                return (source, nil)
+            }
+            var next = scalars.index(after: end)
+            if scalars[end].value == 13, next < scalars.endIndex, scalars[next].value == 10 {
+                next = scalars.index(after: next)
+            }
+            return (source[..<end], next)
+        }
+
+        let opening = line(in: text[...])
+        let indentation = opening.body.prefix(while: { $0 == " " }).count
+        guard indentation <= 3 else { return nil }
+        let header = opening.body.dropFirst(indentation)
+        guard let marker = header.first, marker == "`" || marker == "~" else { return nil }
+        let fenceLength = header.prefix(while: { $0 == marker }).count
+        guard fenceLength >= 3 else { return nil }
+        let info = header.dropFirst(fenceLength)
+        guard marker != "`" || !info.contains("`") else { return nil }
+        guard let bodyStart = opening.next else { return "" }
+
+        var cursor = bodyStart
+        while cursor < text.endIndex {
+            let current = line(in: text[cursor...])
+            let spaces = current.body.prefix(while: { $0 == " " }).count
+            if spaces <= 3 {
+                let candidate = current.body.dropFirst(spaces)
+                let count = candidate.prefix(while: { $0 == marker }).count
+                if count >= fenceLength,
+                   candidate.dropFirst(count).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    return String(text[bodyStart..<cursor])
+                }
+            }
+            guard let next = current.next else { break }
+            cursor = next
+        }
+        return String(text[bodyStart...])
+    }
+
+    private static func boundedCodePreview(_ body: Substring) -> (body: String, hasOmittedPrefix: Bool, startLine: Int, hasExactLineNumbers: Bool) {
         let suffix = body.suffix(maxLiveCodePreviewCharacters)
         var omitted = suffix.startIndex != body.startIndex
         var previewStart = suffix.startIndex
@@ -75,20 +124,23 @@ enum StreamingMarkdownPresentation {
 
         let preview = displayedSlice.joined(separator: "\n")
         var startLine = 1
+        var hasExactLineNumbers = true
         if omitted {
             let prefixEnd = displayedSlice.first?.startIndex ?? previewStart
             let prefixUTF8 = body[..<prefixEnd].utf8
-            if prefixUTF8.count <= 64 * 1024 {
+            // Bound the inspection itself: counting a giant omitted prefix
+            // must not scan the complete source on every streaming delta.
+            if prefixUTF8.prefix(64 * 1024 + 1).count <= 64 * 1024 {
                 var newlines = 0
                 for byte in prefixUTF8 where byte == 0x0A {
                     newlines += 1
                 }
                 startLine = newlines + 1
             } else {
-                startLine = max(1, lines.count - displayedSlice.count + 1)
+                hasExactLineNumbers = false
             }
         }
-        return (preview, omitted, startLine)
+        return (preview, omitted, startLine, hasExactLineNumbers)
     }
 
     /// CRLF can arrive across two separate deltas. Normalize only the render

@@ -16,7 +16,10 @@ test('P1 & Message Footers: ChatView avoids corner-clipping non-bubble assistant
   assert.doesNotMatch(chatView, /Text\("你"\)/, 'redundant user header above user bubble should be removed');
   assert.match(chatView, /UserMessageFooterBar\(/, 'user bubbles must render bottom right-aligned UserMessageFooterBar');
   assert.match(chatView, /turnTelemetry:\s*msg\.id == sessionMessages\.last\?\.id/, 'latest assistant footer should pass turnTelemetry');
-  assert.match(chatView, /\.overlay\(alignment:\s*\.bottom\)\s*\{\s*jumpToLatestRow\(proxy:\s*proxy\)\s*\}/, 'jumpToLatestRow must be centered like Web toBottomSlot');
+  assert.match(chatView, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)[\s\S]*?jumpToLatestRow\(proxy: proxy\)\s*conversationFooterNotices/,
+    'latest navigation must reserve a row between the transcript and composer notices');
+  assert.doesNotMatch(chatView, /\.overlay\(alignment:\s*\.bottom\)\s*\{\s*jumpToLatestRow\(/,
+    'latest navigation must never cover the last paragraph or tool receipt');
 });
 
 test('P2: Top nav bar is constrained to single <=44pt row and trajectory badge does not overlap icon', () => {
@@ -32,9 +35,15 @@ test('P2: Top nav bar is constrained to single <=44pt row and trajectory badge d
   assert.match(trajectorySlice, /HStack\(spacing:\s*3\)/, 'trajectory icon and count pill should sit side by side');
 });
 
-test('P3: Parallel tool burst card uses non-truncating title and compact ChatTimelineProcessTool rows', () => {
+test('P3: Parallel tool burst card uses a concise accessible title and compact ChatTimelineProcessTool rows', () => {
   const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift');
-  assert.match(cards, /if isExpanded \{ return "\\\(activities\.count\) 项工具操作 · 点击收起" \}/);
+  assert.match(cards, /private var compactBurstTitle: String/);
+  assert.doesNotMatch(cards, /项工具操作 · 点击收起/,
+    'disclosure instructions must not compete with the tool purpose in the title');
+  const titleStart = cards.indexOf('Text(compactBurstTitle)');
+  assert.ok(titleStart > 0);
+  assert.match(cards.slice(titleStart, titleStart + 280), /\.lineLimit\(dynamicType\.isAccessibilitySize \? nil : 1\)/,
+    'compact titles must expand at accessibility text sizes');
   assert.match(cards, /ChatTimelineProcessTool\(/, 'expanded burst card must reuse compact ChatTimelineProcessTool');
   const expandedIdx = cards.indexOf('if isExpanded {');
   const expandedBlock = cards.slice(expandedIdx, expandedIdx + 700);
@@ -55,9 +64,9 @@ test('P4 & P5: Tool header pins trailingStatus without ViewThatFits wrap; thinki
   assert.match(streaming, /startedAt:\s*liveStream\.activeThinkingStartedAt \?\? liveStream\.startedAt/, 'streaming segment must pass per-phase activeThinkingStartedAt to ChatThinkingDisclosure');
 });
 
-test('P6 & Web Composer Parity: 28pt uniform controls, real model name, collapsible QueueDock, and external .dock ContextMeter', () => {
+test('P6 & Web Composer Parity: compact controls, real model name, collapsible QueueDock, and measured external telemetry', () => {
   const composer = read('ios/Sources/UI/ChatComposerBarView.swift');
-  assert.match(composer, /ToolIntentPresenter\.shortModelName\(modelName\)/, 'composerModelButton must display actual model short name');
+  assert.match(composer, /ToolIntentPresenter\.shortModelName\(nextModel\)/, 'composerModelButton must display actual model short name');
   assert.match(composer, /private var composerPermissionButton: some View/, 'permission mode control must live in composer control row');
   assert.match(composer, /let showRows = queuedRows\.count == 1 \|\| queueExpanded/, 'QueueDock must collapse when 2+ items are queued');
   assert.match(composer, /计划模式：描述目标，模型将先给出方案…/, 'Plan mode should swap composer placeholder instead of adding a top banner');
@@ -70,7 +79,12 @@ test('P6 & Web Composer Parity: 28pt uniform controls, real model name, collapsi
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /streamMetrics\.bytesPerSecond >= 1024/, 'sub-KiB rates (<1024 B/s) must format as B/s instead of 0.x KiB/s');
-  assert.match(streaming, /Circle\(\)\s*\.trim\(from:\s*0/, 'below-composer .dock must render ContextMeter ring gauge');
+  assert.match(streaming, /if hasVisibleMetrics \{\s*Button\(action: onOpen\)/,
+    'idle telemetry with no measured data must not reserve an empty dock');
+  assert.match(streaming, /if contextTokens != nil \{[\s\S]*?Label\(contextLabel, systemImage: "text.alignleft"\)/,
+    'context telemetry must appear only for measured input token usage');
+  assert.doesNotMatch(streaming, /速率 —|上下文 —/,
+    'missing telemetry must not clutter the conversation with placeholders');
 });
 
 test('Scroll stability: initialChatAnchor preserves a single structural ScrollView identity across swipe/follow changes', () => {
@@ -84,11 +98,26 @@ test('Scroll stability: initialChatAnchor preserves a single structural ScrollVi
   assert.match(block, /defaultScrollAnchor\(followingLive \? \.bottom : nil, for: \.sizeChanges\)/);
 });
 
+test('Latest navigation clears reading restoration and honors an explicit tap during scroll deceleration', () => {
+  const scroll = read('ios/Sources/UI/ChatScrollAnchorController.swift');
+  const start = scroll.indexOf('func jumpToLatestRow(');
+  const end = scroll.indexOf('func requestTailScroll(', start);
+  assert.ok(start > 0 && end > start);
+  const jump = scroll.slice(start, end);
+  assert.match(jump, /pendingSearchMessageID = nil/);
+  assert.match(jump, /pendingReaderMessageID = nil/);
+  assert.match(jump, /restoringReaderPosition = false/);
+  assert.match(jump, /followsLiveOutput = true[\s\S]*?requestTailScroll\(using: proxy, userInitiated: true\)/,
+    'explicit navigation must use the deferred tail scroll after its dock disappears');
+  assert.match(scroll.slice(end), /userInitiated \|\| !scrollPosition\.isUserInteracting/,
+    'automatic follow must respect manual scrolling while an explicit latest tap can override deceleration');
+});
+
 test('Streaming performance & anti-jitter: no double-render lastProgressDate, non-animated tail-scroll, decoupled telemetry, and bounded live markdown', () => {
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.doesNotMatch(streaming, /@State private var lastProgressDate/, 'StreamingTurnRow must not mutate @State lastProgressDate on every delta');
   assert.doesNotMatch(streaming, /\.animation\(reduceMotion \? nil : DS\.Motion\.micro, value: liveStream\.phase\)/, 'provisionalTimeline must not implicitly animate whole VStack on phase transitions');
-  assert.match(streaming, /if !isComplete && raw\.utf8\.count > 1024/, 'long live tails must bypass per-token AttributedString(markdown:) parsing');
+  assert.match(streaming, /if !isComplete && raw\.utf8\.count > StreamingMarkdownPresentation\.maxInlineParseBytes/, 'long live tails must bypass per-token AttributedString(markdown:) parsing');
 
   const scroll = read('ios/Sources/UI/ChatScrollAnchorController.swift');
   assert.match(scroll, /if streaming, let distance = bottomDistance, distance <= 4 \{ return \}/, 'streaming tail-scroll must skip redundant scrollTo when already pinned at bottom');
@@ -127,11 +156,11 @@ test('End-to-end streaming audit: 30Hz host isolation, zero-jump markdown parity
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /private struct StableMarkdownBlocksView: View, Equatable/);
   assert.match(streaming, /DSMarkdownText\(block, compactSpacing: false\)\.equatable\(\)/, 'streaming stable blocks must match settled spacing to prevent double layout jump');
-  assert.match(streaming, /Text\("▏"\)\.foregroundColor\(phaseAccent\.opacity\(0\.85\)\)/, 'cursor must not include a leading space that wraps onto an empty line');
+  assert.doesNotMatch(streaming, /Text\("▏"\)/, 'inline cursor must not force a new line as the paragraph fills');
   assert.doesNotMatch(streaming, /Text\(" ▎"\)/);
 
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
-  assert.match(timeline, /private static func utf8Suffix\(_ text: String, maxBytes: Int\)/, 'ultra-long thinking must slice by O(1) UTF-8 bytes');
+  assert.match(read("ios/Sources/UI/ChatThinkingPresentation.swift"), /utf8\.index\(utf8\.endIndex, offsetBy: -previewByteLimit/, 'ultra-long thinking must slice by O(1) UTF-8 bytes');
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
   assert.match(chatView, /if topPill == \.telemetry[\s\S]*?LiveChatMetricsRow\(stream: stream\)/, 'top telemetry pill must observe liveMetrics via LiveChatMetricsRow');
@@ -176,12 +205,27 @@ test('IMG_1222/1223 real-device audit: 32K reasoning token budget, chronological
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
   const thinkingIdx = chatView.indexOf('ChatThinkingDisclosure(content: msg.reasoning');
-  const contIdx = chatView.indexOf('if needsContinuation {');
+  const contIdx = chatView.indexOf('if recovery.showsIncomplete {');
   assert.ok(thinkingIdx > 0 && contIdx > thinkingIdx, 'needsContinuation badge must render below ChatThinkingDisclosure, not above it');
   assert.match(chatView, /\.task\(id: actionStatus\)/, 'transient actionStatus banners must auto-dismiss');
 
   const cards = read('ios/Sources/UI/ChatCardsAndSheets.swift');
-  assert.match(cards, /private var compactBurstSubtitle: String\?/, 'DSHToolBurstCard must replace generic placeholder subtitle with failed snippet or tool breakdown');
+  const previewStart = cards.indexOf('private var collapsedPreviewSteps:');
+  const previewEnd = cards.indexOf('private var recentActionSteps:', previewStart);
+  assert.ok(previewStart > 0 && previewEnd > previewStart);
+  const preview = cards.slice(previewStart, previewEnd);
+  assert.match(preview, /guard !allCompleted else \{ return \[\] \}/,
+    'successful bursts must collapse to a receipt instead of repeating every step');
+  assert.match(preview, /\$0\.id == failedID \|\| \$0\.id == runningID/,
+    'failed and active purposes must remain available in the collapsed preview');
+
+  const statusStart = cards.indexOf('private var statusTint: Color');
+  const statusEnd = cards.indexOf('private var compactHeaderLeading:', statusStart);
+  const status = cards.slice(statusStart, statusEnd);
+  assert.match(status, /stats\.failed > 0 && stats\.completed == 0[\s\S]*?statusDanger/);
+  assert.match(status, /stats\.failed > 0 \|\| stats\.cancelled > 0 \|\| stats\.unknown > 0[\s\S]*?statusWarning/,
+    'mixed, cancelled and unconfirmed receipts must not appear green');
+  assert.match(status, /return allCompleted \? DS\.Color\.statusSuccess : \.secondary/);
 
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
   const compactIdx = timeline.indexOf('struct ChatTimelineCompactTool: View {');
@@ -258,9 +302,10 @@ test('18-item deep streaming & chat UI audit: hot-path O(1) caches, retry priori
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /struct StreamingTurnRow: View, Equatable/, '#2: StreamingTurnRow must conform to Equatable');
   assert.match(streaming, /private static func cachedGutterNumbers\(startLine: Int, lineCount: Int\)/, '#3: live code gutter numbers must be cached');
-  assert.match(streaming, /liveStream\.activeStepStartedAt \?\? liveStream\.startedAt/, '#6: continuing step timer must use per-step activeStepStartedAt');
-  assert.match(streaming, /\.frame\(minHeight:\s*24\)/, '#16: live code copy button must maintain stable height');
-  assert.match(streaming, /private var inferredContextWindowTokens: Double/, '#17: ContextMeter must infer context window by model family instead of hardcoding 128k');
+  assert.match(streaming, /startedAt: liveStream\.phaseStartedAt/, '#6: running status timer must use the current phase start');
+  assert.match(streaming, /\.frame\(minWidth: DS\.Space\.minTap, minHeight: DS\.Space\.minTap\)/, '#16: live code copy button must maintain stable height');
+  assert.doesNotMatch(streaming, /inferredContextWindowTokens|contextRatio/,
+    '#17: context usage must not imply a capacity from an unverified model-name guess');
 
   const header = read('ios/Sources/UI/ChatCockpitHeaderView.swift');
   assert.match(header, /StreamPhaseIndicatorDot\(streamMetrics:\s*host\.liveStream\(for:\s*activeSessionId\)\.liveMetrics\)/, '#9: cockpit header must use phase-colored StreamPhaseIndicatorDot');
@@ -322,7 +367,7 @@ test('IMG_1229/1230/1231 real-device audit: zombie turn deadlock recovery, auto-
   assert.match(clock, /ZStack \{\s*content\(clock\.now\)\s*\}/, 'ChatActivityClockView must wrap content in ZStack for reliable onAppear');
 
   const header = read('ios/Sources/UI/ChatCockpitHeaderView.swift');
-  assert.match(header, /\.frame\(width:\s*18,\s*height:\s*44,\s*alignment:\s*\.trailing\)/, 'top nav phase dot must sit snugly beside topic title');
+  assert.match(header, /\.frame\(width: DS\.Space\.minTap, height: DS\.Space\.minTap\)/, 'top nav phase dot must sit snugly beside topic title');
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /if streamMetrics\.bytesPerSecond >= 16/, 'dock must not display misleading 1 B/s low-rate readings');

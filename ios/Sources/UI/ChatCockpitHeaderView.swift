@@ -14,6 +14,7 @@ import UIKit
 extension ChatView {
     var sessionNavigationHeader: some View {
         let isRunning = host.isSessionStreaming(activeSessionId)
+        let model = host.turnModel(for: activeSessionId)
         return HStack(spacing: 5) {
             if isRunning {
                 Button {
@@ -24,7 +25,7 @@ extension ChatView {
                 } label: {
                     StreamPhaseIndicatorDot(streamMetrics: host.liveStream(for: activeSessionId).liveMetrics)
                         .scaleEffect(1.15)
-                        .frame(width: 18, height: 44, alignment: .trailing)
+                        .frame(width: DS.Space.minTap, height: DS.Space.minTap)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -40,10 +41,20 @@ extension ChatView {
             }
             Button { dispatchSessionAction(.topics) } label: {
                 HStack(spacing: 3) {
-                    Text(activeThread.isDefault ? liveBot.name : activeThread.title)
-                        .font(DS.Font.navTitle)
-                        .foregroundStyle(DS.Color.inkPrimary)
-                        .lineLimit(1)
+                    VStack(spacing: 2) {
+                        Text(activeThread.isDefault ? liveBot.name : activeThread.title)
+                            .font(DS.Font.navTitle)
+                            .foregroundStyle(DS.Color.inkPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if isRunning, let routed = model.routed {
+                            Text("本轮 · \(routed)")
+                                .font(.caption2)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
                     Image(systemName: "chevron.down")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(DS.Color.inkTertiary)
@@ -53,7 +64,7 @@ extension ChatView {
             .buttonStyle(.plain)
             .frame(height: DS.Space.minTap)
             .accessibilityLabel("切换或新建话题")
-            .accessibilityValue(activeThread.title)
+            .accessibilityValue(activeThread.title + (model.routed.map { "，本轮路由模型 \($0)" } ?? ""))
         }
         .frame(height: DS.Space.minTap)
     }

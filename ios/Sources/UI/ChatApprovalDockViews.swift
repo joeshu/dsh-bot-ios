@@ -350,6 +350,7 @@ struct BottomApprovalDockView: View {
     var isCancelling: Bool = false
     var approvalErrorIDs: Set<String> = []
     var questionErrorIDs: Set<String> = []
+    var onOpenQuestion: ((String) -> Void)? = nil
 
     @State private var selectedIndex: Int = 0
     @State private var isCollapsed: Bool = false
@@ -717,15 +718,19 @@ struct BottomApprovalDockView: View {
     }
 
     private func questionDockCard(_ question: PendingDSHQuestion, index: Int) -> some View {
-        VStack(alignment: .leading, spacing: DS.Space.xs) {
+        let isBusy = inFlightIDs.contains(question.id) || isCancelling
+
+        @ViewBuilder
+        func questionTitle() -> some View {
+            Label("待回答问题", systemImage: "questionmark.bubble.fill")
+                .dsFont(.intentTitle)
+                .foregroundStyle(DS.Color.accent)
+        }
+
+        @ViewBuilder
+        func questionControls() -> some View {
             HStack(spacing: DS.Space.xs) {
-                Label("待回答问题", systemImage: "questionmark.bubble.fill")
-                    .dsFont(.intentTitle)
-                    .foregroundStyle(DS.Color.accent)
-                Spacer(minLength: 4)
-                if totalCount > 1 {
-                    dockPaginationControls(index: index)
-                }
+                if totalCount > 1 { dockPaginationControls(index: index) }
                 Button {
                     DSHaptics.impact(.soft)
                     withAnimation(reduceMotion ? nil : DS.Motion.dock) { isCollapsed = true }
@@ -733,20 +738,67 @@ struct BottomApprovalDockView: View {
                     Image(systemName: "chevron.down")
                         .dsFont(.navMeta)
                         .foregroundStyle(DS.Color.inkTertiary)
-                        .frame(width: 28, height: 28)
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(DSPressableButtonStyle())
-                .accessibilityLabel("收起审批面板")
+                .accessibilityLabel("收起问题面板")
+            }
+        }
+
+        return VStack(alignment: .leading, spacing: DS.Space.xs) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DS.Space.xs) {
+                    questionTitle().fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    questionControls().fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    questionTitle()
+                    HStack {
+                        Spacer(minLength: 0)
+                        questionControls()
+                    }
+                }
             }
             if questionErrorIDs.contains(question.id) {
                 Label("未收到回答回执，原问题仍保留，可再次提交。", systemImage: "exclamationmark.triangle.fill")
                     .dsFont(.navMeta)
                     .foregroundStyle(DS.Color.statusWarning)
+                    .lineLimit(2)
             }
-            DSHUserQuestionCard(request: question) { answers in
-                onSubmitQuestion(question, answers)
+            if let first = question.questions.first {
+                Text(first.question)
+                    .font(.subheadline)
+                    .foregroundStyle(DS.Color.inkPrimary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(first.question)
             }
-            .disabled(inFlightIDs.contains(question.id) || isCancelling)
+            HStack(spacing: DS.Space.xs) {
+                Text("\(question.questions.count) 项提问")
+                    .font(.caption)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button {
+                    DSHaptics.impact(.soft)
+                    if let onOpenQuestion { onOpenQuestion(question.id) }
+                    else { onOpenFullSheet() }
+                } label: {
+                    Text("回答问题")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(DS.Color.onAccent)
+                        .padding(.horizontal, DS.Space.s12)
+                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        .background(DS.Color.accent, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(DSPressableButtonStyle())
+                .disabled(isBusy)
+                .accessibilityValue(inFlightIDs.contains(question.id) ? "正在提交回答" : isCancelling ? "正在停止" : "")
+                .accessibilityHint("打开完整问题面板，选择选项或输入补充说明")
+            }
         }
         .padding(DS.Space.sm)
         .dsLiquidGlass(in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))

@@ -685,10 +685,13 @@ public enum ToolIntentPresenter {
         return String(flat.prefix(max(1, limit - 1))) + "…"
     }
 
-    /// D-6: Unified compact duration formatting (`120ms` / `1.4s`) for intent rows & badges.
+    /// Compact durations for tool receipts, including long-running work.
     public static func formatCompactDuration(ms: Int) -> String {
         guard ms >= 0 else { return "0ms" }
         if ms < 1_000 { return "\(ms)ms" }
+        let seconds = ms / 1_000
+        if seconds >= 3_600 { return "\(seconds / 3_600)h \((seconds % 3_600) / 60)m" }
+        if seconds >= 60 { return "\(seconds / 60)m \(seconds % 60)s" }
         return String(format: "%.1fs", Double(ms) / 1_000.0)
     }
 }

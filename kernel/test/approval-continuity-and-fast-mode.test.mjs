@@ -51,7 +51,14 @@ test('Task #2: interrupted turn continuation injects confirmed checkpointed tool
   const fn = sliceBetween(history, 'func fillContinuationPrompt(after message: ChatMessageItem?)', 'func performSessionMarkdownExport()')
 
   assert.match(fn, /已完成检查点（无需重跑）：/)
-  assert.match(fn, /最后中断步骤：/)
+  assert.match(fn, /本轮曾失败的步骤（请核实是否已恢复）：/)
+  assert.match(fn, /ChatContinuationCheckpoint\.toolIDs\(for: message\.id, in: entries\)/)
+  assert.match(fn, /timeline\.sessionActivities\.filter \{ toolIDs\.contains\(\$0\.id\) \}/,
+    'checkpoint successes must belong to the selected interrupted turn')
+  assert.doesNotMatch(fn, /host\.dshToolActivities\.filter \{ \$0\.sessionId == activeSessionId \}/,
+    'continuation must not borrow all successes from earlier turns')
+  assert.doesNotMatch(fn, /深度思考达到输出长度上限/,
+    'reasoning-only output does not prove that the model hit an output limit')
   assert.match(fn, /手动续写（新回合，不恢复原执行）/)
   assert.doesNotMatch(fn, /sendMessage\(/)
 })
@@ -71,5 +78,6 @@ test('Task #6: composer left + button uses icon-only chrome without the 添加 t
   const bar = sliceBetween(composer, 'var composerBar: some View', 'func attachMarkedImage(')
 
   assert.doesNotMatch(bar, /Label\("添加",\s*systemImage:\s*"plus\.circle\.fill"\)/)
-  assert.match(bar, /Image\(systemName:\s*"plus\.circle\.fill"\)/)
+  assert.match(bar, /Image\(systemName:\s*"plus"\)/)
+  assert.match(bar, /\.accessibilityLabel\("添加附件或引用"\)/)
 })
