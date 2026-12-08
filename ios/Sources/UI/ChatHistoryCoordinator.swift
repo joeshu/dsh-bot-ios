@@ -146,12 +146,18 @@ extension ChatView {
         guard let message, message.sessionId == activeSessionId,
               message.role == "assistant" || message.role == "user" else { return }
         let timeline = currentTimelineSnapshot
-        let entries: [ChatContinuationCheckpoint.Entry] = timeline.rows.flatMap { row in
+        var entries: [ChatContinuationCheckpoint.Entry] = []
+        entries.reserveCapacity(timeline.rows.count)
+        for row in timeline.rows {
             switch row {
-            case .message(let item): return [.message(id: item.id, isUser: item.role == "user")]
-            case .tool(let item): return [.tool(id: item.id, turnID: item.turnId)]
-            case .toolBurst(let items): return items.map { .tool(id: $0.id, turnID: $0.turnId) }
-            case .approval: return []
+            case .message(let item):
+                entries.append(.message(id: item.id, isUser: item.role == "user"))
+            case .tool(let item):
+                entries.append(.tool(id: item.id, turnID: item.turnId))
+            case .toolBurst(let items):
+                entries.append(contentsOf: items.map { .tool(id: $0.id, turnID: $0.turnId) })
+            case .approval:
+                continue
             }
         }
         let toolIDs = ChatContinuationCheckpoint.toolIDs(for: message.id, in: entries)
