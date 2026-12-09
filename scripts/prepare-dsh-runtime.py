@@ -46,6 +46,7 @@ FILES = {
     "web-roster-repair.mjs": SOURCE / "web-roster-repair.mjs",
     "alpine-apk-catalog.json": ROOT / "scripts" / "alpine-apk-catalog.json",
     "skill-distiller.mjs": SOURCE / "skill-distiller.mjs",
+    "legacy-skill-migration.mjs": SOURCE / "legacy-skill-migration.mjs",
     "session-workspace-isolator.mjs": SOURCE / "session-workspace-isolator.mjs",
     "v4-profile-boot.mjs": SOURCE / "v4-profile-boot.mjs",
     "startup-progress.mjs": SOURCE / "startup-progress.mjs",

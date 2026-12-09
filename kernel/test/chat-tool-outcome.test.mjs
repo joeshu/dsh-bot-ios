@@ -100,3 +100,46 @@ test('history truncation reconciles local rows only after an acknowledged SQLite
   const cutoff = truncate.indexOf('response["effectiveFromSeq"] as? Int')
   assert.ok(ack > 0 && cutoff > ack && truncate.indexOf('dshToolActivities.removeAll') > cutoff)
 })
+
+test('checkpoint ownership follows persisted DSH turn boundaries instead of message IDs', async () => {
+  const { createUserMessage } = await import('../runtime/node_modules/@deepseek-ai/dsh-llm/lib/index.js')
+  const { CheckpointTurn } = await import('../runtime/chat-tool-outcome.mjs')
+  const tracker = new CheckpointTurn()
+  const user = createUserMessage({ content: [{ type: 'text', text: 'example' }], source: { kind: 'user' } })
+  const steer = createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } })
+  const oldCall = { type: 'tool/call', seq: 70, data: { turn: 3 } }
+  assert.equal(tracker.observe({ type: 'user/message', seq: 61, data: user }), undefined)
+  tracker.observe({ type: 'turn/start', seq: 63, data: { turn: 3 } })
+  assert.notEqual(user.id, steer.id)
+  assert.equal(tracker.observe({ type: 'user/message', seq: 65, data: user }), 63)
+  assert.equal(tracker.observe(oldCall), 63)
+  assert.equal(tracker.observe({ type: 'user/message', seq: 75, data: steer }), 63)
+  assert.equal(tracker.observe({ type: 'assistant/attempt', seq: 80, data: { turn: 3 } }), 63)
+  tracker.observe({ type: 'turn/end', seq: 81, data: { turn: 3 } })
+  assert.equal(tracker.observe(oldCall), undefined)
+  tracker.observe({ type: 'turn/start', seq: 82, data: { turn: 4 } })
+  assert.equal(tracker.sequenceFor(oldCall), undefined)
+})
+
+test('SQLite can seed a history page from a distant turn boundary without reading prior messages', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  process.argv.push('--database=:memory:')
+  let SQLiteSessionPersistence
+  try { ({ SQLiteSessionPersistence } = await import('../runtime/sqlite-session-persistence.mjs')) }
+  finally { process.argv.pop() }
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec('CREATE TABLE session_events (session_id TEXT, seq INTEGER, event_json TEXT, PRIMARY KEY(session_id, seq))')
+    const insert = db.prepare('INSERT INTO session_events VALUES (?, ?, ?)')
+    const boundary = { type: 'turn/start', seq: 4, data: { turn: 3 } }
+    insert.run('topic', boundary.seq, JSON.stringify(boundary))
+    insert.run('other', 100, JSON.stringify({ type: 'turn/end', seq: 100 }))
+    insert.run('topic', 200, JSON.stringify({ type: 'assistant/message', seq: 200 }))
+    insert.run('topic', 500, JSON.stringify({ type: 'turn/end', seq: 500 }))
+    const persistence = Object.create(SQLiteSessionPersistence.prototype)
+    persistence.stmt = sql => db.prepare(sql)
+    assert.deepEqual(persistence.precedingTurnBoundary('topic', 400), boundary)
+    assert.equal(persistence.precedingTurnBoundary('topic', 4), undefined)
+    assert.equal(persistence.precedingTurnBoundary('topic', 501).type, 'turn/end')
+  } finally { db.close() }
+})

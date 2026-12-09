@@ -169,6 +169,8 @@ public final class LocalAgentHost: ObservableObject {
         var lastDraftSavedByteCount: Int = 0
         var requestedModel: String?
         var routedModel: String?
+        var checkpointTurn: Int?
+        var pendingTitle: (botID: String, threadID: String, text: String, revision: UUID?)?
         var dispatchStarted = false
         var interruptionRequested = false
         var sentCancellation = false
@@ -522,16 +524,27 @@ public final class LocalAgentHost: ObservableObject {
         return "挂载失败：\(cleaned)"
     }
 
-    public func distillSkills() async -> [DistilledSkillCandidate] {
-        guard let rpcChannel = channel else { return [] }
-        guard let res = try? await rpcChannel.request("session.skills.distill", params: [:], timeoutSeconds: 10),
-              let rows = res["skills"] as? [[String: Any]] else { return [] }
-        return rows.compactMap { row in
+    public func distillSkills() async throws -> (candidates: [DistilledSkillCandidate], skipped: Int) {
+        guard let rpcChannel = channel else { throw IPCFrameError.channelClosed }
+        let res = try await rpcChannel.request("session.skills.distill", params: [:], timeoutSeconds: 60)
+        guard let rows = res["skills"] as? [[String: Any]] else { throw IPCFrameError.invalidJSON }
+        let candidates = rows.compactMap { row -> DistilledSkillCandidate? in
             guard let id = row["skillId"] as? String,
-                  let sig = row["signature"] as? String else { return nil }
-            let occ = row["occurrences"] as? Int ?? 1
-            return DistilledSkillCandidate(id: id, signature: sig, occurrences: occ)
+                  let signature = row["signature"] as? String,
+                  let occurrences = row["occurrences"] as? Int,
+                  let sessions = row["sourceSessionCount"] as? Int else { return nil }
+            return DistilledSkillCandidate(id: id, signature: signature, occurrences: occurrences, sourceSessionCount: sessions)
         }
+        return (candidates, res["skipped"] as? Int ?? 0)
+    }
+
+    public func saveDistilledSkill(_ candidate: DistilledSkillCandidate) async throws -> String {
+        guard let rpcChannel = channel else { throw IPCFrameError.channelClosed }
+        let res = try await rpcChannel.request("session.skills.save", params: ["skillId": candidate.id], timeoutSeconds: 60)
+        guard res["saved"] as? Bool == true, let path = res["path"] as? String else {
+            throw IPCFrameError.invalidJSON
+        }
+        return path
     }
 
     /// Shared loopback Web/Plugin authentication session owned by `LocalAgentHost`.
@@ -2021,13 +2034,27 @@ public final class LocalAgentHost: ObservableObject {
         return (try? await keychain.modelKey(provider: provider, migrateOfficialKey: migrateOfficialKey)) != nil
     }
 
-    public func restartRuntime() async -> String {
-        guard let channel else { return "DSH 运行时尚未连接。" }
+    public func restartRuntime(safeMode: Bool = false) async -> String {
+        guard let channel else {
+            if safeMode { SafeModeBootGuard.shared.requestSafeModeOnNextBoot() }
+            await boot()
+            if case .failed(let message) = state { return "重启失败：\(message)" }
+            guard state == .ready else { return "DSH 运行时正在启动，请稍候。" }
+            return isDSHRecoveryMode ? "DSH 已进入恢复模式，第三方插件未加载。" : "DSH 引擎已重启就绪。"
+        }
         runtimeRestartInProgress = true
         defer { runtimeRestartInProgress = false }
         effectiveWebSearchSendOriginalQuestion = false
         do {
-            let result = try await channel.request("runtime.restart", timeoutSeconds: 115)
+            let result = try await channel.request("runtime.restart", params: [
+                "safeMode": safeMode, "privateBotIds": currentPrivateSessionIDs()
+            ], timeoutSeconds: 250)
+            guard await syncPrivateSessionAccess(on: channel), self.channel === channel else {
+                state = .failed("DSH 已恢复，但私密会话隔离未同步。请重新启动应用。")
+                return "DSH 已恢复，但私密会话隔离未同步。请重新启动应用。"
+            }
+            runtimeRecovering = false
+            state = .ready
             await refreshPluginState(on: channel)
             let bootErr = (result["bootError"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if result["safeMode"] as? Bool == true {
@@ -2492,7 +2519,8 @@ public final class LocalAgentHost: ObservableObject {
             _ = queueDispatch.finish(session: key)
             return
         }
-        let consumed = await sendMessage(sessionId: key, text: row.text, model: row.model, imagePaths: row.imagePaths)
+        let consumed = await sendMessage(sessionId: key, text: row.text, model: row.model, imagePaths: row.imagePaths,
+                                         titleText: row.rawInputText)
         let mayRestore = queueDispatch.finish(session: key)
         if !consumed && mayRestore { queuedSubmissionsBySession[key, default: []].insert(row, at: 0) }
         resumeDeferredQueueAdvance(session: key, allow: consumed && mayRestore)
@@ -2836,7 +2864,8 @@ public final class LocalAgentHost: ObservableObject {
 
     /// True means submitted or delivery is uncertain. Only a definitive rejection is safe to retry.
     @discardableResult
-    public func sendMessage(sessionId: String, text: String, model: String, imagePaths: [String] = []) async -> Bool {
+    public func sendMessage(sessionId: String, text: String, model: String, imagePaths: [String] = [],
+                            titleText: String? = nil) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canSendChat, let channel else { return false }
         guard trimmed.utf8.count <= 262_144 else {
@@ -2910,17 +2939,14 @@ public final class LocalAgentHost: ObservableObject {
               activeTurnsBySession.count < Self.maxConcurrentNativeTurns,
               !activeTurnsBySession.values.contains(where: { $0.effectiveApiBaseURL != effectiveURL }) else { return false }
         if lastCancelledSessionId == targetSessionId { lastCancelledSessionId = nil }
-        if let threadID = address.threadID {
-            BotThreadStore.shared.autoTitleThreadIfPlaceholder(
-                botId: address.botID,
-                threadId: threadID,
-                firstUserText: trimmed
-            )
-        }
         let turnId = UUID().uuidString
         messagesBySession[targetSessionId, default: []].append(ChatMessageItem(id: turnId, sessionId: targetSessionId, role: "user", content: trimmed))
         persistWorkspace()
         let ctx = ActiveTurnContext(sessionId: targetSessionId, turnId: turnId, effectiveApiBaseURL: effectiveURL, steerNote: nil)
+        if targetBot?.isPrivate == false, let threadID = address.threadID {
+            ctx.pendingTitle = (address.botID, threadID, titleText ?? trimmed,
+                                BotThreadStore.shared.titleRevision(botId: address.botID, threadId: threadID))
+        }
         ctx.requestedModel = boundRoute?.model ?? model
         activeTurnsBySession[targetSessionId] = ctx
         streamFirstTokenMs = nil
@@ -3061,6 +3087,9 @@ public final class LocalAgentHost: ObservableObject {
                 removeUnsubmittedMessage(sessionId: targetSessionId, turnId: turnId)
                 return false
             }
+            if receipt["status"] as? String == "accepted", receipt["turnId"] as? String == turnId {
+                commitPendingThreadTitle(for: ctx)
+            }
             retireInterruptedRecovery(for: targetSessionId)
             return true
         } catch {
@@ -3081,6 +3110,16 @@ public final class LocalAgentHost: ObservableObject {
             }
             return true
         }
+    }
+
+    private func commitPendingThreadTitle(for ctx: ActiveTurnContext) {
+        guard let pending = ctx.pendingTitle else { return }
+        ctx.pendingTitle = nil
+        guard bots.first(where: { $0.id == pending.botID })?.isPrivate == false else { return }
+        BotThreadStore.shared.autoTitleThreadIfPlaceholder(
+            botId: pending.botID, threadId: pending.threadID, firstUserText: pending.text,
+            expectedRevision: pending.revision
+        )
     }
 
     private func removeUnsubmittedMessage(sessionId: String, turnId: String) {
@@ -3802,6 +3841,7 @@ public final class LocalAgentHost: ObservableObject {
                 Task { @MainActor [weak self, weak rpc] in
                     guard let self, let rpc, self.channel === rpc else { return }
                     await ARM64GuestPTYWebTerminal.shared.closeAll()
+                    await EmbeddedPythonRunner.shared.cancelPackageUpdates()
                     await LinuxPTYRuntimeRegistry.shared.stop()
                     guard self.channel === rpc else { return }
                     self.effectiveWebSearchSendOriginalQuestion = false
@@ -3821,6 +3861,7 @@ public final class LocalAgentHost: ObservableObject {
                                 },
                                 terminalCanceller: { botId, turnId in
                                     await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: botId, turnID: turnId)
+                                    await ARM64GuestPTYAgentSessions.shared.cancel(sessionID: botId, turnID: turnId)
                                 }
                             )
                         }
@@ -4460,7 +4501,15 @@ public final class LocalAgentHost: ObservableObject {
         runtimeRestartInProgress = true
         defer { runtimeRestartInProgress = false }
         effectiveWebSearchSendOriginalQuestion = false
-        let result = try await channel.request("runtime.restart", timeoutSeconds: 115)
+        let result = try await channel.request("runtime.restart", params: [
+            "privateBotIds": currentPrivateSessionIDs()
+        ], timeoutSeconds: 250)
+        guard await syncPrivateSessionAccess(on: channel), self.channel === channel else {
+            let message = "DSH 已重启，但私密会话隔离未同步。"
+            if self.channel === channel { state = .failed(message) }
+            throw IPCFrameError.remoteError(code: -32000, message: message)
+        }
+        runtimeRecovering = false
         let bootErr = (result["bootError"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if result["safeMode"] as? Bool == true {
             await refreshPluginState(on: channel)
@@ -4576,10 +4625,10 @@ public final class LocalAgentHost: ObservableObject {
 
     @discardableResult
     private func syncPrivateSessionAccess(on rpc: IPCChannel) async -> Bool {
-        let tombstones = UserDefaults.standard.stringArray(forKey: "dsbot.privateSessionTombstones") ?? []
-        let ids = Self.privateSessionIDs(bots: bots, tombstones: tombstones)
+        let ids = currentPrivateSessionIDs()
         do {
-            _ = try await rpc.request("session.private.update", params: ["botIds": ids], timeoutSeconds: 15)
+            let reply = try await rpc.request("session.private.update", params: ["botIds": ids], timeoutSeconds: 15)
+            guard reply["updated"] as? Int == ids.count else { throw IPCFrameError.invalidJSON }
             await syncBotPolicies(on: rpc)
             return true
         } catch {
@@ -4601,6 +4650,11 @@ public final class LocalAgentHost: ObservableObject {
             ]
         }
         _ = try? await rpc.request("bots.policy.sync", params: ["bots": payload], timeoutSeconds: 15)
+    }
+
+    private func currentPrivateSessionIDs() -> [String] {
+        let tombstones = UserDefaults.standard.stringArray(forKey: "dsbot.privateSessionTombstones") ?? []
+        return Self.privateSessionIDs(bots: bots, tombstones: tombstones)
     }
 
     private static func privateSessionIDs(bots: [BotProfile], tombstones: [String]) -> [String] {
@@ -4850,6 +4904,7 @@ public final class LocalAgentHost: ObservableObject {
                        > row.content.utf8.count + row.reasoning.utf8.count {
                     updated = rows[index]
                 }
+                updated.checkpointTurn = row.checkpointTurn ?? rows[index].checkpointTurn
                 if rows[index].retried == true { updated.retried = true }
                 if updated != rows[index] { rows[index] = updated; didChange = true }
             } else {
@@ -4904,6 +4959,7 @@ public final class LocalAgentHost: ObservableObject {
                 timestamp: Self.sessionDate(record["timestamp"]),
                 sequence: record["sequence"] as? Int,
                 callSequence: record["callSequence"] as? Int,
+                checkpointTurn: record["checkpointTurn"] as? Int,
                 durationMs: record["durationMs"] as? Int,
                 startedAt: Self.optionalToolEventDate(record["startedAt"]),
                 finishedAt: Self.optionalToolEventDate(record["finishedAt"]),
@@ -4940,6 +4996,7 @@ public final class LocalAgentHost: ObservableObject {
                     // A durable result can settle a live row marked as interrupted/unknown
                     // before the log loaded. Preserve already-confirmed live payloads.
                     let receivedResult = mergedActivities[index].finishedAt == nil && activity.finishedAt != nil
+                    if let checkpointTurn = activity.checkpointTurn { mergedActivities[index].checkpointTurn = checkpointTurn }
                     if let sequence = activity.callSequence { mergedActivities[index].callSequence = sequence }
                     if let startedAt = activity.startedAt {
                         mergedActivities[index].startedAt = startedAt
@@ -5042,6 +5099,7 @@ public final class LocalAgentHost: ObservableObject {
                 timestamp: Self.sessionDate(record["timestamp"]),
                 sequence: record["sequence"] as? Int
             )
+            message.checkpointTurn = record["checkpointTurn"] as? Int
             message.historyPreview = record["truncated"] as? Bool
             Self.applyAssistantPresentation(record, to: &message)
             message.incomplete = record["incomplete"] as? Bool ?? false
@@ -5246,14 +5304,17 @@ public final class LocalAgentHost: ObservableObject {
                 self.runtimeGeneration = UUID()
                 self.startupWaitingPlugins = []
                 self.resolveRuntimeReadiness()
-                if safeMode { self.runtimeRecovering = false }
-                if shouldResyncSettings && !safeMode {
+                if shouldResyncSettings {
                     let generation = self.runtimeGeneration
                     let privateAccessSynced = await self.syncPrivateSessionAccess(on: rpc)
                     guard self.runtimeGeneration == generation else { return }
                     guard privateAccessSynced else {
                         self.runtimeRecovering = false
                         self.state = .failed("DSH 已恢复，但私密会话隔离未同步。请重新启动应用。")
+                        return
+                    }
+                    if safeMode {
+                        self.runtimeRecovering = false
                         return
                     }
                     do {
@@ -5486,8 +5547,23 @@ public final class LocalAgentHost: ObservableObject {
             return ["output": cleanOutput, "exitCode": Int(execution.exitCode)]
         }
         await rpc.registerHandler(method: "native.python.site_packages") { _ in
-            let path = EmbeddedPythonRunner.resolvedSitePackagesURL()?.path ?? ""
-            return ["path": path, "available": EmbeddedPythonRunner.isAvailable]
+            let url = try await EmbeddedPythonRunner.shared.packageDirectory()
+            return ["path": url.path, "available": EmbeddedPythonRunner.isAvailable]
+        }
+        await rpc.registerHandler(method: "native.python.package.begin") { params in
+            guard let value = params["id"] as? String, let id = UUID(uuidString: value) else {
+                throw IPCFrameError.invalidJSON
+            }
+            let workerID = (params["workerID"] as? String).flatMap { UUID(uuidString: $0) }
+            try await EmbeddedPythonRunner.shared.beginPackageUpdate(id: id, workerID: workerID)
+            return ["acquired": true]
+        }
+        await rpc.registerHandler(method: "native.python.package.end") { params in
+            guard let value = params["id"] as? String, let id = UUID(uuidString: value) else {
+                throw IPCFrameError.invalidJSON
+            }
+            await EmbeddedPythonRunner.shared.endPackageUpdate(id: id)
+            return ["released": true]
         }
         await rpc.registerHandler(method: "native.python.cancel") { params in
             let botId = params["botId"] as? String ?? ""
@@ -5596,9 +5672,8 @@ public final class LocalAgentHost: ObservableObject {
                 throw IPCFrameError.remoteError(code: -32000, message: error.localizedDescription)
             }
 
-            // Install into the live iSH Alpine guest offline via HostAlpineAPKInstaller
-            // (iOS host downloads package + dependencies into files/.apk-cache/ and runs
-            // `apk add --no-network --allow-untrusted` inside iSH so it works with zero guest network).
+            // HostAlpineAPKInstaller stages downloads in a temporary workspace directory
+            // and lets the guest verify package signatures during offline installation.
             let wsFiles = await MainActor.run {
                 self.workspace.appendingPathComponent("files", isDirectory: true)
             }
@@ -5855,35 +5930,35 @@ public final class LocalAgentHost: ObservableObject {
                 try await LinuxPTYRuntimeRegistry.shared.validateBundledResources()
                 let cwd = params["cwd"] as? String
                 let env = params["env"] as? [String: String]
-                let tid = try await ARM64GuestPTYAgentSessions.shared.open(sessionID: sessionID, cwd: cwd, environment: env)
+                let tid = try await ARM64GuestPTYAgentSessions.shared.open(sessionID: sessionID, turnID: turnId, cwd: cwd, environment: env)
                 return ["terminalId": tid, "status": "open"]
             case "exec":
                 let tid = params["terminalId"] as? String ?? ""
                 let command = params["command"] as? String ?? ""
                 let timeout = (params["timeoutSeconds"] as? NSNumber)?.uint64Value ?? 60
-                let res = try await ARM64GuestPTYAgentSessions.shared.exec(terminalID: tid, command: command, timeoutSeconds: timeout)
+                let res = try await ARM64GuestPTYAgentSessions.shared.exec(terminalID: tid, sessionID: sessionID, command: command, timeoutSeconds: timeout, turnID: turnId)
                 return ["terminalId": tid, "output": res.output, "exitCode": res.exitCode, "timedOut": res.timedOut]
             case "send":
                 let tid = params["terminalId"] as? String ?? ""
                 let input = params["input"] as? String ?? ""
                 let waitMs = (params["waitMs"] as? NSNumber)?.intValue ?? 500
-                let out = try await ARM64GuestPTYAgentSessions.shared.send(terminalID: tid, input: input, waitMilliseconds: waitMs)
+                let out = try await ARM64GuestPTYAgentSessions.shared.send(terminalID: tid, sessionID: sessionID, input: input, waitMilliseconds: waitMs, turnID: turnId)
                 return ["terminalId": tid, "output": out]
             case "read":
                 let tid = params["terminalId"] as? String ?? ""
-                let res = try await ARM64GuestPTYAgentSessions.shared.read(terminalID: tid)
+                let res = try await ARM64GuestPTYAgentSessions.shared.read(terminalID: tid, sessionID: sessionID)
                 return ["terminalId": tid, "output": res.output, "alive": res.alive]
             case "close":
                 let tid = params["terminalId"] as? String ?? ""
-                let closed = await ARM64GuestPTYAgentSessions.shared.close(terminalID: tid)
+                let closed = await ARM64GuestPTYAgentSessions.shared.close(terminalID: tid, sessionID: sessionID)
                 return ["terminalId": tid, "closed": closed]
             case "close_all":
-                let closedCount = await ARM64GuestPTYAgentSessions.shared.closeAll()
+                let closedCount = await ARM64GuestPTYAgentSessions.shared.closeAll(sessionID: sessionID)
                 return ["closedCount": closedCount]
             case "status":
                 #if DSBOT_ISH_RUNTIME_ENABLED
                 let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
-                let persistent = await ARM64GuestPTYAgentSessions.shared.list().count
+                let persistent = await ARM64GuestPTYAgentSessions.shared.list(sessionID: sessionID).count
                 return ["activePTY": slots.active, "maxPTY": slots.max, "persistentSessions": persistent]
                 #else
                 throw NSError(domain: "DSBotTerminal", code: 501,
@@ -5905,7 +5980,7 @@ public final class LocalAgentHost: ObservableObject {
                     "output": result.output,
                 ]
             case "list":
-                let items = await ARM64GuestPTYAgentSessions.shared.list().map { info -> [String: Any] in
+                let items = await ARM64GuestPTYAgentSessions.shared.list(sessionID: sessionID).map { info -> [String: Any] in
                     [
                         "terminalId": info.terminalID,
                         "sessionId": info.sessionID,
@@ -5918,6 +5993,17 @@ public final class LocalAgentHost: ObservableObject {
             default:
                 throw IPCFrameError.remoteError(code: -32602, message: "Unsupported terminal_session action '\(action)'.")
             }
+        }
+        await rpc.registerHandler(method: "native.terminal.session.cancel") { [weak self] params in
+            guard let self else { throw IPCFrameError.channelClosed }
+            let botId = params["botId"] as? String ?? "main"
+            let webSessionId = params["webSessionId"] as? String
+            let turnId = params["turnId"] as? String ?? ""
+            let sessionID = try await MainActor.run {
+                try self.authorizedTerminalSessionID(botId: botId, turnId: turnId, webSessionId: webSessionId, allowBackground: true)
+            }
+            await ARM64GuestPTYAgentSessions.shared.cancel(sessionID: sessionID, turnID: turnId)
+            return ["cancelled": true]
         }
         await rpc.registerHandler(method: "native.tool.execute") { [weak self] params in
             guard let self, let name = params["name"] as? String else { throw IPCFrameError.invalidJSON }
@@ -6024,6 +6110,7 @@ public final class LocalAgentHost: ObservableObject {
                 },
                 terminalCanceller: { botId, turnId in
                     await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: botId, turnID: turnId)
+                    await ARM64GuestPTYAgentSessions.shared.cancel(sessionID: botId, turnID: turnId)
                 }
             )
             return ["cancelled": true]
@@ -6239,6 +6326,7 @@ public final class LocalAgentHost: ObservableObject {
             content: record.content, reasoning: record.reasoning, timestamp: record.updatedAt
         )
         preview.incomplete = true
+        preview.checkpointTurn = record.checkpointTurn
         recoveryPreviews[sessionId] = preview
     }
 
@@ -6265,7 +6353,7 @@ public final class LocalAgentHost: ObservableObject {
             sessionId: ctx.sessionId,
             content: ctx.recoveryContent.snapshot(maxBytes: ctx.streamState.contentByteCount - ctx.durability.content),
             reasoning: ctx.recoveryReasoning.snapshot(maxBytes: ctx.streamState.reasoningByteCount - ctx.durability.reasoning),
-            updatedAt: Date()
+            updatedAt: Date(), checkpointTurn: ctx.checkpointTurn
         )
         let url = streamingDraftURL(turnId: ctx.turnId)
         guard !draft.content.isEmpty || !draft.reasoning.isEmpty else {
@@ -6491,6 +6579,7 @@ public final class LocalAgentHost: ObservableObject {
            let userSeq = userMeta["seq"] as? Int,
            var list = messagesBySession[targetSessionId],
            let lastUserIdx = list.firstIndex(where: { $0.id == turnId && $0.sequence == nil }) {
+            if userSeq >= 0 { commitPendingThreadTitle(for: ctx) }
             let existing = list[lastUserIdx]
             let authId = (userMeta["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? existing.id
             let authTs: Date = {
@@ -6506,6 +6595,7 @@ public final class LocalAgentHost: ObservableObject {
                 timestamp: authTs,
                 sequence: userSeq
             )
+            list[lastUserIdx].checkpointTurn = userMeta["checkpointTurn"] as? Int
             messagesBySession[targetSessionId] = list
         }
         if let userRows = params["userMessages"] as? [[String: Any]], !userRows.isEmpty {
@@ -6526,6 +6616,7 @@ public final class LocalAgentHost: ObservableObject {
                     return Date()
                 }()
                 var item = ChatMessageItem(id: msgId, sessionId: targetSessionId, role: "assistant", content: text, reasoning: think, timestamp: ts, sequence: seq)
+                item.checkpointTurn = round["checkpointTurn"] as? Int
                 item.incomplete = (round["incomplete"] as? Bool) ?? isIncomplete
                 item.historyPreview = round["truncated"] as? Bool
                 Self.applyAssistantPresentation(round, to: &item)
@@ -6533,6 +6624,7 @@ public final class LocalAgentHost: ObservableObject {
                     // A bounded completion preview must not downgrade a full committed step.
                     if item.historyPreview == true, var existing = messagesBySession[targetSessionId]?[existingIdx],
                        existing.historyPreview != true {
+                        existing.checkpointTurn = item.checkpointTurn ?? existing.checkpointTurn
                         if item.retried == true { existing.retried = true }
                         if item.incomplete == true { existing.incomplete = true }
                         messagesBySession[targetSessionId]?[existingIdx] = existing
@@ -6565,6 +6657,7 @@ public final class LocalAgentHost: ObservableObject {
             if !finalText.isEmpty || !finalThink.isEmpty {
                 var item = ChatMessageItem(sessionId: targetSessionId, role: "assistant", content: finalText, reasoning: finalThink)
                 item.incomplete = isIncomplete
+                item.checkpointTurn = ctx.checkpointTurn
                 if let transcript = params["transcript"],
                    let bytes = try? JSONSerialization.data(withJSONObject: transcript) {
                     item.transcript = try? JSONDecoder().decode([ProviderMessage].self, from: bytes)
@@ -6655,6 +6748,12 @@ public final class LocalAgentHost: ObservableObject {
                     }
                     continue
                 }
+                if method == "runtime.workerExited" {
+                    if let value = params["workerID"] as? String, let workerID = UUID(uuidString: value) {
+                        await EmbeddedPythonRunner.shared.retirePackageWorker(workerID)
+                    }
+                    continue
+                }
                 if method == "runtime.recovering" {
                     self.startupWaitingPlugins = []
                     self.runtimeRecovering = true
@@ -6677,6 +6776,7 @@ public final class LocalAgentHost: ObservableObject {
                                 },
                                 terminalCanceller: { botId, turnId in
                                     await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: botId, turnID: turnId)
+                                    await ARM64GuestPTYAgentSessions.shared.cancel(sessionID: botId, turnID: turnId)
                                 }
                             )
                         }
@@ -6730,6 +6830,10 @@ public final class LocalAgentHost: ObservableObject {
                     self.handleDSHToolNotification(params)
                     continue
                 }
+                if method == "dsh.tool.output" {
+                    self.handleDSHToolOutput(params)
+                    continue
+                }
                 if method == "dsh.approval.event" {
                     if let sId = params["sessionId"] as? String {
                         self.activeTurnsBySession[sId]?.lastActivityAt = Date()
@@ -6753,6 +6857,11 @@ public final class LocalAgentHost: ObservableObject {
                           let sequence = raw["sequence"] as? Int, sequence >= 0,
                           let message = Self.decodeHistoryMessages(["messages": [raw]], sessionId: sessionId).first
                     else { continue }
+                    if params["steered"] as? Bool != true,
+                       params["clientTurnId"] as? String == turnId {
+                        self.commitPendingThreadTitle(for: ctx)
+                    }
+                    if let checkpointTurn = message.checkpointTurn { ctx.checkpointTurn = checkpointTurn }
                     if self.unconfirmedSubmissionSessions.contains(sessionId) {
                         self.unconfirmedSubmissionSessions.remove(sessionId)
                     }
@@ -6784,6 +6893,7 @@ public final class LocalAgentHost: ObservableObject {
                               let message = Self.decodeHistoryMessages(["messages": [raw]], sessionId: sessionId).first
                         else { continue }
                         committedMessage = message
+                        if let checkpointTurn = message.checkpointTurn { ctx.checkpointTurn = checkpointTurn }
                     } else {
                         guard params["message"] is NSNull else { continue }
                         committedMessage = nil
@@ -6939,7 +7049,8 @@ public final class LocalAgentHost: ObservableObject {
             || lowerTool == "web_fetch" || lowerTool == "web_search" || lowerTool.hasPrefix("remote_mcp")
             || lowerTool.hasPrefix("redteam_") || lowerTool.hasPrefix("browser_")
 
-        let approval = PendingApproval(id: id, sessionId: sessionId, turnId: turnId, tool: tool, summary: summary, isDSH: params["source"] as? String == "dsh", permissionMode: botMode)
+        let approval = PendingApproval(id: id, sessionId: sessionId, turnId: turnId, tool: tool, summary: summary, isDSH: params["source"] as? String == "dsh", permissionMode: botMode,
+                                       requiresExplicitApproval: params["requiresExplicitApproval"] as? Bool == true)
 
         // Evaluate automatic policies BEFORE mutating `pendingApprovals` or `streamState.phase`
         // so auto-approved / auto-blocked tool calls never flash an approval card on screen.
@@ -6955,7 +7066,8 @@ public final class LocalAgentHost: ObservableObject {
         // Task #3 (自动审查模式): when the user explicitly enables autoReview, bypass all
         // non-destructive approval prompts immediately without queuing a card, while preserving
         // catastrophic destructive guardrails (`isHighRiskDestructiveApproval`) and default `ask` mode.
-        if botMode == "autoReview" && !isHighRiskDestructive {
+        if botMode == "autoReview" && !isHighRiskDestructive
+            && !Self.requiresExplicitApproval(approval) {
             autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 自动审查放行：\(tool)", at: 0)
             if autoReviewLog.count > 40 { autoReviewLog = Array(autoReviewLog.prefix(40)) }
             Task { _ = await settleApproval(approval, approved: true) }
@@ -7002,6 +7114,12 @@ public final class LocalAgentHost: ObservableObject {
         return false
     }
 
+    private static func requiresExplicitApproval(_ approval: PendingApproval) -> Bool {
+        let tool = approval.tool.lowercased()
+        return approval.requiresExplicitApproval || tool == "python_pkg" || tool == "node_job_start"
+            || (tool == "node_exec" && approval.summary.contains("开启联网 fetch"))
+    }
+
     public func approveAndSwitchToAutoReview(id: String) async {
         guard let approval = pendingApprovals.first(where: { $0.id == id }) else { return }
         guard await settleApproval(approval, approved: true) else { return }
@@ -7022,7 +7140,8 @@ public final class LocalAgentHost: ObservableObject {
         let queued = pendingApprovals.filter { $0.sessionId == sessionId }
         for item in queued {
             let lower = item.tool.lowercased()
-            guard !Self.isHighRiskDestructiveApproval(tool: lower, summary: item.summary) else { continue }
+            guard !Self.isHighRiskDestructiveApproval(tool: lower, summary: item.summary),
+                  !Self.requiresExplicitApproval(item) else { continue }
             _ = await settleApproval(item, approved: true)
         }
     }
@@ -7068,6 +7187,8 @@ public final class LocalAgentHost: ObservableObject {
               ctx.turnId == turnId, !ctx.sentCancellation,
               let callId = params["callId"] as? String, !callId.isEmpty,
               let activityId = params["activityId"] as? String, !activityId.isEmpty else { return }
+        let checkpointTurn = params["checkpointTurn"] as? Int
+        if let checkpointTurn { ctx.checkpointTurn = max(ctx.checkpointTurn ?? checkpointTurn, checkpointTurn) }
         let existingIndex = dshToolActivities.lastIndex {
             $0.sessionId == sessionId && $0.id == activityId
         }
@@ -7116,6 +7237,7 @@ public final class LocalAgentHost: ObservableObject {
             if let finishedAt { dshToolActivities[index].finishedAt = finishedAt }
             if let sequence = params["sequence"] as? Int { dshToolActivities[index].sequence = sequence }
             if let callSequence = params["callSequence"] as? Int { dshToolActivities[index].callSequence = callSequence }
+            if let checkpointTurn { dshToolActivities[index].checkpointTurn = checkpointTurn }
             if let durationMs = params["durationMs"] as? Int { dshToolActivities[index].durationMs = durationMs }
             if phase == "started", let sequence = params["sequence"] as? Int {
                 dshToolActivities[index].callSequence = sequence
@@ -7134,6 +7256,7 @@ public final class LocalAgentHost: ObservableObject {
                 timestamp: Self.sessionDate(params["timestamp"]),
                 sequence: params["sequence"] as? Int,
                 callSequence: params["callSequence"] as? Int ?? (phase == "started" ? params["sequence"] as? Int : nil),
+                checkpointTurn: checkpointTurn,
                 durationMs: params["durationMs"] as? Int,
                 startedAt: startedAt, finishedAt: finishedAt,
                 intent: intent, parentCallId: params["parentCallId"] as? String,
@@ -7149,6 +7272,26 @@ public final class LocalAgentHost: ObservableObject {
                 ctx.streamState.liveToolSummary = nil
             }
         }
+    }
+
+    private func handleDSHToolOutput(_ params: [String: Any]) {
+        guard let sessionId = params["sessionId"] as? String,
+              let turnId = params["turnId"] as? String,
+              let context = activeTurnsBySession[sessionId],
+              context.turnId == turnId, !context.sentCancellation,
+              let callId = params["callId"] as? String, !callId.isEmpty,
+              let output = params["output"] as? String else { return }
+        let matches = dshToolActivities.indices.filter {
+            let item = dshToolActivities[$0]
+            return item.sessionId == sessionId && item.turnId == turnId && item.callId == callId
+                && item.toolName == "node_exec" && item.phase == "started"
+        }
+        guard matches.count == 1, let index = matches.first else { return }
+        let preview = SecretRedactor.redactCommonTokens(String(output.prefix(8_192)))
+        if dshToolActivities[index].result != preview {
+            dshToolActivities[index].result = preview
+        }
+        context.lastActivityAt = Date()
     }
 
     /// Keep timeline rows and their disk locators; only trim old, reloadable preview payloads.

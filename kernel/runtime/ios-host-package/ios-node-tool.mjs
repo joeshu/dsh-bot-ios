@@ -88,7 +88,8 @@ export async function executeIOSNodeSandbox({
 }) {
   validateNodeCode(code)
   if (signal?.aborted) throw new Error('Node.js sandbox execution was aborted.')
-  const releaseSlot = await acquireIOSNodeWorker({ timeoutMs: 20_000 })
+  const releaseSlot = await acquireIOSNodeWorker({ timeoutMs: 20_000, signal })
+  if (!releaseSlot && signal?.aborted) throw new Error('Node.js sandbox execution was aborted.')
   if (!releaseSlot) throw new Error('本机 Node.js 沙盒正忙，请稍后重试或取消其他 JS 任务。')
   if (signal?.aborted) {
     releaseSlot()
@@ -256,7 +257,7 @@ export function mountIOSNodeTools(ctx) {
     output: { schema: syncOutputSchema, render: (_args, value) => [{ type: 'text', text: value.output }] },
     timeoutMs: 110_000,
     async execute(args, exec) {
-      const { runtime } = iosHost()
+      const { runtime, rpc } = iosHost()
       const session = exec?.agent?.session
       const bridgeCtx = resolveSessionBridgeContext(ctx, runtime, session)
       const privateMode = Boolean(bridgeCtx && isPrivateSession(runtime, bridgeCtx.rootSessionId))
@@ -277,13 +278,19 @@ export function mountIOSNodeTools(ctx) {
 
       const approvalService = getOptionalService(ctx, 'approval')
       const needsApproval = allowNetwork || bridgeCtx?.permissionMode !== 'autoReview'
-      if (needsApproval && approvalService && typeof approvalService.request === 'function') {
+      if (needsApproval) {
+        if (!approvalService || typeof approvalService.request !== 'function') {
+          throw new Error('Node.js sandbox approval service is unavailable.')
+        }
         const outcome = await approvalService.request({
           agent: exec.agent,
           toolName: 'node_exec',
           ...(exec.callId ? { callId: exec.callId } : {}),
           reason: `Run Node.js 24 (${language.toUpperCase()}) sandbox script (${code.length} chars${allowNetwork ? ', network enabled' : ''})`,
-          displayReason: `允许在 Node.js 24 隔离 Worker 沙盒（64 MiB）运行以下 ${language.toUpperCase()} 脚本${allowNetwork ? '（开启联网 fetch）' : '（离线工作区模式）'}？\n\n${code.slice(0, 4000)}`,
+          displayReason: {
+            zh: `允许在 Node.js 24 隔离 Worker 沙盒（64 MiB）运行以下 ${language.toUpperCase()} 脚本${allowNetwork ? '（开启联网 fetch）' : '（离线工作区模式）'}？\n\n${code}`,
+            en: `Run this ${language.toUpperCase()} script in the Node.js 24 Worker sandbox${allowNetwork ? ' with network fetch enabled' : ' offline'}?\n\n${code}`,
+          },
           signal: exec.signal,
         })
         if (outcome !== 'allowed-once' && outcome !== 'allowed-session') {
@@ -291,15 +298,47 @@ export function mountIOSNodeTools(ctx) {
         }
       }
 
-      const res = await executeIOSNodeSandbox({
-        code,
-        language,
-        timeoutSeconds,
-        allowNetwork,
-        readOnly: false,
-        signal: exec.signal,
-      })
-      return { output: res.output }
+      // Native cards receive a bounded snapshot at most ten times per second.
+      // The final tool result remains the durable source of truth.
+      const canPreview = bridgeCtx?.surface === 'native' && typeof exec.callId === 'string'
+        && exec.callId.length > 0 && typeof rpc?.notify === 'function'
+      let preview = ''
+      let sentPreview = ''
+      let previewTimer
+      const flushPreview = () => {
+        previewTimer = undefined
+        if (!canPreview || preview === sentPreview || exec.signal?.aborted) return
+        try {
+          rpc.notify('dsh.tool.output', {
+            sessionId: bridgeCtx.botId, turnId: bridgeCtx.turnId,
+            callId: exec.callId, output: preview,
+          })
+          sentPreview = preview
+        } catch {}
+      }
+      const onChunk = canPreview ? (text) => {
+        if (preview.length >= 8_192) return
+        preview += String(text ?? '').slice(0, 8_192 - preview.length)
+        if (previewTimer === undefined) {
+          previewTimer = setTimeout(flushPreview, 100)
+          previewTimer.unref?.()
+        }
+      } : undefined
+      try {
+        const res = await executeIOSNodeSandbox({
+          code,
+          language,
+          timeoutSeconds,
+          allowNetwork,
+          readOnly: false,
+          signal: exec.signal,
+          onChunk,
+        })
+        return { output: res.output }
+      } finally {
+        clearTimeout(previewTimer)
+        flushPreview()
+      }
     },
   }))
 
@@ -353,8 +392,8 @@ export function mountIOSNodeTools(ctx) {
         callId: exec.callId,
         reason: `Start Node.js 24 (${language.toUpperCase()}) background job (${timeoutSeconds}s): ${label}`,
         displayReason: {
-          zh: `允许启动 Node.js 24 后台沙盒任务（${language.toUpperCase()}，超时 ${timeoutSeconds} 秒）？\n用途：${label}\n\n${args.code.slice(0, 4000)}`,
-          en: `Start Node.js 24 background sandbox job (${language.toUpperCase()}, ${timeoutSeconds}s)?\nPurpose: ${label}\n\n${args.code.slice(0, 4000)}`,
+          zh: `允许启动 Node.js 24 后台沙盒任务（${language.toUpperCase()}，超时 ${timeoutSeconds} 秒）？\n用途：${label}\n\n${args.code}`,
+          en: `Start Node.js 24 background sandbox job (${language.toUpperCase()}, ${timeoutSeconds}s)?\nPurpose: ${label}\n\n${args.code}`,
         },
         signal: exec.signal,
       })

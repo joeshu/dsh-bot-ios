@@ -164,6 +164,9 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
 
     public func validateBundledResources() async throws {
         installedRootfsURL = try await ISHRootfsStore.shared.installIfNeeded()
+        if booted {
+            try? await ISHRootfsStore.shared.confirmRecoveryMounted()
+        }
     }
 
     /// Live snapshot of active vs maximum iSH PTY session slots for diagnostics and UI.
@@ -361,7 +364,12 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
                 ))
             }
         }
-        if let error { throw error }
+        if let error {
+            await ISHRootfsStore.shared.recordRecoveryMountFailure(error.localizedDescription)
+            throw error
+        }
+        // Recovery remains pending until the bridge confirms a successful mount.
+        try? await ISHRootfsStore.shared.confirmRecoveryMounted()
     }
 
     private static func validateWorkspaceContainsNoSymbolicLinks(

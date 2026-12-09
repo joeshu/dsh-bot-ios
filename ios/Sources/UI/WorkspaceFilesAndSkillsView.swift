@@ -488,7 +488,6 @@ public struct SkillsManagerView: View {
     """
     @State private var status = ""
     @State private var pendingDeleteSkill: SkillEntry?
-    @State private var didMigrateLegacySkills = false
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -500,27 +499,6 @@ public struct SkillsManagerView: View {
             .appendingPathComponent("skills", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
-
-    private func migrateLegacySkillsIfNeeded() {
-        guard !didMigrateLegacySkills else { return }
-        didMigrateLegacySkills = true
-        let fm = FileManager.default
-        let dir = skillsRoot
-        let legacyDir = host.workspace.appendingPathComponent("skills", isDirectory: true)
-        if let legacyItems = try? fm.contentsOfDirectory(at: legacyDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
-            for item in legacyItems {
-                let srcFile = item.hasDirectoryPath ? item.appendingPathComponent("SKILL.md") : item
-                guard srcFile.pathExtension.lowercased() == "md", fm.fileExists(atPath: srcFile.path) else { continue }
-                let folder = item.hasDirectoryPath ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
-                let dstDir = dir.appendingPathComponent(folder, isDirectory: true)
-                let dstFile = dstDir.appendingPathComponent("SKILL.md")
-                if !fm.fileExists(atPath: dstFile.path) {
-                    try? fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
-                    try? fm.copyItem(at: srcFile, to: dstFile)
-                }
-            }
-        }
     }
 
     private func skillSummary(_ content: String) -> String {
@@ -556,7 +534,7 @@ public struct SkillsManagerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            OfflinePacksAndSkillsSection(host: host)
+            OfflinePacksAndSkillsSection(host: host, onSaved: { reload() })
 
             Section("已安装技能（\(filteredSkills.count)）") {
                 if filteredSkills.isEmpty {
@@ -712,7 +690,6 @@ public struct SkillsManagerView: View {
     }
 
     private func reload() {
-        migrateLegacySkillsIfNeeded()
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(
             at: skillsRoot,

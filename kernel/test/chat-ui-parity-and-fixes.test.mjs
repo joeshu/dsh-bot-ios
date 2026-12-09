@@ -297,7 +297,7 @@ test('18-item deep streaming & chat UI audit: hot-path O(1) caches, retry priori
   const models = read('ios/Sources/Runtime/AgentModels.swift');
   assert.match(models, /public private\(set\) var activeThinkingStartedAt: Date\?/, '#6: StreamingTurnState must expose activeThinkingStartedAt');
   assert.match(models, /public private\(set\) var activeStepStartedAt: Date\?/, '#6: StreamingTurnState must track per-step activeStepStartedAt');
-  assert.match(models, /if segment\.characterCount == 0 && !text\.isEmpty/, '#1: sealLastSegmentIfNeeded must avoid O(N) text.count rescan when characterCount is already tracked');
+  assert.match(models, /segment\.characterCount = text\.count/, '#1: sealed segments recount graphemes spanning stream deltas');
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /struct StreamingTurnRow: View, Equatable/, '#2: StreamingTurnRow must conform to Equatable');

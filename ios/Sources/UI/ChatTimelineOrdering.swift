@@ -191,10 +191,9 @@ final class ChatTranscriptProjection {
         }
         for activity in liveActivities where seen.insert(activity.id).inserted {
             let ownerID: String?
-            if let exactTurn = userBoundaries.last(where: { $0.id == activity.turnId }) {
-                // Before the user message is committed, its temporary ID is the turn ID.
-                ownerID = exactTurn.id
-            } else if let sequence = activity.callSequence ?? activity.sequence {
+            if let temporaryTurn = userBoundaries.last(where: { $0.id == activity.turnId && $0.sequence == nil }) {
+                ownerID = temporaryTurn.id
+            } else if let sequence = activity.callSequence ?? activity.sequence, !sequencedUsers.isEmpty {
                 // A tool that began before a steer stays with the original user turn.
                 var low = 0
                 var high = sequencedUsers.count
@@ -204,6 +203,9 @@ final class ChatTranscriptProjection {
                     else { high = middle }
                 }
                 ownerID = low > 0 ? sequencedUsers[low - 1].id : nil
+            } else if let exactTurn = userBoundaries.last(where: { $0.id == activity.turnId }) {
+                // Before the user message is committed, its temporary ID is the turn ID.
+                ownerID = exactTurn.id
             } else {
                 ownerID = userBoundaries.last(where: { $0.timestamp <= activity.timestamp })?.id
             }

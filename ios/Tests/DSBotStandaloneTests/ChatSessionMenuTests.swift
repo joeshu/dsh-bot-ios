@@ -2,6 +2,15 @@ import XCTest
 @testable import DSBotStandalone
 
 final class ChatSessionMenuTests: XCTestCase {
+    @MainActor
+    func testAutomaticTitleSkipsPathsAndFencedCode() {
+        XCTAssertEqual(BotThreadStore.synthesizedThreadTitle(from: "/usr/bin/env python3\n请修复缓存重复行"), "修复缓存重复行")
+        XCTAssertEqual(BotThreadStore.synthesizedThreadTitle(from: "```python\nprint('hello')\n```\n检查缓存逻辑"), "检查缓存逻辑")
+        XCTAssertNil(BotThreadStore.synthesizedThreadTitle(from: "```sh\necho hello\n```"))
+        XCTAssertEqual(BotThreadStore.synthesizedThreadTitle(from: "````md\n```\ncode\n````\n请检查缓存"), "检查缓存")
+        XCTAssertEqual(BotThreadStore.synthesizedThreadTitle(from: "~~~sh\n````\necho hello\n~~~\n修复任务"), "修复任务")
+    }
+
     private func context(privateChat: Bool = false, group: Bool = false, busy: Bool = false,
                          botBusy: Bool = false, hasHistory: Bool = true, draft: Bool = false,
                          plan: Bool = false) -> ChatSessionMenu.Context {

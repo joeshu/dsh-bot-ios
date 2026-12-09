@@ -240,8 +240,10 @@ public struct DSHPendingApprovalCard: View {
             Text(approval.confirmationReason)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if approval.tool.lowercased() == "terminal_exec" {
-                Text("当前这项命令仍需批准。自动审查会自动放行多数非高危操作；请完整检查下方命令。")
+            if ["terminal_exec", "node_exec", "node_job_start"].contains(approval.tool.lowercased()) {
+                Text(approval.tool.lowercased() == "terminal_exec"
+                     ? "当前这项命令仍需批准。自动审查会自动放行多数非高危操作；请完整检查下方命令。"
+                     : "请完整检查下方程序后决定是否运行。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ScrollView(.vertical) {

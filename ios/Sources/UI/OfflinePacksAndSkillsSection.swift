@@ -5,18 +5,22 @@ public struct DistilledSkillCandidate: Identifiable, Equatable, Sendable {
     public let id: String
     public let signature: String
     public let occurrences: Int
+    public let sourceSessionCount: Int
 }
 
 /// Workspace & Skills extension section for verified Offline Packs (`OfflinePackStore`)
 /// and trajectory-distilled skills (`SkillDistiller`).
 public struct OfflinePacksAndSkillsSection: View {
     @ObservedObject var host: LocalAgentHost
+    let onSaved: () -> Void
     @State private var distilledCandidates: [DistilledSkillCandidate] = []
     @State private var isDistilling = false
+    @State private var savingCandidateID: String?
     @State private var statusNote: String?
 
-    public init(host: LocalAgentHost) {
+    public init(host: LocalAgentHost, onSaved: @escaping () -> Void = {}) {
         self.host = host
+        self.onSaved = onSaved
     }
 
     public var body: some View {
@@ -52,48 +56,62 @@ public struct OfflinePacksAndSkillsSection: View {
             }
 
             Section {
-                if distilledCandidates.isEmpty {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("跨会话技能沉淀")
-                                .font(.subheadline.weight(.semibold))
-                            Text("扫描非私密会话轨迹，提炼高频成功工具链为可复用技能")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        DSActionButton("扫描轨迹", icon: "sparkles", variant: .glass, isLoading: isDistilling) {
-                            Task {
-                                isDistilling = true
-                                distilledCandidates = await host.distillSkills()
-                                isDistilling = false
-                                statusNote = distilledCandidates.isEmpty
-                                    ? "暂无新的重复工具链可沉淀"
-                                    : "发现 \(distilledCandidates.count) 条高频工具链"
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("跨会话技能沉淀")
+                            .font(.subheadline.weight(.semibold))
+                        Text("扫描最近 100 个非私密会话，每个最多读取 2000 条事件；只展示至少在 2 个会话重复的成功工具链")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    DSActionButton(distilledCandidates.isEmpty ? "扫描轨迹" : "重新扫描", icon: "sparkles", variant: .glass, isLoading: isDistilling) {
+                        guard !isDistilling, savingCandidateID == nil else { return }
+                        isDistilling = true
+                        Task {
+                            defer { isDistilling = false }
+                            do {
+                                let result = try await host.distillSkills()
+                                distilledCandidates = result.candidates
+                                let summary = result.candidates.isEmpty ? "未发现重复工具链" : "发现 \(result.candidates.count) 条候选流程"
+                                statusNote = result.skipped > 0 ? "\(summary)，\(result.skipped) 个会话未能读取" : summary
+                            } catch {
+                                statusNote = "扫描失败：\(error.localizedDescription)"
                             }
                         }
                     }
-                } else {
-                    ForEach(distilledCandidates) { item in
-                        VStack(alignment: .leading, spacing: DS.Space.s8) {
-                            Text(item.signature)
-                                .font(DS.Font.monoFootnote)
-                            Text("跨会话复用 \(item.occurrences) 次 · 已过滤私密会话")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: DS.Space.s8) {
-                                DSActionButton("保存为技能", icon: "plus.circle.fill", variant: .prominent) {
-                                    distilledCandidates.removeAll { $0.id == item.id }
-                                    statusNote = "已保存技能模板 \(item.id)"
-                                    DSHaptics.notify(.success)
-                                }
-                                DSActionButton("忽略", variant: .ghost) {
-                                    distilledCandidates.removeAll { $0.id == item.id }
+                }
+                ForEach(distilledCandidates) { item in
+                    VStack(alignment: .leading, spacing: DS.Space.s8) {
+                        Text(item.signature)
+                            .font(DS.Font.monoFootnote)
+                        Text("\(item.sourceSessionCount) 个会话中出现 \(item.occurrences) 次 · 模板需补充具体步骤")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: DS.Space.s8) {
+                            DSActionButton("保存为技能模板", icon: "plus.circle.fill", variant: .prominent, isLoading: savingCandidateID == item.id) {
+                                guard savingCandidateID == nil, !isDistilling else { return }
+                                savingCandidateID = item.id
+                                Task {
+                                    defer { savingCandidateID = nil }
+                                    do {
+                                        let path = try await host.saveDistilledSkill(item)
+                                        distilledCandidates.removeAll { $0.id == item.id }
+                                        onSaved()
+                                        statusNote = "已保存模板：\(path)，请补充具体步骤。模型自动调用默认关闭。"
+                                        DSHaptics.notify(.success)
+                                    } catch {
+                                        statusNote = "保存失败：\(error.localizedDescription)"
+                                        DSHaptics.notify(.error)
+                                    }
                                 }
                             }
+                            DSActionButton("忽略", variant: .ghost) {
+                                distilledCandidates.removeAll { $0.id == item.id }
+                            }
                         }
-                        .padding(.vertical, 4)
                     }
+                    .padding(.vertical, 4)
                 }
                 if let statusNote {
                     Text(statusNote)

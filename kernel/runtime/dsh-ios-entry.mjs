@@ -36,7 +36,7 @@ import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { capabilityCatalogPage } from './capability-catalog.mjs'
-import { ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
+import { CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
 import { ToolSearchEngine, buildDeferredDeclarations } from './tool-search.mjs'
@@ -45,7 +45,8 @@ import { CapabilityProvisioner } from './capability-provisioner.mjs'
 import { createProductionV4Provisioner, getProvisionerReadiness } from './v4-provisioner-wiring.mjs'
 import { reconcileProfileWebRoster } from './web-roster-repair.mjs'
 import { SessionWorkspaceIsolator } from './session-workspace-isolator.mjs'
-import { SkillDistiller } from './skill-distiller.mjs'
+import { SkillDistiller, distillPersistedSkills, saveDistilledSkill } from './skill-distiller.mjs'
+import { migrateLegacySkills } from './legacy-skill-migration.mjs'
 let DatabaseSync = null; try { ({ DatabaseSync } = await import('node:sqlite')) } catch {}
 import { SessionOrganizerStore } from './session-organizer-store.mjs'
 import { CostTracker } from './cost-tracker.mjs'
@@ -106,56 +107,17 @@ const INSTALL_ANCHOR = fileURLToPath(new URL('./package.json', import.meta.url))
 const INSTALL_DIR = fileURLToPath(new URL('./', import.meta.url))
 const PROFILE_DIR = resolveProfileDir(PROFILE, WORKSPACE)
 
-function syncSkillSourceDir(sourceDir, sandboxSkillsDir) {
-  if (!sourceDir || !existsSync(sourceDir)) return 0
-  let synced = 0
-  try {
-    const entries = readdirSync(sourceDir, { withFileTypes: true })
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) {
-        const srcSkill = join(sourceDir, entry.name, 'SKILL.md')
-        const dstDir = join(sandboxSkillsDir, entry.name)
-        const dstSkill = join(dstDir, 'SKILL.md')
-        if (existsSync(srcSkill)) {
-          const shouldCopy = !existsSync(dstSkill)
-            || statSync(srcSkill).mtimeMs > statSync(dstSkill).mtimeMs
-          if (shouldCopy) {
-            mkdirSync(dstDir, { recursive: true })
-            copyFileSync(srcSkill, dstSkill)
-            synced += 1
-          }
-        }
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
-        const folder = entry.name.replace(/\.md$/i, '')
-        if (!folder || folder.toLowerCase() === 'readme') continue
-        const srcFile = join(sourceDir, entry.name)
-        const dstDir = join(sandboxSkillsDir, folder)
-        const dstSkill = join(dstDir, 'SKILL.md')
-        const shouldCopy = !existsSync(dstSkill)
-          || statSync(srcFile).mtimeMs > statSync(dstSkill).mtimeMs
-        if (shouldCopy) {
-          mkdirSync(dstDir, { recursive: true })
-          copyFileSync(srcFile, dstSkill)
-          synced += 1
-        }
-      }
-    }
-  } catch {}
-  return synced
+function syncLegacySkillsToWorkspaceFiles(includeRedteam = false) {
+  const sources = [{ id: 'legacy-user', directory: join(WORKSPACE, 'skills') }]
+  if (includeRedteam) {
+    sources.push(
+      { id: 'legacy-redteam-package', directory: join(PROFILE_DIR, 'node_modules', 'dsh-purge-safe', 'skills', 'redteam') },
+      { id: 'legacy-redteam-user', directory: join(WORKSPACE, 'redteam', 'skills') },
+    )
+  }
+  return migrateLegacySkills({ workspace: WORKSPACE, files: WORKSPACE_FILES, sources, onError: (message) => console.warn(message) })
 }
 
-function syncLegacySkillsToWorkspaceFiles(includeRedteam = false) {
-  if (!WORKSPACE || !WORKSPACE_FILES) return 0
-  const sandboxSkillsDir = join(WORKSPACE_FILES, 'skills')
-  let total = 0
-  total += syncSkillSourceDir(join(WORKSPACE, 'skills'), sandboxSkillsDir)
-  if (includeRedteam) {
-    total += syncSkillSourceDir(join(PROFILE_DIR, 'node_modules', 'dsh-purge-safe', 'skills', 'redteam'), sandboxSkillsDir)
-    total += syncSkillSourceDir(join(WORKSPACE, 'redteam', 'skills'), sandboxSkillsDir)
-  }
-  return total
-}
 syncLegacySkillsToWorkspaceFiles()
 
 function workerWire() {
@@ -426,9 +388,10 @@ function assistantHistoryRow(event, botId, retried = false) {
   }
 }
 
-function eventMessages(events, botId, retried = retriedAttemptSequences(events)) {
+function eventMessages(events, botId, retried = retriedAttemptSequences(events), checkpoint = new CheckpointTurn()) {
   const messages = []
   for (const event of events) {
+    const checkpointTurn = checkpoint.observe(event)
     if (event.type === 'user/message') {
       const sourceKind = event.data?.source?.kind
       if (sourceKind === 'model-selection' || sourceKind === 'tool-jobs') continue
@@ -447,11 +410,11 @@ function eventMessages(events, botId, retried = retriedAttemptSequences(events))
       if (!sourceKind || sourceKind === 'user' || sourceKind === 'schedule') {
         const raw = messageText(event.data.content)
         const content = sourceKind === 'schedule' && raw ? `⏰ [定时任务] ${raw}` : raw
-        if (content) messages.push({ id: event.data.id, sessionId: botId, role: 'user', content, reasoning: '', timestamp: event.time, sequence: event.seq })
+        if (content) messages.push({ id: event.data.id, sessionId: botId, role: 'user', content, reasoning: '', checkpointTurn, timestamp: event.time, sequence: event.seq })
       }
     } else if (event.type === 'assistant/message' || event.type === 'assistant/attempt') {
       const row = assistantHistoryRow(event, botId, retried.has(event.seq))
-      if (row) messages.push(row)
+      if (row) messages.push({ ...row, checkpointTurn })
     }
   }
   return messages
@@ -543,9 +506,11 @@ class PTCToolCalls {
 function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, callFrom = 0) {
   const activities = new Map()
   const calls = new ChatToolCalls()
+  const checkpoint = new CheckpointTurn()
   const ptc = new PTCToolCalls()
   const parentLinks = new ToolParentLinks()
   for (const event of events) {
+    const checkpointTurn = checkpoint.observe(event)
     const data = event?.data
     const parentTask = parentLinks.resolve(data)
     parentLinks.note(event)
@@ -564,7 +529,7 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
         id: chatToolID(source.seq),
         callId: subCallId,
         sessionId: botId,
-        turnId: `dsh-history-ptc-${parentCallId}`,
+        turnId: `dsh-history-ptc-${parentCallId}`, checkpointTurn,
         toolName: String(data?.name ?? 'DSH tool'),
         fileSummary: fileActivitySummary(String(data?.name ?? ''), source.data?.arguments),
         phase: isStart ? 'unknown' : chatToolOutcome(data, String(data?.name ?? '')),
@@ -590,7 +555,7 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
       const id = chatToolID(event.seq)
       calls.add(event)
       const activity = {
-        id, callId, sessionId: botId, turnId: `dsh-history-${turn}`,
+        id, callId, sessionId: botId, turnId: `dsh-history-${turn}`, checkpointTurn,
         toolName: String(data?.name ?? 'DSH tool'), phase: 'unknown',
         fileSummary: fileActivitySummary(String(data?.name ?? ''), data?.arguments),
         intent: toolIntentMetadata(data?.arguments, String(data?.name ?? '')),
@@ -1234,25 +1199,6 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           }
         } catch {}
       }
-      try {
-        syncLegacySkillsToWorkspaceFiles()
-        const skillsDir = join(WORKSPACE_FILES, 'skills')
-        if (existsSync(skillsDir)) {
-          const entries = readdirSync(skillsDir, { withFileTypes: true }).slice(0, 20)
-          const names = []
-          for (const entry of entries) {
-            if (entry.name.startsWith('.')) continue
-            if (entry.isDirectory() && existsSync(join(skillsDir, entry.name, 'SKILL.md'))) {
-              names.push(entry.name)
-            } else if (entry.isFile() && entry.name.endsWith('.md')) {
-              names.push(entry.name.replace(/\.md$/i, ''))
-            }
-          }
-          if (names.length > 0) {
-            chunks.push(`工作区可用用户 Skills（位于 skills/<名称>/SKILL.md）：${names.join(', ')}。当用户提及相关技能时可读取对应 skills/<名称>/SKILL.md 遵循其流程。`)
-          }
-        }
-      } catch {}
       const combined = chunks.join('\n\n')
       if (combined === lastRulesHash) return
       lastRulesHash = combined
@@ -1597,6 +1543,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
     }
 
     const liveToolCalls = new ChatToolCalls()
+    const liveCheckpoint = new CheckpointTurn()
     const approvalToolsById = new Map()
     const approvalToolLocator = new ApprovalToolLocator(true)
     const livePTC = new PTCToolCalls()
@@ -1605,6 +1552,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       if (session?.id !== id) return
       const active = runtime.activeTurns.get(id)
       if (!active || active.done) return
+      const checkpointTurn = liveCheckpoint.observe(event)
       if (event?.type === 'tool/call' || event?.type === 'tool/ptc-dispatch-start' || event?.type === 'approval/asked' || event?.type === 'turn/end') {
         flushPendingDeltas()
       }
@@ -1619,7 +1567,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
             rpc.notify('chat.userCommitted', {
               sessionId: botId,
               turnId: active.turnId,
-              message: row,
+              message: { ...row, checkpointTurn },
               ...(isInitialUser ? { clientTurnId: active.turnId } : { steered: true }),
             })
           }
@@ -1636,7 +1584,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
                        Buffer.byteLength(JSON.stringify(row)) <= 600 * 1024)) {
             active.lastPromotedSequence = event.seq
             rpc.notify('chat.stepCommitted', {
-              sessionId: botId, turnId: active.turnId, sequence: event.seq, message: row ?? null,
+              sessionId: botId, turnId: active.turnId, sequence: event.seq, message: row ? { ...row, checkpointTurn } : null,
               streamVersion: 1, deltaThrough: deltaRelay.watermark(active.turnId),
             })
             scheduleDurabilityReceipt(active, session)
@@ -1701,7 +1649,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         const finishedAt = !isStart && Number.isSafeInteger(event.time) ? event.time : undefined
         if (isStart) runtime.toolIntentDiagnostics.recordParentLink(Boolean(parentTask))
         rpc.notify('dsh.tool.event', {
-          sessionId: botId, turnId: active.turnId, callId,
+          sessionId: botId, turnId: active.turnId, callId, checkpointTurn,
           activityId: chatToolID(source.seq),
           parentCallId, parentTask,
           toolName: String(data.name ?? 'DSH tool'),
@@ -1726,7 +1674,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         if (!callId) return
         liveToolCalls.add(event)
         rpc.notify('dsh.tool.event', {
-          sessionId: botId, turnId: active.turnId, callId, toolName,
+          sessionId: botId, turnId: active.turnId, callId, toolName, checkpointTurn,
           activityId: chatToolID(event.seq), callSequence: event.seq,
           phase: 'started', intent: runtime.toolIntentDiagnostics.record(event.data?.arguments, toolName),
           arguments: toolActivityArguments(event.data?.arguments),
@@ -1747,7 +1695,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       rpc.notify('dsh.tool.event', {
         sessionId: botId, turnId: active.turnId, callId, toolName,
         activityId: call ? chatToolID(call.seq) : chatToolID(event.seq, { orphan: true }),
-        ...(call ? { callSequence: call.seq } : {}),
+        ...(call ? { callSequence: call.seq, checkpointTurn: liveCheckpoint.sequenceFor(call) } : {}),
         phase: chatToolOutcome(event.data, toolName),
         intent: toolIntentMetadata(call?.data?.arguments, toolName),
         fileSummary: fileActivitySummary(toolName, call?.data?.arguments),
@@ -3276,10 +3224,38 @@ rpc.handle('backup.recovered.list', () => ({ archives: recoveredChats.list() }))
 rpc.handle('backup.recovered.read', ({ id } = {}) => ({ messages: recoveredChats.read(id) ?? null }))
 rpc.handle('backup.history', () => ({ history: batch3Backup.listHistory(20) }))
 
-rpc.handle('session.skills.distill', async (params = {}) => {
+let distilledSkillSources = new Map()
+
+async function scanDistilledSkills({ sourceIDs, onSources } = {}) {
+  return await distillPersistedSkills({
+    persistence: runtime.persistence,
+    distiller: v4SkillDistiller,
+    sourceIDs,
+    onSources,
+    isPrivate: isPrivateBotOrThread,
+  })
+}
+
+rpc.handle('session.skills.distill', async () => {
   requireV4Services()
-  const trajectories = Array.isArray(params.trajectories) ? params.trajectories : []
-  return { skills: v4SkillDistiller.distill(trajectories) }
+  const sources = new Map()
+  const result = await scanDistilledSkills({ onSources: (id, ids) => sources.set(id, ids) })
+  distilledSkillSources = new Map(result.skills.map(({ skillId }) => [skillId, sources.get(skillId)]))
+  return result
+})
+
+rpc.handle('session.skills.save', async ({ skillId } = {}) => {
+  requireV4Services()
+  if (typeof skillId !== 'string' || !/^trajectory-[0-9a-f]{16}$/.test(skillId)) {
+    throw new TypeError('Invalid skill candidate.')
+  }
+  // Rescan so a privacy change or removal cannot leave an actionable stale candidate.
+  const sourceIDs = distilledSkillSources.get(skillId)
+  if (!sourceIDs) throw new Error('候选技能已变化，请重新扫描。')
+  const { skills } = await scanDistilledSkills({ sourceIDs })
+  const candidate = skills.find(item => item.skillId === skillId)
+  if (!candidate) throw new Error('候选技能已变化，请重新扫描。')
+  return saveDistilledSkill(WORKSPACE_FILES, candidate)
 })
 
 rpc.handle('job.chunk', async (params = {}) => {
@@ -3767,16 +3743,18 @@ async function startTurn(params, preparation) {
       durabilityUnconfirmed = false
       const turnEvents = active.agent.session.snapshotEvents(startSeq, nextSeq)
       const retried = retriedAttemptSequences(turnEvents)
+      const checkpoint = new CheckpointTurn()
       for (const event of turnEvents) {
+        const checkpointTurn = checkpoint.observe(event)
         if (event.type === 'user/message' && (!event.data?.source || event.data.source.kind === 'user')) {
           if (!persistedUserMessage) {
             persistedUserMessage = {
               id: event.data.id,
               seq: event.seq,
-              timestamp: event.time,
+              timestamp: event.time, checkpointTurn,
             }
           }
-          const [uRow] = eventMessages([event], botId)
+          const [uRow] = eventMessages([event], botId, retried, checkpoint)
           if (uRow) {
             persistedUserMessages.push(
               uRow.content.length > 48 * 1024 || Buffer.byteLength(JSON.stringify(uRow)) > 48 * 1024
@@ -3789,7 +3767,7 @@ async function startTurn(params, preparation) {
         if (event.type !== 'assistant/message' && event.type !== 'assistant/attempt') continue
         const row = assistantHistoryRow(event, botId, retried.has(event.seq) || turn.acceptedAttemptSeqs?.has(event.seq) === true)
         if (row) {
-          persistedAssistantMessages.push({ ...row, seq: row.sequence })
+          persistedAssistantMessages.push({ ...row, seq: row.sequence, checkpointTurn })
         }
       }
       const end = turnEvents.findLast((event) => event.type === 'turn/end')
@@ -4644,13 +4622,20 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
     const beyond = stop < endSeq && events.some((e) => e.type === 'assistant/attempt')
       ? (await handle.read(stop, Math.min(64, endSeq - stop))).events : []
     const retried = retriedAttemptSequences([...events, ...beyond])
+    const lookbackStart = Math.max(startSeq, cursor - 96)
+    const before = lookbackStart < cursor
+      ? (await handle.read(lookbackStart, cursor - lookbackStart)).events : []
+    const checkpoint = new CheckpointTurn()
+    const boundary = runtime.persistence.precedingTurnBoundary(id, lookbackStart)
+    if (boundary) checkpoint.observe(boundary)
+    for (const event of before) checkpoint.observe(event)
     let bytes = 0
     let nextCursor = stop
     const messages = []
     for (const event of events) {
       // Project only the records that this page can send. A huge later reply
       // should not inflate the first page's temporary heap or JSON serialization.
-      const [row] = eventMessages([event], sessionId, retried)
+      const [row] = eventMessages([event], sessionId, retried, checkpoint)
       if (!row) continue
       const length = row.content.length + row.reasoning.length
       const payload = length > 48 * 1024 || Buffer.byteLength(JSON.stringify(row)) > 48 * 1024
@@ -4669,10 +4654,6 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
     let toolActivities = []
     let approvals = []
     if (hasToolCalls || hasApprovals) {
-      const lookbackStart = Math.max(startSeq, cursor - 64)
-      const before = lookbackStart < cursor
-        ? (await handle.read(lookbackStart, cursor - lookbackStart)).events
-        : []
       const lookaheadEnd = Math.min(summary.eventCount, nextCursor + 128)
       const tailFromEvents = events.filter((e) => e.seq >= nextCursor && e.seq < lookaheadEnd)
       const coveredEnd = beyond.length > 0 ? beyond[beyond.length - 1].seq + 1 : Math.max(nextCursor, stop)
@@ -4680,7 +4661,7 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
         ? (await handle.read(coveredEnd, lookaheadEnd - coveredEnd)).events
         : []
       const bySeq = new Map()
-      for (const e of [...before, ...windowEvents, ...tailFromEvents, ...beyond, ...extraAfter]) {
+      for (const e of [boundary, ...before, ...windowEvents, ...tailFromEvents, ...beyond, ...extraAfter]) {
         if (e && Number.isSafeInteger(e.seq)) bySeq.set(e.seq, e)
       }
       const contextEvents = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
@@ -4741,8 +4722,12 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
     const more = lastAttempt && end < summary.eventCount && !events.some((event) => event.seq > lastAttempt.seq &&
       ['assistant/message', 'assistant/attempt', 'turn/end'].includes(event.type))
       ? (await handle.read(end, Math.min(96, summary.eventCount - end))).events : []
-    visibleMessages = eventMessages(events, sessionId, retriedAttemptSequences([...events, ...more]))
-    const activityEvents = [...events]
+    const boundary = runtime.persistence.precedingTurnBoundary(id, start)
+    const checkpoint = new CheckpointTurn()
+    if (boundary) checkpoint.observe(boundary)
+    visibleMessages = eventMessages(events, sessionId, retriedAttemptSequences([...events, ...more]), checkpoint)
+    const activityEvents = events.slice()
+    if (boundary) activityEvents.unshift(boundary)
     const approvals = await approvalEventsForHistoryPage(handle, events, start, end, summary.eventCount)
     const calls = new ChatToolCalls()
     const unresolvedPageCalls = new Set()
@@ -4777,7 +4762,9 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
       // Keep the normal tool look-ahead's explicitly matched results and
       // add surrounding events solely to complete PTC call/turn association.
       const contextType = (event) => ['turn/start', 'turn/end', 'tool/call', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch'].includes(event.type)
-      toolContext = [...before.filter(contextType), ...activityEvents, ...after.filter(contextType)]
+      const earlierBoundary = runtime.persistence.precedingTurnBoundary(id, from)
+      toolContext = [...(earlierBoundary ? [earlierBoundary] : []), ...before.filter(contextType),
+        ...events, ...activityEvents.filter(event => event.seq >= end), ...after.filter(contextType)]
         .sort((left, right) => left.seq - right.seq)
     }
     return {

@@ -73,6 +73,7 @@ final class ChatPublicReadingPositions {
 
 extension ChatView {
     func locateTimelineRow(_ target: String, partID: String? = nil, using proxy: ScrollViewProxy) {
+        if partID?.hasPrefix("tool-") == true { toolFocusRequest = UUID() }
         offsetRestoration = nil
         pendingTailScroll?.cancel()
         pendingTailScroll = nil

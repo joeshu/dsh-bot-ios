@@ -121,13 +121,12 @@ private struct StreamingTextSegmentCard: View, Equatable {
     var hasMultipleTextSegments: Bool = false
     var fullTurnTextProvider: (() -> String)? = nil
     var onSelectToSteer: ((String) -> Void)? = nil
+    var onSelectGeneratedText: ((String) -> Void)? = nil
     @Environment(\.isPrivateSession) private var isPrivateSession
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var copiedLiveCode = false
     @AppStorage("dsbot.chat.wrapCode") private var wrapLiveCode = false
     @State private var codeCopyGeneration = UUID()
-    @State private var selectionSnapshot: String = ""
-    @State private var showsSelectionSnapshot = false
 
     private static func stabilizeUnclosedInlineMarkdown(_ raw: String) -> String {
         let lastLine = raw.split(separator: "\n", omittingEmptySubsequences: false).last ?? raw[...]
@@ -415,21 +414,22 @@ private struct StreamingTextSegmentCard: View, Equatable {
         }
         #if canImport(UIKit)
         .contextMenu {
-            if let onSelectToSteer, hasSelectableText {
+            if onSelectToSteer != nil, hasSelectableText {
                 Button {
-                    let selectedText = segmentTextProvider().trimmingCharacters(in: .whitespacesAndNewlines)
-                    let snippet = String(selectedText.prefix(120))
-                    onSelectToSteer(snippet)
+                    let segment = segmentTextProvider().trimmingCharacters(in: .whitespacesAndNewlines)
+                    let snippet = String(segment.prefix(120))
+                    if !snippet.isEmpty { onSelectToSteer?(snippet) }
                     DSHaptics.impact(.soft)
                 } label: {
-                    Label("引用此句插话", systemImage: "arrow.triangle.turn.up.right.circle")
+                    Label("引用本段开头", systemImage: "arrow.triangle.turn.up.right.circle")
                 }
             }
-            Button {
-                selectionSnapshot = segmentTextProvider()
-                showsSelectionSnapshot = true
-            } label: {
-                Label("选取已生成文字", systemImage: "text.cursor")
+            if let onSelectGeneratedText {
+                Button {
+                    onSelectGeneratedText(segmentTextProvider())
+                } label: {
+                    Label("选取已生成文字", systemImage: "text.cursor")
+                }
             }
             Button {
                 UIPasteboard.general.string = segmentTextProvider()
@@ -451,9 +451,6 @@ private struct StreamingTextSegmentCard: View, Equatable {
             }
         }
         #endif
-        .sheet(isPresented: $showsSelectionSnapshot) {
-            SelectableMessageTextSheet(content: selectionSnapshot, reasoning: "")
-        }
         .task(id: codeCopyGeneration) {
             guard copiedLiveCode else { return }
             do { try await Task.sleep(nanoseconds: 2_000_000_000) }
@@ -532,6 +529,7 @@ public struct StreamingTurnRow: View, Equatable {
             && lhs.liveStream === rhs.liveStream
             && lhs.activeTurnActivities == rhs.activeTurnActivities
             && lhs.focusedToolRowID == rhs.focusedToolRowID
+            && lhs.toolFocusRequest == rhs.toolFocusRequest
             && lhs.showsBotIdentity == rhs.showsBotIdentity
             && lhs.hasRunningTurnToolInTimeline == rhs.hasRunningTurnToolInTimeline
             && lhs.awaitingRetry == rhs.awaitingRetry
@@ -541,12 +539,15 @@ public struct StreamingTurnRow: View, Equatable {
     @ObservedObject var liveStream: StreamingTurnState
     let activeTurnActivities: [DSHToolActivity]
     let focusedToolRowID: String?
+    let toolFocusRequest: UUID?
     let showsBotIdentity: Bool
     let hasRunningTurnToolInTimeline: Bool
     let awaitingRetry: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
     let onSelectToSteer: ((String) -> Void)?
+    let onSelectGeneratedText: ((String) -> Void)?
+    let onOpenThinking: ((ChatThinkingReaderSnapshot) -> Void)?
     let onStreamGrowth: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -556,24 +557,30 @@ public struct StreamingTurnRow: View, Equatable {
         liveStream: StreamingTurnState,
         activeTurnActivities: [DSHToolActivity] = [],
         focusedToolRowID: String? = nil,
+        toolFocusRequest: UUID? = nil,
         showsBotIdentity: Bool = true,
         hasRunningTurnToolInTimeline: Bool = false,
         awaitingRetry: Bool = false,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
         onSelectToSteer: ((String) -> Void)? = nil,
+        onSelectGeneratedText: ((String) -> Void)? = nil,
+        onOpenThinking: ((ChatThinkingReaderSnapshot) -> Void)? = nil,
         onStreamGrowth: @escaping () -> Void
     ) {
         self.botName = botName
         self.liveStream = liveStream
         self.activeTurnActivities = activeTurnActivities
         self.focusedToolRowID = focusedToolRowID
+        self.toolFocusRequest = toolFocusRequest
         self.showsBotIdentity = showsBotIdentity
         self.hasRunningTurnToolInTimeline = hasRunningTurnToolInTimeline
         self.awaitingRetry = awaitingRetry
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
         self.onSelectToSteer = onSelectToSteer
+        self.onSelectGeneratedText = onSelectGeneratedText
+        self.onOpenThinking = onOpenThinking
         self.onStreamGrowth = onStreamGrowth
     }
 
@@ -621,7 +628,8 @@ public struct StreamingTurnRow: View, Equatable {
                 isCurrentTurn: true,
                 contentRevision: segment.revision,
                 contentByteCount: segment.utf8ByteCount,
-                contentCharacterCount: segment.characterCount
+                contentCharacterCount: segment.characterCount,
+                onOpenReader: onOpenThinking
             )
             .equatable()
         case .text(let rawText, let blocks, let tail, let isComplete):
@@ -650,7 +658,8 @@ public struct StreamingTurnRow: View, Equatable {
                     phaseAccent: settled ? DS.Color.accent : phaseAccent,
                     hasMultipleTextSegments: hasMultipleTextSegments,
                     fullTurnTextProvider: { [liveStream] in liveStream.content },
-                    onSelectToSteer: onSelectToSteer
+                    onSelectToSteer: onSelectToSteer,
+                    onSelectGeneratedText: onSelectGeneratedText
                 )
                 .equatable()
             }
@@ -662,6 +671,7 @@ public struct StreamingTurnRow: View, Equatable {
                     sessionID: liveStream.sessionId ?? "",
                     isCurrentTurn: true,
                     focusedToolRowID: focusedToolRowID,
+                    toolFocusRequest: toolFocusRequest,
                     onOpen: { activity in onViewToolFull?(activity) },
                     onOpenFile: onOpenFile
                 )

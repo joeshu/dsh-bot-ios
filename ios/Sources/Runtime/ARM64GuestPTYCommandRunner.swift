@@ -262,9 +262,7 @@ public actor ARM64GuestPTYCommandRunner {
                 do {
                     stream = try await runtime.openPTY(owner: owner, rows: 24, columns: 80, timeoutSeconds: ptyOpenTimeout)
                 } catch {
-                    // Still full: evict oldest persistent session to keep one-shot commands unblocked.
-                    _ = await ARM64GuestPTYAgentSessions.shared.closeOldestIfAny()
-                    stream = try await runtime.openPTY(owner: owner, rows: 24, columns: 80, timeoutSeconds: ptyOpenTimeout)
+                    throw error
                 }
             } else {
                 throw error
@@ -460,6 +458,8 @@ public actor ARM64GuestPTYAgentSessions {
         var alive: Bool = true
         var exitStatus: Int32?
         var readerTask: Task<Void, Never>?
+        var busy = true
+        var activeTurnID: String?
 
         init(terminalID: String, sessionID: String, owner: ARM64GuestPTYOwner) {
             self.terminalID = terminalID
@@ -476,6 +476,13 @@ public actor ARM64GuestPTYAgentSessions {
     private let maxBufferChars = 64 * 1024
     private let idleTimeoutSeconds: TimeInterval = 600
     private var sessions: [String: ManagedSession] = [:]
+    private var openingCount = 0
+    private var openingOwners: [TurnKey: Set<ARM64GuestPTYOwner>] = [:]
+    private struct TurnKey: Hashable {
+        let sessionID: String
+        let turnID: String
+    }
+    private var cancelledTurns: [TurnKey: Date] = [:]
 
     public init(runtime: any LinuxPTYRuntime = LinuxPTYRuntimeRegistry.shared) {
         self.runtime = runtime
@@ -483,6 +490,7 @@ public actor ARM64GuestPTYAgentSessions {
 
     public func open(
         sessionID: String,
+        turnID: String = "",
         cwd: String? = nil,
         environment: [String: String]? = nil
     ) async throws -> String {
@@ -490,20 +498,38 @@ public actor ARM64GuestPTYAgentSessions {
         guard !sessionID.isEmpty else {
             throw ARM64GuestPTYProtocolError.invalidOwner
         }
-        if sessions.count >= maxSessions {
-            if let oldest = sessions.values.min(by: { $0.lastUsedAt < $1.lastUsedAt }) {
-                await close(terminalID: oldest.terminalID)
-            }
+        let key = turnID.isEmpty ? nil : TurnKey(sessionID: sessionID, turnID: turnID)
+        pruneCancelledTurns()
+        if let key, cancelledTurns[key] != nil { throw CancellationError() }
+        guard sessions.count + openingCount < maxSessions else {
+            throw ARM64GuestPTYProtocolError.sessionLimitReached
         }
+        openingCount += 1
+        var openingReserved = true
+        defer { if openingReserved { openingCount -= 1 } }
         let validatedCwd = try ARM64GuestPTYCommandPolicy.validateWorkspaceCwd(cwd)
         let envPrefix = try ARM64GuestPTYCommandPolicy.buildEnvironmentPrefix(environment)
         let terminalID = "agt_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         guard let owner = ARM64GuestPTYOwner(kind: .bot, sessionID: sessionID, terminalID: terminalID) else {
             throw ARM64GuestPTYProtocolError.invalidOwner
         }
+        if let key { openingOwners[key, default: []].insert(owner) }
+        defer {
+            if let key {
+                openingOwners[key]?.remove(owner)
+                if openingOwners[key]?.isEmpty == true { openingOwners.removeValue(forKey: key) }
+            }
+        }
         let stream = try await runtime.openPTY(owner: owner, rows: 24, columns: 100, timeoutSeconds: 60)
+        if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false) {
+            await runtime.closePTY(owner: owner)
+            throw CancellationError()
+        }
         let managed = ManagedSession(terminalID: terminalID, sessionID: sessionID, owner: owner)
+        managed.activeTurnID = turnID.isEmpty ? nil : turnID
         sessions[terminalID] = managed
+        openingCount -= 1
+        openingReserved = false
         managed.readerTask = Task { [weak self] in
             do {
                 for try await event in stream {
@@ -518,57 +544,137 @@ public actor ARM64GuestPTYAgentSessions {
         var initCmd = ARM64GuestPTYCommandPolicy.standardGuestEnvironmentPreamble()
         if !envPrefix.isEmpty { initCmd += envPrefix }
         if let guestCwd = validatedCwd {
-            initCmd += "cd -- \(ARM64GuestPTYCommandPolicy.shellSingleQuote(guestCwd))\n"
+            initCmd += "cd -- \(ARM64GuestPTYCommandPolicy.shellSingleQuote(guestCwd)) || exit 2\n"
         }
-        let readyToken = "DSBOT_READY_" + UUID().uuidString.prefix(8)
-        initCmd += "printf '\\n\(readyToken)\\n'\n"
-        try await runtime.sendInput(Data(initCmd.utf8), owner: owner)
-        _ = await waitForSentinel(terminalID: terminalID, sentinel: readyToken, timeoutSeconds: 15)
-        managed.buffer = ""
-        managed.lastUsedAt = Date()
-        return terminalID
+        let readyToken = "DSBOT_READY_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        initCmd += "printf '\\n%s\\n' '\(readyToken)'\n"
+        do {
+            try await runtime.sendInput(Data(initCmd.utf8), owner: owner)
+            let becameReady = await waitForSentinel(
+                terminalID: terminalID, sentinel: "\n\(readyToken)\n", timeoutSeconds: 15
+            )
+            if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false) {
+                await closeManaged(terminalID: terminalID)
+                throw CancellationError()
+            }
+            guard becameReady, managed.alive, sessions[terminalID] === managed else {
+                throw ARM64GuestPTYProtocolError.guestRejected("Terminal failed to become ready.")
+            }
+            managed.buffer = ""
+            managed.lastUsedAt = Date()
+            managed.busy = false
+            managed.activeTurnID = nil
+            return terminalID
+        } catch {
+            await closeManaged(terminalID: terminalID)
+            throw error
+        }
     }
 
     public func exec(
         terminalID: String,
+        sessionID: String,
         command rawCommand: String,
-        timeoutSeconds: UInt64 = 60
+        timeoutSeconds: UInt64 = 60,
+        turnID: String = ""
     ) async throws -> (output: String, exitCode: Int32, timedOut: Bool) {
-        guard let session = sessions[terminalID], session.alive else {
-            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session '\(terminalID)' is not active. Open a new session first.")
+        let session = try ownedSession(terminalID: terminalID, sessionID: sessionID)
+        guard session.alive else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is not active.")
+        }
+        guard !session.busy else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is busy.")
         }
         let command = try ARM64GuestPTYCommandPolicy.validate(rawCommand)
+        let key = TurnKey(sessionID: sessionID, turnID: turnID)
+        pruneCancelledTurns()
+        if !turnID.isEmpty, cancelledTurns[key] != nil { throw CancellationError() }
         let boundedTimeout = min(max(3, timeoutSeconds), 180)
+        session.busy = true
+        session.activeTurnID = turnID.isEmpty ? nil : turnID
+        defer {
+            session.busy = false
+            session.activeTurnID = nil
+        }
         session.lastUsedAt = Date()
+        let pendingOutput = session.buffer
         session.buffer = ""
-        let marker = "DSBOT_DONE_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(10)
-        let payload = "\u{15}{\n\(command)\n} </dev/null\n__dsbot_rc=$?\nprintf '\\n\(marker):%d\\n' \"$__dsbot_rc\"\n"
-        try await runtime.sendInput(Data(payload.utf8), owner: session.owner)
+        let marker = "DSBOT_DONE_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let payload = "\u{15}{\n\(command)\n} </dev/null\n__dsbot_rc=$?\nprintf '\\n%s:%d\\n' '\(marker)' \"$__dsbot_rc\"\n"
+        do {
+            try await runtime.sendInput(Data(payload.utf8), owner: session.owner)
+        } catch {
+            await closeManaged(terminalID: terminalID)
+            throw error
+        }
 
-        let matched = await waitForSentinel(terminalID: terminalID, sentinel: "\(marker):", timeoutSeconds: boundedTimeout)
-        let raw = session.buffer
-        session.buffer = ""
-        session.lastUsedAt = Date()
-        if !matched {
-            return (output: raw, exitCode: -1, timedOut: true)
+        let deadline = Date().addingTimeInterval(TimeInterval(boundedTimeout))
+        while Date() < deadline && !Task.isCancelled {
+            guard sessions[terminalID] === session, session.alive else {
+                if cancelledTurns[key] != nil { throw CancellationError() }
+                throw ARM64GuestPTYProtocolError.guestRejected("Terminal exited before the command completed.")
+            }
+            let normalized = session.buffer.replacingOccurrences(of: "\r\n", with: "\n")
+            if let markerRange = normalized.range(of: "\(marker):"),
+               let lineEnd = normalized[markerRange.upperBound...].firstIndex(of: "\n") {
+                let code = normalized[markerRange.upperBound..<lineEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let exitCode = Int32(code) else {
+                    await closeManaged(terminalID: terminalID)
+                    throw ARM64GuestPTYProtocolError.guestRejected("Terminal returned an invalid exit status.")
+                }
+                let output = String(normalized[..<markerRange.lowerBound]).trimmingCharacters(in: .newlines)
+                session.buffer = pendingOutput + String(normalized[normalized.index(after: lineEnd)...])
+                session.lastUsedAt = Date()
+                return (output: output, exitCode: exitCode, timedOut: false)
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        if let range = raw.range(of: "\(marker):") {
-            let outputPart = String(raw[..<range.lowerBound]).trimmingCharacters(in: .newlines)
-            let tail = String(raw[range.upperBound...])
-            let codeStr = tail.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == " " }).first.map(String.init) ?? "0"
-            let rc = Int32(codeStr) ?? 0
-            return (output: outputPart, exitCode: rc, timedOut: false)
+        let output = pendingOutput + session.buffer
+        await closeManaged(terminalID: terminalID)
+        if Task.isCancelled { throw CancellationError() }
+        return (output: output, exitCode: -1, timedOut: true)
+    }
+
+    public func cancel(sessionID: String, turnID: String) async {
+        guard !sessionID.isEmpty, !turnID.isEmpty else { return }
+        pruneCancelledTurns()
+        let key = TurnKey(sessionID: sessionID, turnID: turnID)
+        cancelledTurns[key] = Date()
+        if let owners = openingOwners[key] {
+            for owner in owners { await runtime.closePTY(owner: owner) }
         }
-        return (output: raw, exitCode: 0, timedOut: false)
+        let ids = sessions.values.filter { $0.sessionID == sessionID && $0.activeTurnID == turnID }.map(\.terminalID)
+        for id in ids { await closeManaged(terminalID: id) }
+    }
+
+    private func pruneCancelledTurns() {
+        let now = Date()
+        cancelledTurns = cancelledTurns.filter { now.timeIntervalSince($0.value) < 600 }
+        if cancelledTurns.count >= 1024,
+           let oldest = cancelledTurns.min(by: { $0.value < $1.value })?.key {
+            cancelledTurns.removeValue(forKey: oldest)
+        }
     }
 
     public func send(
         terminalID: String,
+        sessionID: String,
         input: String,
-        waitMilliseconds: Int = 500
+        waitMilliseconds: Int = 500,
+        turnID: String = ""
     ) async throws -> String {
-        guard let session = sessions[terminalID], session.alive else {
-            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session '\(terminalID)' is not active.")
+        let session = try ownedSession(terminalID: terminalID, sessionID: sessionID)
+        guard session.alive, !session.busy else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is inactive or busy.")
+        }
+        let key = turnID.isEmpty ? nil : TurnKey(sessionID: sessionID, turnID: turnID)
+        pruneCancelledTurns()
+        if let key, cancelledTurns[key] != nil { throw CancellationError() }
+        session.busy = true
+        session.activeTurnID = turnID.isEmpty ? nil : turnID
+        defer {
+            session.busy = false
+            session.activeTurnID = nil
         }
         guard input.utf8.count <= 8_192 else {
             throw ARM64GuestPTYProtocolError.guestRejected("terminal_session input exceeds 8 KiB.")
@@ -577,15 +683,20 @@ public actor ARM64GuestPTYAgentSessions {
         try await runtime.sendInput(Data(input.utf8), owner: session.owner)
         let clampedWait = max(50, min(waitMilliseconds, 10_000))
         try? await Task.sleep(nanoseconds: UInt64(clampedWait) * 1_000_000)
+        if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false)
+            || sessions[terminalID] !== session || !session.alive {
+            throw CancellationError()
+        }
         let out = session.buffer
         session.buffer = ""
         session.lastUsedAt = Date()
         return out
     }
 
-    public func read(terminalID: String) throws -> (output: String, alive: Bool) {
-        guard let session = sessions[terminalID] else {
-            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session '\(terminalID)' not found.")
+    public func read(terminalID: String, sessionID: String) throws -> (output: String, alive: Bool) {
+        let session = try ownedSession(terminalID: terminalID, sessionID: sessionID)
+        guard !session.busy else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is busy.")
         }
         let out = session.buffer
         session.buffer = ""
@@ -594,7 +705,12 @@ public actor ARM64GuestPTYAgentSessions {
     }
 
     @discardableResult
-    public func close(terminalID: String) async -> Bool {
+    public func close(terminalID: String, sessionID: String) async -> Bool {
+        guard sessions[terminalID]?.sessionID == sessionID else { return false }
+        return await closeManaged(terminalID: terminalID)
+    }
+
+    private func closeManaged(terminalID: String) async -> Bool {
         guard let session = sessions.removeValue(forKey: terminalID) else { return false }
         session.alive = false
         session.readerTask?.cancel()
@@ -604,24 +720,24 @@ public actor ARM64GuestPTYAgentSessions {
     }
 
     @discardableResult
-    public func closeAll() async -> Int {
-        let ids = Array(sessions.keys)
+    public func closeAll(sessionID: String? = nil) async -> Int {
+        let ids = sessions.values.filter { sessionID == nil || $0.sessionID == sessionID }.map(\.terminalID)
         for id in ids {
-            await close(terminalID: id)
+            await closeManaged(terminalID: id)
         }
         return ids.count
     }
 
     @discardableResult
     public func closeOldestIfAny() async -> Bool {
-        guard let oldest = sessions.values.min(by: { $0.lastUsedAt < $1.lastUsedAt }) else {
+        guard let oldest = sessions.values.filter({ !$0.busy }).min(by: { $0.lastUsedAt < $1.lastUsedAt }) else {
             return false
         }
-        return await close(terminalID: oldest.terminalID)
+        return await closeManaged(terminalID: oldest.terminalID)
     }
 
-    public func list() -> [SessionInfo] {
-        sessions.values.map {
+    public func list(sessionID: String? = nil) -> [SessionInfo] {
+        sessions.values.filter { sessionID == nil || $0.sessionID == sessionID }.map {
             SessionInfo(
                 terminalID: $0.terminalID,
                 sessionID: $0.sessionID,
@@ -635,11 +751,18 @@ public actor ARM64GuestPTYAgentSessions {
     public func pruneIdleSessions(forceAll: Bool) async {
         let now = Date()
         let toClose = sessions.values.filter { session in
-            forceAll || !session.alive || now.timeIntervalSince(session.lastUsedAt) > idleTimeoutSeconds
+            forceAll || !session.alive || (!session.busy && now.timeIntervalSince(session.lastUsedAt) > idleTimeoutSeconds)
         }.map(\.terminalID)
         for id in toClose {
-            await close(terminalID: id)
+            await closeManaged(terminalID: id)
         }
+    }
+
+    private func ownedSession(terminalID: String, sessionID: String) throws -> ManagedSession {
+        guard let session = sessions[terminalID], session.sessionID == sessionID else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Terminal session not found for this owner.")
+        }
+        return session
     }
 
     private func handleEvent(_ event: ARM64GuestPTYEvent, terminalID: String) {
@@ -665,11 +788,9 @@ public actor ARM64GuestPTYAgentSessions {
 
     private func waitForSentinel(terminalID: String, sentinel: String, timeoutSeconds: UInt64) async -> Bool {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
-        while Date() < deadline {
+        while Date() < deadline && !Task.isCancelled {
             guard let session = sessions[terminalID] else { return false }
-            if session.buffer.contains(sentinel) {
-                // Give a brief moment for the trailing exit code digits + newline to flush.
-                try? await Task.sleep(nanoseconds: 40_000_000)
+            if session.buffer.replacingOccurrences(of: "\r\n", with: "\n").contains(sentinel) {
                 return true
             }
             if !session.alive { return false }

@@ -6,8 +6,26 @@ struct ChatTurnToolSummary: View {
     @State private var expanded = false
     @State private var visibleCount = 8
 
+    static func orderedReceipts(_ receipts: [DSHToolActivity]) -> [DSHToolActivity] {
+        ChatTimelineOrdering.ordered(receipts) {
+            .init(id: $0.id, sequence: $0.callSequence, timestamp: $0.startedAt ?? $0.timestamp)
+        }
+    }
+
+    static func laterSuccessfulCall(in receipts: [DSHToolActivity]) -> DSHToolActivity? {
+        let failures = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .failed }
+        guard !failures.isEmpty, failures.allSatisfy({ activity in
+            guard let call = activity.callSequence, let result = activity.sequence else { return false }
+            return result > call
+        }), let lastFailureResult = failures.compactMap(\.sequence).max() else { return nil }
+        return orderedReceipts(receipts).last {
+            ChatToolExecutionState(phase: $0.phase) == .succeeded && ($0.callSequence ?? Int.min) > lastFailureResult
+        }
+    }
+
     var body: some View {
-        let failed = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .failed }
+        let ordered = Self.orderedReceipts(receipts)
+        let failed = ordered.filter { ChatToolExecutionState(phase: $0.phase) == .failed }
         let cancelled = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .cancelled }.count
         let unknown = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .unknown }.count
         let duration = receipts.compactMap(\.durationMs).filter { $0 >= 0 }.reduce(0) { sum, value in
@@ -25,7 +43,24 @@ struct ChatTurnToolSummary: View {
                 }
             }
             if expanded {
-                ForEach(Array(receipts.prefix(visibleCount))) { activity in
+                if !failed.isEmpty {
+                    Text("请对照失败记录与后续工具结果，确认是否完成复验。")
+                        .font(.caption)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let laterSuccess = Self.laterSuccessfulCall(in: ordered) {
+                        Button {
+                            onLocate(laterSuccess)
+                        } label: {
+                            Label("后续成功 · \(ToolIntentPresenter.present(laterSuccess).title)", systemImage: "arrow.turn.down.right")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(DS.Color.accent)
+                                .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                        }
+                        .accessibilityHint("定位这条后续工具记录，请核实是否为复验")
+                    }
+                }
+                ForEach(Array(ordered.prefix(visibleCount))) { activity in
                     ChatTimelineCompactTool(activity: activity, approval: nil,
                                             onOpen: { onLocate(activity) }, onOpenFile: nil)
                 }
@@ -40,8 +75,9 @@ struct ChatTurnToolSummary: View {
     }
 
     private func summaryButton(duration: Int, cancelled: Int, unknown: Int) -> some View {
+        let hasMissingDuration = receipts.contains { ($0.durationMs ?? -1) < 0 }
         let stats = ["本轮工具 \(receipts.count) 项",
-                     duration > 0 ? "累计 \(ToolIntentPresenter.formatCompactDuration(ms: duration))" : nil,
+                     duration > 0 ? "\(hasMissingDuration ? "已记录累计" : "累计") \(ToolIntentPresenter.formatCompactDuration(ms: duration))" : nil,
                      cancelled > 0 ? "\(cancelled) 项已取消" : nil,
                      unknown > 0 ? "\(unknown) 项未确认" : nil]
         return Button { expanded.toggle() } label: {
@@ -58,7 +94,7 @@ struct ChatTurnToolSummary: View {
     private func failureButton(_ failed: [DSHToolActivity]) -> some View {
         if let first = failed.first {
             Button { onLocate(first) } label: {
-                Label("\(failed.count) 项失败", systemImage: "exclamationmark.circle")
+                Label("\(failed.count) 项失败 · 复验需核实", systemImage: "exclamationmark.circle")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DS.Color.statusDanger)
                     .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)

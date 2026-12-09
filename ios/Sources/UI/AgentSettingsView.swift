@@ -1161,6 +1161,8 @@ public struct RuntimeDiagnosticsAndBackupView: View {
     @State private var status = ""
     @State private var isRestarting = false
     @State private var isMigratingRootfs = false
+    @State private var rootfsRecoveryState: RootfsRecoveryState = .none
+    @State private var rootfsRecoveryError: String?
     @State private var isExportingDiag = false
     @State private var pendingDangerAction: RuntimeDangerAction?
 
@@ -1181,15 +1183,15 @@ public struct RuntimeDiagnosticsAndBackupView: View {
         var message: String {
             switch self {
             case .restartRuntime: return "会短暂中断当前本地引擎连接，已保存的会话与配置不会丢失。"
-            case .safeModeRestart: return "下次启动将暂不加载第三方插件；排查完成后可点击“重置崩溃计数”一键撤销。"
-            case .migrateRootfs: return "会备份现有根文件系统并重新初始化 Linux 环境，耗时较长，请勿切换退出。"
+            case .safeModeRestart: return "重启后将暂不加载第三方插件；排查完成后可重启引擎恢复正常加载。"
+            case .migrateRootfs: return "完全退出并重新打开 App 后，下次启动 iSH 时将备份现有根文件系统并安装内置镜像。"
             case .resetCrashCounter: return "将清除安全模式标记与崩溃计数，下次重启恢复常规插件加载。"
             }
         }
         var confirmLabel: String {
             switch self {
             case .restartRuntime: return "立即重启引擎"
-            case .safeModeRestart: return "预约安全模式并重启"
+            case .safeModeRestart: return "以安全模式重启"
             case .migrateRootfs: return "备份并修复"
             case .resetCrashCounter: return "重置并恢复正常"
             }
@@ -1305,6 +1307,15 @@ public struct RuntimeDiagnosticsAndBackupView: View {
                 LabeledContent("连续未完成启动计数", value: "\(safeModeGuard.consecutiveBootCrashes)")
                 LabeledContent("当前安全恢复态", value: (host.isDSHRecoveryMode || safeModeGuard.isSafeModeRequested) ? "已开启" : "正常")
 
+                if rootfsRecoveryState != .none {
+                    LabeledContent("iSH 根文件系统修复", value: rootfsRecoveryLabel)
+                    if let rootfsRecoveryError {
+                        Text(SecretRedactor.redactCommonTokens(rootfsRecoveryError))
+                            .font(.caption)
+                            .foregroundStyle(DS.Color.statusDanger)
+                    }
+                }
+
                 Button {
                     DSHaptics.impact(.light)
                     pendingDangerAction = .restartRuntime
@@ -1334,7 +1345,7 @@ public struct RuntimeDiagnosticsAndBackupView: View {
                     pendingDangerAction = .migrateRootfs
                 } label: {
                     Label(
-                        isMigratingRootfs ? "正在修复 iSH 根文件系统…" : "备份并升级/修复 iSH Linux 根文件系统",
+                        rootfsRecoveryActionTitle,
                         systemImage: "arrow.triangle.2.circlepath.doc.on.clipboard"
                     )
                     .dsFont(.intentTitle)
@@ -1342,7 +1353,9 @@ public struct RuntimeDiagnosticsAndBackupView: View {
                     .frame(minHeight: DS.Space.minTap, alignment: .leading)
                 }
                 .buttonStyle(DSPressableButtonStyle(scale: 0.985))
-                .disabled(isMigratingRootfs)
+                .disabled(isMigratingRootfs || (rootfsRecoveryState != .none
+                    && rootfsRecoveryState != .invalid
+                    && rootfsRecoveryState != .awaitingMount))
 
                 if safeModeGuard.consecutiveBootCrashes > 0 || safeModeGuard.isSafeModeRequested {
                     Button {
@@ -1387,7 +1400,10 @@ public struct RuntimeDiagnosticsAndBackupView: View {
         .background(DS.Color.surfaceGrouped)
         .navigationTitle("系统诊断与工程恢复")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { memoryGovernor.refreshSnapshot() }
+        .onAppear {
+            memoryGovernor.refreshSnapshot()
+            Task { await refreshRootfsRecoveryStatus() }
+        }
         .confirmationDialog(
             pendingDangerAction?.title ?? "",
             isPresented: Binding(
@@ -1408,6 +1424,31 @@ public struct RuntimeDiagnosticsAndBackupView: View {
         }
     }
 
+    private var rootfsRecoveryLabel: String {
+        switch rootfsRecoveryState {
+        case .none: return "无"
+        case .awaitingAppRestart: return "等待重新打开 App"
+        case .awaitingStart: return "等待启动 iSH"
+        case .awaitingMount: return "等待新根文件系统挂载成功"
+        case .invalid: return "修复请求无法读取"
+        }
+    }
+
+    private var rootfsRecoveryActionTitle: String {
+        if isMigratingRootfs { return "正在安排 iSH 根文件系统修复…" }
+        switch rootfsRecoveryState {
+        case .invalid: return "重建修复请求并备份 iSH 根文件系统"
+        case .awaitingMount: return "重新安排 iSH 根文件系统修复"
+        default: return "备份并升级/修复 iSH Linux 根文件系统"
+        }
+    }
+
+    private func refreshRootfsRecoveryStatus() async {
+        let snapshot = await ISHRootfsStore.shared.status()
+        rootfsRecoveryState = snapshot.recoveryState
+        rootfsRecoveryError = snapshot.recoveryError
+    }
+
     private func executeDangerAction(_ action: RuntimeDangerAction) {
         DSHaptics.impact(.medium)
         switch action {
@@ -1421,24 +1462,25 @@ public struct RuntimeDiagnosticsAndBackupView: View {
             }
         case .safeModeRestart:
             isRestarting = true
-            safeModeGuard.requestSafeModeOnNextBoot()
-            status = "已预约安全模式，正在重启…"
+            status = "正在以安全模式重启…"
             Task {
                 defer { isRestarting = false }
-                status = await host.restartRuntime()
+                status = await host.restartRuntime(safeMode: true)
                 DSHaptics.notify(.warning)
             }
         case .migrateRootfs:
             isMigratingRootfs = true
-            status = "正在备份并修复 iSH Linux 根文件系统…"
+            status = "正在安排 iSH Linux 根文件系统修复…"
             Task {
                 defer { isMigratingRootfs = false }
                 do {
-                    _ = try await ISHRootfsStore.shared.migrateOrResetRootfs(strategy: .backupAndReplace)
-                    status = "已完成 iSH Linux 根文件系统备份与修复流程。"
+                    try await ISHRootfsStore.shared.scheduleRecovery()
+                    await refreshRootfsRecoveryStatus()
+                    status = "已安排修复。请完全退出并重新打开 App，然后启动 iSH。"
                     DSHaptics.notify(.success)
                 } catch {
-                    status = "iSH Linux 根文件系统修复未完成：\(SecretRedactor.redactCommonTokens(error.localizedDescription))"
+                    await refreshRootfsRecoveryStatus()
+                    status = "无法安排 iSH Linux 根文件系统修复：\(SecretRedactor.redactCommonTokens(error.localizedDescription))"
                     DSHaptics.notify(.error)
                 }
             }

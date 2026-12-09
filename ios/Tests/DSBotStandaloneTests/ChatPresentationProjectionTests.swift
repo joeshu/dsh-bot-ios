@@ -52,6 +52,69 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(ui.settledBuildCount, 2)
     }
 
+    func testLiveToolReceiptsFollowSteeringMessageSequence() {
+        let original = ChatMessageItem(id: "live", sessionId: "current", role: "user", content: "开始", sequence: 10)
+        let steer = ChatMessageItem(id: "steer", sessionId: "current", role: "user", content: "插话", sequence: 20)
+        var before = activity("before", turn: "live")
+        before.callSequence = 15
+        var after = activity("after", turn: "live")
+        after.callSequence = 21
+        let snapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [original, steer], tools: [before, after]), cache: false)
+        XCTAssertEqual(snapshot.toolReceiptsByUserMessage["live"]?.map(\.id), ["before"])
+        XCTAssertEqual(snapshot.toolReceiptsByUserMessage["steer"]?.map(\.id), ["after"])
+        let settled = ChatTranscriptProjection().snapshot(
+            for: input(messages: [original, steer], tools: [before, after], active: nil), cache: false)
+        XCTAssertEqual(settled.toolReceiptsByUserMessage["live"]?.map(\.id), ["before"])
+        XCTAssertEqual(settled.toolReceiptsByUserMessage["steer"]?.map(\.id), ["after"])
+    }
+
+    @MainActor
+    func testToolSummaryOrdersCallsAndRequiresEvidenceOfLaterExecution() {
+        var failed = activity("failed", turn: "live")
+        failed.phase = "failed"
+        failed.callSequence = 15
+        failed.sequence = 18
+        var earlier = activity("earlier", turn: "live")
+        earlier.callSequence = 12
+        earlier.sequence = 20
+        var concurrent = activity("concurrent", turn: "live")
+        concurrent.callSequence = 16
+        concurrent.sequence = 22
+        var later = activity("later", turn: "live")
+        later.callSequence = 21
+        later.sequence = 23
+        let shuffled = [later, concurrent, failed, earlier]
+        XCTAssertEqual(ChatTurnToolSummary.orderedReceipts(shuffled).map(\.id), ["earlier", "failed", "concurrent", "later"])
+        XCTAssertEqual(ChatTurnToolSummary.laterSuccessfulCall(in: shuffled)?.id, "later")
+        XCTAssertNil(ChatTurnToolSummary.laterSuccessfulCall(in: [concurrent, failed, earlier]))
+        failed.sequence = nil
+        XCTAssertNil(ChatTurnToolSummary.laterSuccessfulCall(in: [later, failed]))
+        failed.sequence = 18
+        later.callSequence = nil
+        XCTAssertNil(ChatTurnToolSummary.laterSuccessfulCall(in: [later, failed]))
+    }
+
+    @MainActor
+    func testToolSummaryUnknownOrderUsesDeterministicTimestampAndID() {
+        var a = activity("a", turn: "live")
+        var b = activity("b", turn: "live")
+        a.timestamp = Date(timeIntervalSince1970: 1)
+        b.timestamp = a.timestamp
+        XCTAssertEqual(ChatTurnToolSummary.orderedReceipts([b, a]).map(\.id), ["a", "b"])
+    }
+
+    func testTemporaryUserTurnRetainsLiveToolsBeforeItsSequenceIsKnown() {
+        let previous = ChatMessageItem(id: "previous", sessionId: "current", role: "user", content: "旧消息", sequence: 10)
+        let temporary = ChatMessageItem(id: "live", sessionId: "current", role: "user", content: "新消息")
+        var current = activity("current", turn: "live")
+        current.callSequence = 21
+        let snapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [previous, temporary], tools: [current]), cache: false)
+        XCTAssertNil(snapshot.toolReceiptsByUserMessage["previous"])
+        XCTAssertEqual(snapshot.toolReceiptsByUserMessage["live"]?.map(\.id), ["current"])
+    }
+
     func testHiddenApprovalStillAvailableInTrajectoryAndPrivateSnapshotIsNotRetained() {
         let ui = ChatTranscriptProjection()
         var receipt = DSHApprovalAudit(id: "approval", sessionId: "current", toolName: "read",

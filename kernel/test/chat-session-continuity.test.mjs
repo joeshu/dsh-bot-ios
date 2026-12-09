@@ -78,11 +78,31 @@ test('retry distinguishes acknowledged, expired and unconfirmed without regenera
 test('queue action is visible text and live performance counters moved to details', () => {
   const stream = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
   const stats = section(chat, 'private var sessionStatisticsView:', 'func attachMarkedImage')
-  assert.match(chat, /Text\("排队"\)/)
+  assert.match(chat, /Text\("排队发送"\)/)
   assert.match(chat, /accessibilityLabel\("排队发送"\)/)
   assert.match(chat, /queuedComposerRow\(row, position: position \+ 1/)
   assert.match(stats, /LiveChatMetricsRow/)
   assert.doesNotMatch(stream.split('public struct StreamingTurnRow')[1], /StreamingTurnTelemetry\(/)
+})
+
+test('stop stays available when a slash command opens during a streaming turn', () => {
+  const composer = readFileSync(new URL('../../ios/Sources/UI/ChatComposerBarView.swift', import.meta.url), 'utf8')
+  assert.match(composer, /else if host\.isSessionStreaming\(activeSessionId\)\s*\{[\s\S]*?ChatStopButton\(streamMetrics: host\.liveStream\(for: session\)\.liveMetrics\)[\s\S]*?host\.abortActiveTurn\(sessionId: session\)/)
+})
+
+test('private conversation text is not copied into persisted automatic topic titles', () => {
+  const host = readFileSync(new URL('../../ios/Sources/Runtime/LocalAgentHost.swift', import.meta.url), 'utf8')
+  assert.match(host, /guard bots\.first\(where: \{ \$0\.id == pending\.botID \}\)\?\.isPrivate == false else \{ return \}/)
+  assert.match(host, /expectedRevision: pending\.revision/)
+})
+
+test('automatic titles use the original draft after acceptance or a committed user receipt', () => {
+  const host = readFileSync(new URL('../../ios/Sources/Runtime/LocalAgentHost.swift', import.meta.url), 'utf8')
+  const composer = readFileSync(new URL('../../ios/Sources/UI/ChatComposerBarView.swift', import.meta.url), 'utf8')
+  assert.match(composer, /imagePaths: imagePaths, titleText: raw/)
+  assert.match(host, /titleText: row\.rawInputText/)
+  assert.match(host, /receipt\["status"\] as\? String == "accepted", receipt\["turnId"\] as\? String == turnId\s*\{\s*commitPendingThreadTitle/)
+  assert.match(host, /params\["clientTurnId"\] as\? String == turnId\s*\{\s*self\.commitPendingThreadTitle/)
 })
 
 test('rejected submissions preserve the captured composer or queued item', () => {

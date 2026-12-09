@@ -16,6 +16,9 @@ typedef struct {
 /** Returns 1 when DSBot was compiled with DSBOT_PYTHON_NATIVE_ENABLED=1 and Python.xcframework linked. */
 int dsbot_python_runtime_available(void);
 
+/** Reset cancellation before admitting a new, serialized Swift execution. */
+void dsbot_prepare_python_execution(void);
+
 /**
  * Executes Python source code on the embedded CPython runtime with optional
  * session-scoped persistent REPL state, workspace cwd binding, and writable
@@ -42,6 +45,13 @@ DSBotPythonResult dsbot_execute_python_session(
     const char *session_id,
     int stateful,
     int reset_state
+);
+
+/** Execute after dsbot_prepare_python_execution, preserving a pre-start cancellation. */
+DSBotPythonResult dsbot_execute_prepared_python_session(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state
 );
 
 /** Backward-compatible stateless execution wrapper over dsbot_execute_python_session. */

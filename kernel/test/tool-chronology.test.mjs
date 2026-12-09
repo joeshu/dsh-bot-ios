@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolParentLinks } from '../runtime/chat-tool-outcome.mjs'
+import { CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolParentLinks } from '../runtime/chat-tool-outcome.mjs'
 
 const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
 const start = entry.indexOf('const PTC_TOOL_PAIR_WINDOW')
@@ -10,11 +10,11 @@ const toolActivityArguments = new Function('excerpt',
   entry.slice(entry.indexOf('function toolActivityArguments('), start) + '\nreturn toolActivityArguments;',
 )(value => (typeof value === 'string' ? value : JSON.stringify(value ?? {})).slice(0, 2400))
 const { eventToolActivities, eventApprovalAudits, PTCToolCalls } = new Function(
-  'ChatToolCalls', 'chatToolID', 'chatToolOutcome', 'fileActivitySummary', 'excerpt', 'toolResultText', 'toolIntentMetadata', 'toolActivityArguments', 'ToolParentLinks',
+  'CheckpointTurn', 'ChatToolCalls', 'chatToolID', 'chatToolOutcome', 'fileActivitySummary', 'excerpt', 'toolResultText', 'toolIntentMetadata', 'toolActivityArguments', 'ToolParentLinks',
   entry.slice(start, stop) + '\nreturn { eventToolActivities, eventApprovalAudits, PTCToolCalls };',
-)(ChatToolCalls, chatToolID, chatToolOutcome, () => undefined, () => '', () => '', toolIntentMetadata, toolActivityArguments, ToolParentLinks)
+)(CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, () => undefined, () => '', () => '', toolIntentMetadata, toolActivityArguments, ToolParentLinks)
 
-const begin = { type: 'turn/start', seq: 0, time: 100 }
+const begin = { type: 'turn/start', seq: 0, time: 100, data: { turn: 1 } }
 const call = (seq, time, callId) => ({ type: 'tool/call', seq, time, data: { callId, turn: 1, step: 0, name: 'fixture-read' } })
 const result = (seq, time, callId, callSeq) => ({
   type: 'tool/result', seq, time, sourceEventSeqs: [callSeq],

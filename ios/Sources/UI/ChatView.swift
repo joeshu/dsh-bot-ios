@@ -111,6 +111,7 @@ public struct ChatView: View {
     @Environment(\.dynamicTypeSize) var dynamicType
     @State var trajectoryFullTool: DSHToolActivity?
     @State var selectedTimelineStepID: String?
+    @State var toolFocusRequest = UUID()
     @State var newProgressWhileReading = false
     @State var bottomDistance: CGFloat?
     @State var pendingFollowResume: Task<Void, Never>?
@@ -173,6 +174,7 @@ public struct ChatView: View {
     /// F1: File attachment opened for QuickLook / Markdown / numbered text / image preview.
     @State var previewAttachment: LocalAgentHost.AttachedWorkspaceFile?
     @State var selectableCopyMessage: ChatMessageItem?
+    @State private var chatTextPresentation: ChatTextPresentation?
     @State private var pendingQuestionFocusID: String?
     #if canImport(PencilKit) && canImport(UIKit)
     /// F4: Attached image opened directly in PencilKit MarkupCanvas.
@@ -462,6 +464,16 @@ public struct ChatView: View {
                     .background(Color(.systemBackground))
             } else {
                 SelectableMessageTextSheet(content: msg.content, reasoning: msg.reasoning)
+            }
+        }
+        .sheet(item: $chatTextPresentation) { presentation in
+            if !presentation.belongs(to: activeSessionId, generation: composerGeneration)
+                || isPrivateSnapshotShielded || isLocked {
+                Label("内容已保护", systemImage: "lock.shield")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(DS.Color.canvas)
+            } else {
+                chatTextReader(presentation)
             }
         }
         #if canImport(PencilKit) && canImport(UIKit)
@@ -796,10 +808,58 @@ public struct ChatView: View {
         }
     }
 
+    private func presentChatText(_ kind: ChatTextPresentation.Kind, text: String,
+                                 isComplete: Bool = true, sessionID: String, generation: UUID) {
+        guard activeSessionId == sessionID, composerGeneration == generation,
+              !isLocked, !isPrivateSnapshotShielded else { return }
+        chatTextPresentation = ChatTextPresentation(sessionID: sessionID, composerGeneration: generation,
+                                                    kind: kind, text: text, isComplete: isComplete)
+    }
+
+    @ViewBuilder
+    private func chatTextReader(_ presentation: ChatTextPresentation) -> some View {
+        switch presentation.kind {
+        case .thinking:
+            ChatThinkingReaderSheet(snapshot: ChatThinkingReaderSnapshot(content: presentation.text,
+                isComplete: presentation.isComplete, characterCount: presentation.text.count))
+        case .generatedText:
+            SelectableMessageTextSheet(content: presentation.text, reasoning: "")
+        case .quote:
+            NavigationStack {
+                ScrollView {
+                    Text(presentation.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding()
+                }
+                .navigationTitle("引用本段开头")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { chatTextPresentation = nil }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("插入输入框") {
+                            guard presentation.belongs(to: activeSessionId, generation: composerGeneration),
+                                  !isLocked, !isPrivateSnapshotShielded else {
+                                chatTextPresentation = nil
+                                return
+                            }
+                            input = presentation.appendingQuote(to: input)
+                            chatTextPresentation = nil
+                            composerFocused = true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func clearComposerForNewContext() {
         // Unsent inputs are view-local; a delayed picker or send callback must
         // not restore them into a later composer after switching or leaving.
         composerGeneration = UUID()
+        chatTextPresentation = nil
         installingChipIDs.removeAll()
         pendingHistoryChange = nil
         #if canImport(PhotosUI)
@@ -1226,6 +1286,16 @@ public struct ChatView: View {
                             return false
                         }
                     }) else {
+                        if let liveActivity = timeline.liveActivities.first(where: { $0.id == activity.id }),
+                           host.isSessionStreaming(session),
+                           host.liveStream(for: session).turnId == liveActivity.turnId {
+                            selectedTimelineStepID = "tool-\(liveActivity.id)"
+                            showsTrajectory = false
+                            isLocatingStep = false
+                            locateTimelineRow("stream-\(session)-\(liveActivity.turnId)",
+                                              partID: selectedTimelineStepID, using: proxy)
+                            return
+                        }
                         actionStatus = "该工具尚未进入当前时间线，稍后可重新定位。"
                         showsTrajectory = false
                         return
@@ -1733,7 +1803,8 @@ public struct ChatView: View {
                             actionStatus = "未在工作区 files/ 找到文件：\(path)"
                         }
                     },
-                    focusedToolRowID: focusedTool
+                    focusedToolRowID: focusedTool,
+                    toolFocusRequest: focusedTool == nil ? nil : toolFocusRequest
                 )
                 .equatable()
                 .id(row.id)
@@ -1745,11 +1816,13 @@ public struct ChatView: View {
 
         if host.isSessionStreaming(activeSessionId) {
             let live = host.liveStream(for: activeSessionId)
+            let quoteComposerGeneration = composerGeneration
             StreamingTurnRow(
                 botName: liveBot.name,
                 liveStream: live,
                 activeTurnActivities: timeline.liveActivities,
                 focusedToolRowID: selectedTimelineStepID,
+                toolFocusRequest: timeline.liveActivities.contains(where: { "tool-\($0.id)" == selectedTimelineStepID }) ? toolFocusRequest : nil,
                 showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
                 hasRunningTurnToolInTimeline: live.turnId.map { timeline.runningTurnIDs.contains($0) } ?? false,
                 awaitingRetry: host.retryRequests[activeSessionId] != nil,
@@ -1765,6 +1838,18 @@ public struct ChatView: View {
                     } else {
                         actionStatus = "未在工作区 files/ 找到文件：\(path)"
                     }
+                },
+                onSelectToSteer: { snippet in
+                    presentChatText(.quote, text: snippet, sessionID: ownerSession,
+                                    generation: quoteComposerGeneration)
+                },
+                onSelectGeneratedText: { snapshot in
+                    presentChatText(.generatedText, text: snapshot, sessionID: ownerSession,
+                                    generation: quoteComposerGeneration)
+                },
+                onOpenThinking: { snapshot in
+                    presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
+                                    sessionID: ownerSession, generation: quoteComposerGeneration)
                 }
             ) {
                 guard activeSessionId == ownerSession else { return }
@@ -2157,6 +2242,8 @@ public struct ChatView: View {
     private func messageRow(_ msg: ChatMessageItem, stepNumbers: [String: Int],
                             showsIdentity: Bool, showsReplyActions: Bool) -> some View {
         let isUser = msg.role == "user"
+        let readerSession = activeSessionId
+        let readerGeneration = composerGeneration
         let reasoningOnlyTail = !isUser
             && msg.id == sessionMessages.last?.id
             && !host.isSessionStreaming(activeSessionId)
@@ -2182,7 +2269,11 @@ public struct ChatView: View {
             if !msg.reasoning.isEmpty && msg.assistantSlices() == nil {
                 ChatTimelineRail(number: stepNumbers[msg.id + ":thinking"]) {
                     ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking",
-                                           isCurrentTurn: stepNumbers[msg.id + ":thinking"] != nil)
+                                           isCurrentTurn: stepNumbers[msg.id + ":thinking"] != nil,
+                                           onOpenReader: { snapshot in
+                        presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
+                                        sessionID: readerSession, generation: readerGeneration)
+                    })
                 }.background { readerGeometry(id: msg.id + ":thinking") }
                  .id(msg.id + ":thinking")
             }
@@ -2389,13 +2480,19 @@ public struct ChatView: View {
 
     @ViewBuilder
     private func messageBody(_ message: ChatMessageItem, isUser: Bool, stepNumbers: [String: Int]) -> some View {
+        let readerSession = activeSessionId
+        let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
             VStack(alignment: .leading, spacing: DS.Space.xxs) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
                             ChatThinkingDisclosure(content: part.value, presentationID: part.id,
-                                                   isCurrentTurn: stepNumbers[part.id] != nil)
+                                                   isCurrentTurn: stepNumbers[part.id] != nil,
+                                                   onOpenReader: { snapshot in
+                                presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
+                                                sessionID: readerSession, generation: readerGeneration)
+                            })
                         }
                         .background { readerGeometry(id: part.id) }
                         .id(part.id)

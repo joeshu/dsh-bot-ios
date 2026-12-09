@@ -328,254 +328,345 @@ async function readChunkWithGuard(reader, signal, idleTimeoutMs) {
   }
 }
 
-export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackModel, { signal, idleTimeoutMs = 90_000 } = {}) {
+const MAX_COMPAT_SSE_LINE_CHARS = 1024 * 1024
+const MAX_COMPAT_JSON_BYTES = 16 * 1024 * 1024
+
+export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackModel, { signal, idleTimeoutMs = 90_000, onReasoningMetrics } = {}) {
   const encoder = new TextEncoder()
   const contentType = (openAiResponse.headers.get('content-type') || '').toLowerCase()
+  let upstreamReader
+  let downstreamCancelled = false
 
-  const stream = new ReadableStream({
-    async start(controller) {
-      const emit = (event, data) => {
-        controller.enqueue(encoder.encode(formatSse(event, data)))
+  let resumeProducer
+  const wakeProducer = () => {
+    const resume = resumeProducer
+    resumeProducer = undefined
+    resume?.()
+  }
+
+  async function pump(controller) {
+    const waitForDemand = async () => {
+      while (!downstreamCancelled && !signal?.aborted && controller.desiredSize <= 0) {
+        await new Promise(resolve => { resumeProducer = resolve })
       }
+      signal?.throwIfAborted()
+      return !downstreamCancelled
+    }
+    signal?.addEventListener('abort', wakeProducer, { once: true })
+    const emit = (event, data) => {
+      controller.enqueue(encoder.encode(formatSse(event, data)))
+    }
 
-      const msgId = `msg_oai_${Date.now().toString(36)}`
-      let modelName = fallbackModel || 'custom-model'
-      let started = false
-      let nextBlockIndex = 0
-      let activeThinkingIndex = null
-      let activeTextIndex = null
-      const activeTools = new Map() // openAi tool index -> { blockIndex, id, name, started, closed, pendingArgs }
-      let finishReason = null
-      let inputTokens = 0
-      let cacheReadTokens = 0
-      let outputTokens = 0
+    const msgId = `msg_oai_${Date.now().toString(36)}`
+    let modelName = fallbackModel || 'custom-model'
+    let started = false
+    let nextBlockIndex = 0
+    let activeThinkingIndex = null
+    let activeTextIndex = null
+    const activeTools = new Map() // openAi tool index -> { blockIndex, id, name, started, closed, pendingArgs }
+    let finishReason = null
+    let inputTokens = 0
+    let cacheReadTokens = 0
+    let outputTokens = 0
+    let reasoningChunks = 0
+    let reasoningBytes = 0
+    let reasoningTokens
 
-      const ensureStarted = () => {
-        if (started) return
-        started = true
-        emit('message_start', {
-          type: 'message_start',
-          message: {
-            id: msgId,
-            type: 'message',
-            role: 'assistant',
-            model: modelName,
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: inputTokens, output_tokens: 0 },
-          },
-        })
+    const ensureStarted = () => {
+      if (started) return
+      started = true
+      emit('message_start', {
+        type: 'message_start',
+        message: {
+          id: msgId,
+          type: 'message',
+          role: 'assistant',
+          model: modelName,
+          content: [],
+          stop_reason: null,
+          stop_sequence: null,
+          usage: { input_tokens: inputTokens, output_tokens: 0 },
+        },
+      })
+    }
+
+    const closeThinking = () => {
+      if (activeThinkingIndex !== null) {
+        emit('content_block_stop', { type: 'content_block_stop', index: activeThinkingIndex })
+        activeThinkingIndex = null
       }
+    }
 
-      const closeThinking = () => {
-        if (activeThinkingIndex !== null) {
-          emit('content_block_stop', { type: 'content_block_stop', index: activeThinkingIndex })
-          activeThinkingIndex = null
+    const closeText = () => {
+      if (activeTextIndex !== null) {
+        emit('content_block_stop', { type: 'content_block_stop', index: activeTextIndex })
+        activeTextIndex = null
+      }
+    }
+
+    const ensureToolStarted = (state, force = false) => {
+      if (state.started) return true
+      if (!state.name && !force) return false
+      for (const other of activeTools.values()) {
+        if (!other.started && other.blockIndex < state.blockIndex && (other.name || force)) {
+          ensureToolStarted(other, force)
         }
       }
-
-      const closeText = () => {
-        if (activeTextIndex !== null) {
-          emit('content_block_stop', { type: 'content_block_stop', index: activeTextIndex })
-          activeTextIndex = null
-        }
-      }
-
-      const ensureToolStarted = (state, force = false) => {
-        if (state.started) return true
-        if (!state.name && !force) return false
-        for (const other of activeTools.values()) {
-          if (!other.started && other.blockIndex < state.blockIndex && (other.name || force)) {
-            ensureToolStarted(other, force)
-          }
-        }
-        state.started = true
-        if (!state.id) state.id = `toolu_${state.blockIndex}_${Date.now().toString(36)}`
-        emit('content_block_start', {
-          type: 'content_block_start',
+      state.started = true
+      if (!state.id) state.id = `toolu_${state.blockIndex}_${Date.now().toString(36)}`
+      emit('content_block_start', {
+        type: 'content_block_start',
+        index: state.blockIndex,
+        content_block: { type: 'tool_use', id: state.id, name: state.name || 'unknown_tool', input: {} },
+      })
+      if (state.pendingArgs) {
+        emit('content_block_delta', {
+          type: 'content_block_delta',
           index: state.blockIndex,
-          content_block: { type: 'tool_use', id: state.id, name: state.name || 'unknown_tool', input: {} },
+          delta: { type: 'input_json_delta', partial_json: state.pendingArgs },
         })
-        if (state.pendingArgs) {
-          emit('content_block_delta', {
-            type: 'content_block_delta',
-            index: state.blockIndex,
-            delta: { type: 'input_json_delta', partial_json: state.pendingArgs },
-          })
-          state.pendingArgs = ''
+        state.pendingArgs = ''
+      }
+      return true
+    }
+
+    const closeAllBlocks = () => {
+      closeThinking()
+      closeText()
+      for (const t of activeTools.values()) {
+        if (!t.closed) {
+          ensureToolStarted(t, true)
+          emit('content_block_stop', { type: 'content_block_stop', index: t.blockIndex })
+          t.closed = true
         }
-        return true
+      }
+    }
+
+    const handleChunk = (parsed) => {
+      if (!parsed || typeof parsed !== 'object') return
+      if (parsed.error) {
+        const msg = typeof parsed.error === 'string'
+          ? parsed.error
+          : (parsed.error.message || JSON.stringify(parsed.error))
+        emit('error', { type: 'error', error: { type: 'api_error', message: msg } })
+        return
+      }
+      if (typeof parsed.model === 'string' && parsed.model) modelName = parsed.model
+      if (parsed.usage) {
+        if (typeof parsed.usage.prompt_tokens === 'number') inputTokens = parsed.usage.prompt_tokens
+        if (typeof parsed.usage.completion_tokens === 'number') outputTokens = parsed.usage.completion_tokens
+        const providerReasoningTokens = parsed.usage.completion_tokens_details?.reasoning_tokens
+        if (Number.isSafeInteger(providerReasoningTokens) && providerReasoningTokens >= 0) reasoningTokens = providerReasoningTokens
+        const cached = parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens
+        if (typeof cached === 'number' && cached >= 0) cacheReadTokens = cached
+      }
+      const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null
+      if (!choice) return
+      if (choice.finish_reason) finishReason = choice.finish_reason
+
+      // Support both streaming delta and non-streaming message objects
+      const delta = choice.delta || choice.message || {}
+      const reasoning = typeof delta.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : (typeof delta.reasoning === 'string' ? delta.reasoning : '')
+
+      if (reasoning) {
+        if (onReasoningMetrics) {
+          reasoningChunks += 1
+          reasoningBytes += encoder.encode(reasoning).byteLength
+        }
+        ensureStarted()
+        closeText()
+        if (activeThinkingIndex === null) {
+          activeThinkingIndex = nextBlockIndex++
+          emit('content_block_start', {
+            type: 'content_block_start',
+            index: activeThinkingIndex,
+            content_block: { type: 'thinking', thinking: '' },
+          })
+        }
+        emit('content_block_delta', {
+          type: 'content_block_delta',
+          index: activeThinkingIndex,
+          delta: { type: 'thinking_delta', thinking: reasoning },
+        })
       }
 
-      const closeAllBlocks = () => {
+      if (typeof delta.content === 'string' && delta.content.length > 0) {
+        ensureStarted()
+        closeThinking()
+        if (activeTextIndex === null) {
+          activeTextIndex = nextBlockIndex++
+          emit('content_block_start', {
+            type: 'content_block_start',
+            index: activeTextIndex,
+            content_block: { type: 'text', text: '' },
+          })
+        }
+        emit('content_block_delta', {
+          type: 'content_block_delta',
+          index: activeTextIndex,
+          delta: { type: 'text_delta', text: delta.content },
+        })
+      }
+
+      if (Array.isArray(delta.tool_calls)) {
+        ensureStarted()
         closeThinking()
         closeText()
-        for (const t of activeTools.values()) {
-          if (!t.closed) {
-            ensureToolStarted(t, true)
-            emit('content_block_stop', { type: 'content_block_stop', index: t.blockIndex })
-            t.closed = true
+        for (let i = 0; i < delta.tool_calls.length; i += 1) {
+          const tc = delta.tool_calls[i]
+          const key = typeof tc.index === 'number' ? tc.index : i
+          let state = activeTools.get(key)
+          if (!state) {
+            const blockIndex = nextBlockIndex++
+            state = {
+              blockIndex,
+              id: typeof tc.id === 'string' ? tc.id : '',
+              name: typeof tc.function?.name === 'string' ? tc.function.name : '',
+              started: false,
+              closed: false,
+              pendingArgs: '',
+            }
+            activeTools.set(key, state)
+          } else {
+            if (!state.id && typeof tc.id === 'string' && tc.id) state.id = tc.id
+            if (!state.started && typeof tc.function?.name === 'string' && tc.function.name) {
+              state.name += tc.function.name
+            }
           }
-        }
-      }
-
-      const handleChunk = (parsed) => {
-        if (!parsed || typeof parsed !== 'object') return
-        if (parsed.error) {
-          const msg = typeof parsed.error === 'string'
-            ? parsed.error
-            : (parsed.error.message || JSON.stringify(parsed.error))
-          emit('error', { type: 'error', error: { type: 'api_error', message: msg } })
-          return
-        }
-        if (typeof parsed.model === 'string' && parsed.model) modelName = parsed.model
-        if (parsed.usage) {
-          if (typeof parsed.usage.prompt_tokens === 'number') inputTokens = parsed.usage.prompt_tokens
-          if (typeof parsed.usage.completion_tokens === 'number') outputTokens = parsed.usage.completion_tokens
-          const cached = parsed.usage.prompt_tokens_details?.cached_tokens ?? parsed.usage.prompt_cache_hit_tokens
-          if (typeof cached === 'number' && cached >= 0) cacheReadTokens = cached
-        }
-        const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : null
-        if (!choice) return
-        if (choice.finish_reason) finishReason = choice.finish_reason
-
-        // Support both streaming delta and non-streaming message objects
-        const delta = choice.delta || choice.message || {}
-        const reasoning = typeof delta.reasoning_content === 'string'
-          ? delta.reasoning_content
-          : (typeof delta.reasoning === 'string' ? delta.reasoning : '')
-
-        if (reasoning) {
-          ensureStarted()
-          closeText()
-          if (activeThinkingIndex === null) {
-            activeThinkingIndex = nextBlockIndex++
-            emit('content_block_start', {
-              type: 'content_block_start',
-              index: activeThinkingIndex,
-              content_block: { type: 'thinking', thinking: '' },
-            })
-          }
-          emit('content_block_delta', {
-            type: 'content_block_delta',
-            index: activeThinkingIndex,
-            delta: { type: 'thinking_delta', thinking: reasoning },
-          })
-        }
-
-        if (typeof delta.content === 'string' && delta.content.length > 0) {
-          ensureStarted()
-          closeThinking()
-          if (activeTextIndex === null) {
-            activeTextIndex = nextBlockIndex++
-            emit('content_block_start', {
-              type: 'content_block_start',
-              index: activeTextIndex,
-              content_block: { type: 'text', text: '' },
-            })
-          }
-          emit('content_block_delta', {
-            type: 'content_block_delta',
-            index: activeTextIndex,
-            delta: { type: 'text_delta', text: delta.content },
-          })
-        }
-
-        if (Array.isArray(delta.tool_calls)) {
-          ensureStarted()
-          closeThinking()
-          closeText()
-          for (let i = 0; i < delta.tool_calls.length; i += 1) {
-            const tc = delta.tool_calls[i]
-            const key = typeof tc.index === 'number' ? tc.index : i
-            let state = activeTools.get(key)
-            if (!state) {
-              const blockIndex = nextBlockIndex++
-              state = {
-                blockIndex,
-                id: typeof tc.id === 'string' ? tc.id : '',
-                name: typeof tc.function?.name === 'string' ? tc.function.name : '',
-                started: false,
-                closed: false,
-                pendingArgs: '',
-              }
-              activeTools.set(key, state)
+          const argsChunk = tc.function?.arguments
+          const hasArgs = typeof argsChunk === 'string' && argsChunk.length > 0
+          if (hasArgs) {
+            if (ensureToolStarted(state)) {
+              emit('content_block_delta', {
+                type: 'content_block_delta',
+                index: state.blockIndex,
+                delta: { type: 'input_json_delta', partial_json: argsChunk },
+              })
             } else {
-              if (!state.id && typeof tc.id === 'string' && tc.id) state.id = tc.id
-              if (!state.started && typeof tc.function?.name === 'string' && tc.function.name) {
-                state.name += tc.function.name
-              }
-            }
-            const argsChunk = tc.function?.arguments
-            const hasArgs = typeof argsChunk === 'string' && argsChunk.length > 0
-            if (hasArgs) {
-              if (ensureToolStarted(state)) {
-                emit('content_block_delta', {
-                  type: 'content_block_delta',
-                  index: state.blockIndex,
-                  delta: { type: 'input_json_delta', partial_json: argsChunk },
-                })
-              } else {
-                state.pendingArgs += argsChunk
-              }
+              state.pendingArgs += argsChunk
             }
           }
         }
       }
+    }
 
-      try {
-        if (!contentType.includes('text/event-stream')) {
-          const text = await openAiResponse.text()
-          const parsed = JSON.parse(text)
-          handleChunk(parsed)
-        } else if (openAiResponse.body) {
-          const reader = openAiResponse.body.getReader()
-          const decoder = new TextDecoder()
-          let buffer = ''
+    try {
+      if (!contentType.includes('text/event-stream')) {
+        const reader = openAiResponse.body?.getReader()
+        upstreamReader = reader
+        const decoder = new TextDecoder()
+        let text = ''
+        let receivedBytes = 0
+        if (reader) {
           while (true) {
             const { value, done } = await readChunkWithGuard(reader, signal, idleTimeoutMs)
             if (done) break
-            buffer += decoder.decode(value, { stream: true })
-            let nl
-            while ((nl = buffer.indexOf('\n')) !== -1) {
-              const line = buffer.slice(0, nl).replace(/\r$/, '')
-              buffer = buffer.slice(nl + 1)
-              if (!line.startsWith('data:')) continue
-              const payload = line.slice(5).trim()
-              if (!payload || payload === '[DONE]') continue
-              try {
-                handleChunk(JSON.parse(payload))
-              } catch {}
+            receivedBytes += value.byteLength
+            if (receivedBytes > MAX_COMPAT_JSON_BYTES) {
+              reader.cancel().catch(() => {})
+              throw new Error('Compatible JSON response exceeds 16 MiB')
             }
-          }
-          if (buffer.trim().startsWith('data:')) {
-            const payload = buffer.trim().slice(5).trim()
-            if (payload && payload !== '[DONE]') {
-              try { handleChunk(JSON.parse(payload)) } catch {}
-            }
+            text += decoder.decode(value, { stream: true })
           }
         }
+        if (downstreamCancelled) return
+        text += decoder.decode()
+        const parsed = JSON.parse(text)
+        handleChunk(parsed)
+      } else if (openAiResponse.body) {
+        const reader = openAiResponse.body.getReader()
+        upstreamReader = reader
+        const decoder = new TextDecoder()
+        let buffer = ''
+        let receivedDone = false
+        while (await waitForDemand()) {
+          const { value, done } = await readChunkWithGuard(reader, signal, idleTimeoutMs)
+          if (done) {
+            buffer += decoder.decode()
+            break
+          }
+          buffer += decoder.decode(value, { stream: true })
+          let nl
+          while ((nl = buffer.indexOf('\n')) !== -1) {
+            if (!await waitForDemand()) return
+            if (nl > MAX_COMPAT_SSE_LINE_CHARS) throw new Error('Compatible SSE line exceeds 1 Mi characters')
+            const line = buffer.slice(0, nl).replace(/\r$/, '')
+            buffer = buffer.slice(nl + 1)
+            if (!line.startsWith('data:')) continue
+            const payload = line.slice(5).trim()
+            if (payload === '[DONE]') {
+              receivedDone = true
+              break
+            }
+            if (!payload) continue
+            try {
+              handleChunk(JSON.parse(payload))
+            } catch {}
+          }
+          if (receivedDone) {
+            // A valid completion must not wait for a provider to close its socket.
+            reader.cancel().catch(() => {})
+            buffer = ''
+            break
+          }
+          if (buffer.length > MAX_COMPAT_SSE_LINE_CHARS) throw new Error('Compatible SSE line exceeds 1 Mi characters')
+        }
+        if (buffer.length > MAX_COMPAT_SSE_LINE_CHARS) throw new Error('Compatible SSE line exceeds 1 Mi characters')
+        if (downstreamCancelled) return
+        if (!await waitForDemand()) return
+        if (buffer.trim().startsWith('data:')) {
+          const payload = buffer.trim().slice(5).trim()
+          if (payload === '[DONE]') {
+            receivedDone = true
+          } else if (payload) {
+            try { handleChunk(JSON.parse(payload)) } catch {}
+          }
+        }
+        if (!receivedDone && !finishReason) {
+          throw new Error('Compatible SSE stream ended before completion')
+        }
+      } else {
+        throw new Error('Compatible SSE stream ended before completion')
+      }
 
-        ensureStarted()
-        closeAllBlocks()
-        emit('message_delta', {
-          type: 'message_delta',
-          delta: {
-            stop_reason: mapStopReason(finishReason, activeTools.size > 0),
-            stop_sequence: null,
-          },
-          usage: {
-            input_tokens: inputTokens,
-            output_tokens: outputTokens,
-            ...(cacheReadTokens > 0 ? { cache_read_input_tokens: cacheReadTokens } : {}),
-          },
-        })
-        emit('message_stop', { type: 'message_stop' })
-        controller.close()
-      } catch (err) {
+      if (!await waitForDemand()) return
+      ensureStarted()
+      closeAllBlocks()
+      emit('message_delta', {
+        type: 'message_delta',
+        delta: {
+          stop_reason: mapStopReason(finishReason, activeTools.size > 0),
+          stop_sequence: null,
+        },
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          ...(cacheReadTokens > 0 ? { cache_read_input_tokens: cacheReadTokens } : {}),
+        },
+      })
+      emit('message_stop', { type: 'message_stop' })
+      controller.close()
+    } catch (err) {
+      if (!downstreamCancelled) {
+        upstreamReader?.cancel(err).catch(() => {})
         controller.error(err)
       }
+    } finally {
+      signal?.removeEventListener('abort', wakeProducer)
+      upstreamReader?.releaseLock()
+      try { onReasoningMetrics?.({ chunks: reasoningChunks, bytes: reasoningBytes, reasoningTokens: reasoningTokens ?? null }) } catch {}
+    }
+  }
+
+  const stream = new ReadableStream({
+    start(controller) { void pump(controller) },
+    pull() { wakeProducer() },
+    cancel(reason) {
+      downstreamCancelled = true
+      wakeProducer()
+      if (upstreamReader) return upstreamReader.cancel(reason).catch(() => {})
     },
   })
 
@@ -588,7 +679,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
   })
 }
 
-export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficialBase }) {
+export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficialBase, onReasoningMetrics }) {
   if (globalThis.__DSBOT_COMPAT_FETCH_INSTALLED__) return
   const baseFetch = globalThis.fetch.bind(globalThis)
   const openAiFallbackOrigins = new Set()
@@ -716,7 +807,7 @@ export function installCustomEndpointCompatFetch({ getProviderBaseURL, isOfficia
         }
       }
       if (!oaiResp.ok) return oaiResp
-      return createAnthropicSseFromOpenAiResponse(oaiResp, anthropicBody.model, { signal: init?.signal })
+      return createAnthropicSseFromOpenAiResponse(oaiResp, anthropicBody.model, { signal: init?.signal, onReasoningMetrics })
     }
 
     if (openAiFallbackOrigins.has(parsedUrl.origin) && bodyText) {

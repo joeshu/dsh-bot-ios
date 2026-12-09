@@ -17,6 +17,8 @@ public struct PendingApproval: Identifiable, Equatable {
     public let isDSH: Bool
     public let permissionMode: String
 
+    public var requiresExplicitApproval = false
+
     public var modeLabel: String {
         switch permissionMode {
         case "autoReview": return "自动审查"
@@ -108,6 +110,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
     public var timestamp: Date
     public var sequence: Int?
     public var callSequence: Int?
+    var checkpointTurn: Int? = nil
     public var durationMs: Int? = nil { didSet { presentationRevision = UUID() } }
     /// Optional event times; legacy/PTC result-only rows need not have a start.
     public var startedAt: Date? = nil
@@ -125,6 +128,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
             && lhs.turnId == rhs.turnId && lhs.toolName == rhs.toolName && lhs.phase == rhs.phase
             && lhs.arguments == rhs.arguments && lhs.result == rhs.result && lhs.fileSummary == rhs.fileSummary
             && lhs.timestamp == rhs.timestamp && lhs.sequence == rhs.sequence && lhs.callSequence == rhs.callSequence
+            && lhs.checkpointTurn == rhs.checkpointTurn
             && lhs.durationMs == rhs.durationMs && lhs.startedAt == rhs.startedAt && lhs.finishedAt == rhs.finishedAt
             && lhs.intent == rhs.intent && lhs.parentCallId == rhs.parentCallId && lhs.parentTask == rhs.parentTask
     }
@@ -606,6 +610,7 @@ public struct ChatMessageItem: Identifiable, Codable, Equatable, Sendable {
     public let reasoning: String
     public let timestamp: Date
     public var sequence: Int?
+    var checkpointTurn: Int?
     var historyPreview: Bool?
     var presentationOrder: [ChatAssistantPart]?
     var retried: Bool?
@@ -1020,9 +1025,9 @@ public final class StreamingTurnState: ObservableObject {
                 activeThinkingStartedAt = nil
                 var segment = segments[lastIndex]
                 segment.kind = .thinking(text: text, isComplete: true, durationSeconds: dur)
-                if segment.characterCount == 0 && !text.isEmpty {
-                    segment.characterCount = text.count
-                }
+                // Grapheme clusters can span deltas (for example an accent or emoji joiner).
+                // Recount once when sealed so the final displayed count is exact.
+                segment.characterCount = text.count
                 segments[lastIndex] = segment
             }
         case .text(let text, var blocks, let tail, let isComplete):
@@ -1033,9 +1038,7 @@ public final class StreamingTurnState: ObservableObject {
                 }
                 var segment = segments[lastIndex]
                 segment.kind = .text(text: text, stableBlocks: blocks, liveTail: "", isComplete: true)
-                if segment.characterCount == 0 && !text.isEmpty {
-                    segment.characterCount = text.count
-                }
+                segment.characterCount = text.count
                 segments[lastIndex] = segment
                 markdown = SegmentMarkdownParser()
             }
@@ -1406,6 +1409,7 @@ struct StreamingDraftRecord: Codable, Sendable {
     let content: String
     let reasoning: String
     let updatedAt: Date
+    var checkpointTurn: Int? = nil
 }
 
 public struct RuntimePluginTool: Identifiable, Codable, Equatable, Sendable {

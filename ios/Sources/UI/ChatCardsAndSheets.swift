@@ -447,6 +447,7 @@ public struct DSHToolBurstCard: View, Equatable {
             && lhs.approvalSummaries == rhs.approvalSummaries
             && lhs.compact == rhs.compact
             && lhs.focusedToolRowID == rhs.focusedToolRowID
+            && lhs.toolFocusRequest == rhs.toolFocusRequest
     }
 
     let activities: [DSHToolActivity]
@@ -455,6 +456,7 @@ public struct DSHToolBurstCard: View, Equatable {
     let onOpenFile: ((String) -> Void)?
     let compact: Bool
     let focusedToolRowID: String?
+    let toolFocusRequest: UUID?
     private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPresentationSession) private var session
@@ -468,7 +470,8 @@ public struct DSHToolBurstCard: View, Equatable {
         onViewFull: @escaping (DSHToolActivity) -> Void,
         onOpenFile: ((String) -> Void)? = nil,
         compact: Bool = true,
-        focusedToolRowID: String? = nil
+        focusedToolRowID: String? = nil,
+        toolFocusRequest: UUID? = nil
     ) {
         self.activities = activities
         self.approvalSummaries = approvalSummaries
@@ -476,6 +479,7 @@ public struct DSHToolBurstCard: View, Equatable {
         self.onOpenFile = onOpenFile
         self.compact = compact
         self.focusedToolRowID = focusedToolRowID
+        self.toolFocusRequest = toolFocusRequest
         _isExpanded = State(initialValue: focusedToolRowID != nil)
         self.burstStats = Self.computeBurstStats(activities)
     }
@@ -990,6 +994,9 @@ public struct DSHToolBurstCard: View, Equatable {
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .onChange(of: focusedToolRowID) { id in
             if id != nil { isExpanded = true }
+        }
+        .onChange(of: toolFocusRequest) { _ in
+            if focusedToolRowID != nil { isExpanded = true }
         }
     }
 

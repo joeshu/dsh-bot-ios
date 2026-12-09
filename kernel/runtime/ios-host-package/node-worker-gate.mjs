@@ -29,24 +29,28 @@ export function claimIOSNodeWorker() {
   return makeRelease()
 }
 
-export function acquireIOSNodeWorker({ timeoutMs = 20_000 } = {}) {
+export function acquireIOSNodeWorker({ timeoutMs = 20_000, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve(null)
   const immediate = claimIOSNodeWorker()
   if (immediate) return Promise.resolve(immediate)
   return new Promise((resolve) => {
-    const waiter = { cancelled: false, resolve }
-    waiters.push(waiter)
-    const timer = setTimeout(() => {
+    const waiter = { cancelled: false, resolve: finish }
+    let timer
+    function finish(release) {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      resolve(release)
+    }
+    function abort() {
       waiter.cancelled = true
       const idx = waiters.indexOf(waiter)
       if (idx >= 0) waiters.splice(idx, 1)
-      resolve(null)
-    }, timeoutMs)
-    timer.unref?.()
-    const origResolve = waiter.resolve
-    waiter.resolve = (release) => {
-      clearTimeout(timer)
-      origResolve(release)
+      finish(null)
     }
+    waiters.push(waiter)
+    signal?.addEventListener('abort', abort, { once: true })
+    timer = setTimeout(abort, timeoutMs)
+    timer.unref?.()
   })
 }
 

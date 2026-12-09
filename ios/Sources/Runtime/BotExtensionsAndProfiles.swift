@@ -9,6 +9,8 @@ public struct BotThread: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public let botId: String
     public var title: String
+    /// Nil means the title predates tracking of explicit edits.
+    public var titleManuallyEdited: Bool?
     public let createdAt: Date
     public var isPinned: Bool
     public var isArchived: Bool
@@ -27,6 +29,7 @@ public struct BotThread: Identifiable, Codable, Equatable, Sendable {
         id: String = "t-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(4).lowercased())",
         botId: String,
         title: String,
+        titleManuallyEdited: Bool? = nil,
         createdAt: Date = Date(),
         isPinned: Bool = false,
         isArchived: Bool = false,
@@ -36,6 +39,7 @@ public struct BotThread: Identifiable, Codable, Equatable, Sendable {
         self.id = id
         self.botId = botId
         self.title = title
+        self.titleManuallyEdited = titleManuallyEdited
         self.createdAt = createdAt
         self.isPinned = isPinned
         self.isArchived = isArchived
@@ -50,6 +54,7 @@ public final class BotThreadStore: ObservableObject {
 
     @Published public private(set) var threadsByBot: [String: [BotThread]] = [:]
     @Published public var activeThreadIdByBot: [String: String] = [:]
+    private var titleRevisions: [String: [String: UUID]] = [:]
 
     private init() {
         load()
@@ -92,7 +97,9 @@ public final class BotThreadStore: ObservableObject {
         let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "新话题 \(list.count)"
             : title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let thread = BotThread(botId: botId, title: resolvedTitle, isDefault: false)
+        let thread = BotThread(botId: botId, title: resolvedTitle,
+                               titleManuallyEdited: !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                               isDefault: false)
         list.append(thread)
         threadsByBot[botId] = list
         activeThreadIdByBot[botId] = thread.id
@@ -122,6 +129,8 @@ public final class BotThreadStore: ObservableObject {
         var list = threads(for: botId, includeArchived: true)
         guard let idx = list.firstIndex(where: { $0.id == threadId }) else { return }
         list[idx].title = trimmed
+        list[idx].titleManuallyEdited = true
+        titleRevisions[botId, default: [:]][threadId] = UUID()
         threadsByBot[botId] = list
         save()
     }
@@ -141,16 +150,32 @@ public final class BotThreadStore: ObservableObject {
         let lines = firstUserText
             .replacingOccurrences(of: "\r\n", with: "\n")
             .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { line in
-                guard !line.isEmpty else { return false }
-                // Skip attachment/reference wrapper lines or fenced code markers
-                if line.hasPrefix("```") || line.hasPrefix("[附件") || line.hasPrefix("[引用") || line.hasPrefix("files/") {
-                    return false
+        var fenceMarker: Character?
+        var fenceLength = 0
+        var candidateLine: String?
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let marker = line.first, marker == "`" || marker == "~" {
+                let length = line.prefix(while: { $0 == marker }).count
+                if length >= 3 {
+                    if fenceMarker == nil {
+                        fenceMarker = marker
+                        fenceLength = length
+                    } else if fenceMarker == marker && length >= fenceLength
+                                && line.dropFirst(length).trimmingCharacters(in: .whitespaces).isEmpty {
+                        fenceMarker = nil
+                    }
+                    continue
                 }
-                return true
             }
-        guard var candidate = lines.first else { return nil }
+            guard fenceMarker == nil, !line.isEmpty,
+                  !line.hasPrefix("[附件"), !line.hasPrefix("[引用"),
+                  !line.hasPrefix("files/"), !line.hasPrefix("/"),
+                  !line.hasPrefix("$ "), !line.hasPrefix("#!/") else { continue }
+            candidateLine = line
+            break
+        }
+        guard var candidate = candidateLine else { return nil }
         // Strip leading markdown heading / list / quote prefixes
         while let first = candidate.first, ["#", "*", "-", ">", "`", "•", "·"].contains(first) {
             candidate = String(candidate.dropFirst()).trimmingCharacters(in: .whitespaces)
@@ -180,10 +205,17 @@ public final class BotThreadStore: ObservableObject {
         return candidate
     }
 
-    public func autoTitleThreadIfPlaceholder(botId: String, threadId: String, firstUserText: String) {
+    func titleRevision(botId: String, threadId: String) -> UUID? {
+        titleRevisions[botId]?[threadId]
+    }
+
+    public func autoTitleThreadIfPlaceholder(botId: String, threadId: String, firstUserText: String,
+                                             expectedRevision: UUID? = nil) {
         var list = threads(for: botId, includeArchived: true)
         guard let idx = list.firstIndex(where: { $0.id == threadId }),
               !list[idx].isDefault,
+              list[idx].titleManuallyEdited != true,
+              titleRevision(botId: botId, threadId: threadId) == expectedRevision,
               Self.isPlaceholderThreadTitle(list[idx].title),
               let generated = Self.synthesizedThreadTitle(from: firstUserText) else { return }
         list[idx].title = generated

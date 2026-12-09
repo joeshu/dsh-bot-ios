@@ -46,12 +46,17 @@ function createPythonJob(job, code, ownerSessionId = 'main') {
         botId: ownerSessionId,
         turnId: jobTurnId,
         timeoutMs: MAX_EXECUTION_MS,
-      }, MAX_EXECUTION_MS + 10_000, ac.signal).then((res) => {
+      }, MAX_EXECUTION_MS + 10_000).then((res) => {
         const text = String(res?.output ?? '')
         if (text) job.append(text, { channel: 'stdout' })
+        if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
+        if (res?.error || (Number.isInteger(res?.exitCode) && res.exitCode !== 0)) {
+          return { status: 'failed', detail: String(res?.error || `Native CPython exited with code ${res.exitCode}.`) }
+        }
         return { status: 'completed', detail: 'Native CPython execution completed.' }
       }).catch((error) => {
         if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
+        void rpc.request('native.python.cancel', { botId: ownerSessionId, turnId: jobTurnId }, 5_000).catch(() => {})
         const msg = error?.message ?? String(error)
         job.append(msg, { channel: 'stderr' })
         return { status: 'failed', detail: msg }

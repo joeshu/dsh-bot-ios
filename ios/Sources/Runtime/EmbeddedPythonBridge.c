@@ -15,6 +15,10 @@
 static pthread_mutex_t g_py_mutex = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_py_cancel_requested = 0;
 
+void dsbot_prepare_python_execution(void) {
+    atomic_store(&g_py_cancel_requested, 0);
+}
+
 int dsbot_python_runtime_available(void) {
 #if defined(DSBOT_PYTHON_NATIVE_ENABLED) && DSBOT_PYTHON_NATIVE_ENABLED == 1
     return 1;
@@ -49,6 +53,29 @@ static const char *SANDBOX_RUNNER_PY =
     "        __dsbot_sessions.clear()\n"
     "        __dsbot_session_order.clear()\n"
     "    gc.collect()\n"
+    "class __DSBotBoundedOutput(io.TextIOBase):\n"
+    "    def __init__(self, limit):\n"
+    "        self.limit = limit\n"
+    "        self.parts = []\n"
+    "        self.size = 0\n"
+    "        self.truncated = False\n"
+    "    def write(self, text):\n"
+    "        if not isinstance(text, str):\n"
+    "            raise TypeError('write() argument must be str')\n"
+    "        remaining = self.limit - self.size\n"
+    "        if remaining > 0 and text:\n"
+    "            part = text[:remaining]\n"
+    "            self.parts.append(part)\n"
+    "            self.size += len(part)\n"
+    "        if len(text) > remaining:\n"
+    "            self.truncated = True\n"
+    "        return len(text)\n"
+    "    def getvalue(self):\n"
+    "        text = ''.join(self.parts)\n"
+    "        if self.truncated:\n"
+    "            marker = '\\n[输出已截断至 32,000 字符]'\n"
+    "            text = text[:self.limit - len(marker)] + marker\n"
+    "        return text\n"
     "def __dsbot_run(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000):\n"
     "    if site_packages_dir and os.path.isdir(site_packages_dir):\n"
     "        if site_packages_dir not in sys.path:\n"
@@ -83,7 +110,7 @@ static const char *SANDBOX_RUNNER_PY =
     "        ns = {'__name__': '__main__', '__builtins__': __builtins__}\n"
     "    if workspace_dir:\n"
     "        ns['WORKSPACE'] = workspace_dir\n"
-    "    buf = io.StringIO()\n"
+    "    buf = __DSBotBoundedOutput(max_chars)\n"
     "    old_out, old_err = sys.stdout, sys.stderr\n"
     "    sys.stdout = buf\n"
     "    sys.stderr = buf\n"
@@ -108,9 +135,7 @@ static const char *SANDBOX_RUNNER_PY =
     "        sys.stdout = old_out\n"
     "        sys.stderr = old_err\n"
     "    out = buf.getvalue()\n"
-    "    if len(out) > max_chars:\n"
-    "        out = out[:max_chars - 32] + '\\n[输出已截断至 32,000 字符]'\n"
-    "    return (out, err_text)\n";
+    "    return (out, err_text[:max_chars])\n";
 
 static int ensure_python_initialized_locked(const char *python_home, char **err_out) {
     if (g_py_initialized) return 0;
@@ -227,12 +252,6 @@ static void *timeout_watchdog_thread(void *arg) {
 
 void dsbot_cancel_python_execution(void) {
     atomic_store(&g_py_cancel_requested, 1);
-    unsigned long tid = atomic_load(&g_active_worker_tid);
-    if (tid != 0 && g_py_initialized) {
-        PyGILState_STATE gstate = PyGILState_Ensure();
-        PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt);
-        PyGILState_Release(gstate);
-    }
 }
 
 void dsbot_python_gc(int clear_sessions) {
@@ -255,7 +274,7 @@ void dsbot_python_gc(int clear_sessions) {
     pthread_mutex_unlock(&g_py_mutex);
 }
 
-DSBotPythonResult dsbot_execute_python_session(
+static DSBotPythonResult execute_python_session(
     const char *code,
     size_t length,
     int timeout_ms,
@@ -264,7 +283,8 @@ DSBotPythonResult dsbot_execute_python_session(
     const char *site_packages_dir,
     const char *session_id,
     int stateful,
-    int reset_state
+    int reset_state,
+    int prepared
 ) {
     DSBotPythonResult result = {0};
     if (!code || length == 0 || length > 65536 || timeout_ms <= 0) {
@@ -274,7 +294,13 @@ DSBotPythonResult dsbot_execute_python_session(
     }
 
     pthread_mutex_lock(&g_py_mutex);
-    atomic_store(&g_py_cancel_requested, 0);
+    if (!prepared) atomic_store(&g_py_cancel_requested, 0);
+    if (atomic_load(&g_py_cancel_requested)) {
+        pthread_mutex_unlock(&g_py_mutex);
+        result.error = strdup("Local Python execution was cancelled before starting.");
+        result.exit_code = 1;
+        return result;
+    }
 
     char *init_err = NULL;
     if (ensure_python_initialized_locked(python_home, &init_err) != 0) {
@@ -358,6 +384,24 @@ DSBotPythonResult dsbot_execute_python_session(
     return result;
 }
 
+DSBotPythonResult dsbot_execute_python_session(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state
+) {
+    return execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
+                                  site_packages_dir, session_id, stateful, reset_state, 0);
+}
+
+DSBotPythonResult dsbot_execute_prepared_python_session(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state
+) {
+    return execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
+                                  site_packages_dir, session_id, stateful, reset_state, 1);
+}
+
 DSBotPythonResult dsbot_execute_python(
     const char *code,
     size_t length,
@@ -401,6 +445,15 @@ DSBotPythonResult dsbot_execute_python_session(
     );
     result.exit_code = 127;
     return result;
+}
+
+DSBotPythonResult dsbot_execute_prepared_python_session(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state
+) {
+    return dsbot_execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
+                                        site_packages_dir, session_id, stateful, reset_state);
 }
 
 DSBotPythonResult dsbot_execute_python(
