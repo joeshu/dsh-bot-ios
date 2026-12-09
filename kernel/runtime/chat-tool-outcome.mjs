@@ -285,3 +285,25 @@ export class ChatToolCalls {
 
   clear() { this.#bySeq.clear(); this.#legacyKeys.clear() }
 }
+
+/** Match visible rows to the durable turn/start sequence, including steered user messages. */
+export class CheckpointTurn {
+  #sequence
+  #turn
+
+  observe(event) {
+    if (event?.type === 'turn/start') {
+      this.#sequence = Number.isSafeInteger(event.seq) ? event.seq : undefined
+      this.#turn = event.data?.turn
+    } else if (event?.type === 'turn/end') {
+      this.#sequence = undefined
+      this.#turn = undefined
+    }
+    return this.sequenceFor(event)
+  }
+
+  sequenceFor(event) {
+    const turn = event?.data?.turn
+    return Number.isSafeInteger(turn) && turn !== this.#turn ? undefined : this.#sequence
+  }
+}

@@ -116,13 +116,14 @@ enum ChatSessionMenu {
         // Keep the top-right session menu focused strictly on high-frequency, session-scoped actions.
         // Global/workspace surfaces (plugins, workbench, schedules, browser, rules, diagnostics) live in
         // their dedicated tabs or the "/" Spotlight command palette.
-        let common: [ChatSessionAction] = [.search, .files, .compact, .export]
-        var sessionConfig: [ChatSessionAction] = [.settings, .tools, .statistics, .sideChat, .editBot]
+        let common: [ChatSessionAction] = [.search, .trace, .compact, .export]
+        var sessionConfig: [ChatSessionAction] = [.settings, .tools, .statistics, .sideChat]
         if context.isGroup { sessionConfig.append(.goal) }
         if context.isPrivate { sessionConfig.append(.lock) }
         return groups([
             ("本话题", nil, common),
             ("会话设置", "slider.horizontal.3", sessionConfig),
+            ("Bot 与工作区", "square.grid.2x2", [.editBot, .files]),
             ("更改历史", "arrow.uturn.backward.circle", [.rewind, .clear]),
         ], in: context)
     }
@@ -177,7 +178,7 @@ enum ChatSessionMenu {
                             "target", context.isGroup ? nil : "填入目标提示，不会自动发送",
                             "/goal", context.isGroup || (!context.sessionBusy && !context.hasDraft))
         case .profile: spec = ("智能体档案", "person.text.rectangle", nil, "/profile", true)
-        case .editBot: spec = ("编辑智能体", "slider.horizontal.3", "修改智能体默认配置", nil, !context.botBusy)
+        case .editBot: spec = ("Bot 默认设置", "slider.horizontal.3", "修改智能体默认配置", nil, !context.botBusy)
         case .diagnostics: spec = ("会话诊断", "waveform.path.ecg", nil, nil, true)
         case .statistics: spec = ("会话统计", "chart.bar.xaxis", "查看已加载记录和实际用量", "/stats", true)
         case .compact: spec = ("压缩上下文", "arrow.down.right.and.arrow.up.left", "压缩模型上下文，不清空历史", "/compact", !context.sessionBusy && context.hasHistory)
@@ -216,7 +217,7 @@ enum ChatSessionMenu {
 
 extension ChatSessionMenu {
     enum SpotlightCategory: String, CaseIterable, Identifiable {
-        case all = "常用"
+        case all = "全部"
         case modeAndApproval = "模式与审批"
         case filesAndContext = "文件与上下文"
         case agentAndTools = "智能体与工具"

@@ -532,6 +532,131 @@ test('v3 custom-endpoint: HTTP /v1 OpenAI-only fallback translates Anthropic /me
   }
 })
 
+test('compat reasoning diagnostics count provider fragments without retaining their content', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  const chunks = [
+    { choices: [{ delta: { reasoning_content: '思考' } }] },
+    { choices: [{ delta: { reasoning_content: 'abc' } }] },
+    { choices: [], usage: { completion_tokens_details: { reasoning_tokens: 4 } } },
+  ]
+  const body = chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n'
+  let measured
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+    'test', { onReasoningMetrics: value => { measured = value } },
+  )
+  const translated = await response.text()
+  assert.match(translated, /思考/)
+  assert.deepEqual(measured, { chunks: 2, bytes: 9, reasoningTokens: 4 })
+})
+
+test('compat stream finishes on DONE even if the provider keeps the connection open', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  let cancelled = false
+  const bytes = new TextEncoder()
+  const upstream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n'))
+    },
+    cancel() { cancelled = true },
+  })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'text/event-stream' } }),
+    'test', { idleTimeoutMs: 200 },
+  )
+  const output = await response.text()
+  assert.match(output, /hello/)
+  assert.match(output, /event: message_stop/)
+  assert.equal(cancelled, true)
+})
+
+test('compat SSE requires a completion marker or finish reason before EOF', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  const convert = body => createAnthropicSseFromOpenAiResponse(
+    new Response(body, { headers: { 'content-type': 'text/event-stream' } }), 'test',
+  )
+  const partial = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+  await assert.rejects(convert(partial).text(), /ended before completion/)
+  await assert.rejects(convert(null).text(), /ended before completion/)
+  assert.match(await convert(partial + 'data: [DONE]').text(), /event: message_stop/)
+  const finished = partial + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+  assert.match(await convert(finished).text(), /event: message_stop/)
+})
+
+test('cancelling the translated stream also cancels the pending provider read', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  let cancelled = false
+  const upstream = new ReadableStream({ cancel() { cancelled = true } })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'text/event-stream' } }),
+    'test', { idleTimeoutMs: 200 },
+  )
+  await response.body.cancel()
+  assert.equal(cancelled, true)
+})
+
+test('cancelling a translated JSON response cancels the provider read', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  let cancelled = false
+  const upstream = new ReadableStream({ cancel() { cancelled = true } })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'application/json' } }), 'test',
+  )
+  await response.body.cancel()
+  assert.equal(cancelled, true)
+})
+
+test('compatible JSON response limits size and cancels its upstream', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  let cancelled = false
+  const upstream = new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(16 * 1024 * 1024 + 1)) },
+    cancel() { cancelled = true },
+  })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'application/json' } }), 'test',
+  )
+  await assert.rejects(response.text(), /exceeds 16 MiB/)
+  assert.equal(cancelled, true)
+})
+
+test('compatible JSON response preserves UTF-8 across chunks', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  const bytes = new TextEncoder().encode(JSON.stringify({ choices: [{ message: { content: '完成✅' } }] }))
+  const upstream = new ReadableStream({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+      controller.close()
+    },
+  })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'application/json' } }), 'test',
+  )
+  assert.match(await response.text(), /完成✅/)
+})
+
+test('stalled compatible JSON response times out and cancels its upstream', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
+  let cancelled = false
+  const upstream = new ReadableStream({ cancel() { cancelled = true } })
+  const response = createAnthropicSseFromOpenAiResponse(
+    new Response(upstream, { headers: { 'content-type': 'application/json' } }),
+    'test', { idleTimeoutMs: 20 },
+  )
+  const keepAlive = setTimeout(() => {}, 1_000)
+  try {
+    await assert.rejects(response.text(), /idle timeout/)
+    assert.equal(cancelled, true)
+  } finally {
+    clearTimeout(keepAlive)
+  }
+})
+
+test('unattributed compat reasoning statistics are not exposed across sessions', () => {
+  const entry = readFileSync(join(runtimeDir, 'dsh-ios-entry.mjs'), 'utf8')
+  assert.doesNotMatch(entry, /latestCompatReasoningMetrics|compatReasoning:|onReasoningMetrics:/)
+})
+
 test('v3 custom-endpoint: ensureAnthropicStreamComplete synthesizes missing content_block_stop, message_delta, and message_stop', async () => {
   const { ensureAnthropicStreamComplete } = await import(join(runtimeDir, 'ios-openai-compat-adapter.mjs'))
   const truncated = [
@@ -758,8 +883,9 @@ test('P0-P3 roadmap acceptance: rootfs migration, push PTY backpressure, increme
   // P0-2: ISHRootfsStore atomic backup/migrate/reset
   const rootfsSrc = readFileSync(join(repoRoot, 'ios/Sources/Runtime/ISHRootfsStore.swift'), 'utf8')
   assert.match(rootfsSrc, /enum RootfsMigrationStrategy/)
-  assert.match(rootfsSrc, /func migrateOrResetRootfs\(strategy:/)
-  assert.match(rootfsSrc, /func pruneOldBackups\(keepLatest:/)
+  assert.match(rootfsSrc, /func migrateOrResetRootfs\(recoveryID:/)
+  assert.match(rootfsSrc, /func scheduleRecovery\(\)/)
+  assert.match(rootfsSrc, /func confirmRecoveryMounted\(\)/)
 
   // P0-3: Dynamic DSH version resolution in runtime JS
   const entrySrc = readFileSync(join(repoRoot, 'kernel/runtime/dsh-ios-entry.mjs'), 'utf8')
@@ -790,4 +916,47 @@ test('P0-P3 roadmap acceptance: rootfs migration, push PTY backpressure, increme
   const ptcSrc = readFileSync(join(repoRoot, 'kernel/runtime/ios-host-package/ios-ptc-executor.mjs'), 'utf8')
   assert.match(ptcSrc, /_disambiguateCallId\(/)
   assert.match(ptcSrc, /this\.ptcMode =/)
+})
+
+test('compatible SSE bounds both terminated and unfinished lines and cancels upstream', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import('../runtime/ios-openai-compat-adapter.mjs')
+  for (const suffix of ['', '\n']) {
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(1024 * 1024) + suffix))
+      },
+      cancel() { cancelled = true },
+    })
+    const upstream = new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    await assert.rejects(createAnthropicSseFromOpenAiResponse(upstream, 'test').text(), /SSE line exceeds/)
+    assert.equal(cancelled, true)
+  }
+})
+
+test('compatible SSE stops reading upstream while a slow consumer pauses', async () => {
+  const { createAnthropicSseFromOpenAiResponse } = await import('../runtime/ios-openai-compat-adapter.mjs')
+  const encoder = new TextEncoder()
+  let pulls = 0
+  let cancelled = false
+  const upstream = new ReadableStream({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"思考"}}]}\n\n'))
+    },
+    cancel() { cancelled = true },
+  }, { highWaterMark: 0 })
+  const response = createAnthropicSseFromOpenAiResponse(new Response(upstream, {
+    headers: { 'content-type': 'text/event-stream' },
+  }), 'test')
+  const reader = response.body.getReader()
+  await reader.read()
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(pulls, 1)
+  await reader.read()
+  await reader.read()
+  assert.match(new TextDecoder().decode((await reader.read()).value), /thinking_delta/)
+  assert.equal(pulls, 2)
+  await reader.cancel()
+  assert.equal(cancelled, true)
 })

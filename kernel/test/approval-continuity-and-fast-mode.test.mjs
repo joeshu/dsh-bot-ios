@@ -52,7 +52,7 @@ test('Task #2: interrupted turn continuation injects confirmed checkpointed tool
 
   assert.match(fn, /已完成检查点（无需重跑）：/)
   assert.match(fn, /本轮曾失败的步骤（请核实是否已恢复）：/)
-  assert.match(fn, /ChatContinuationCheckpoint\.toolIDs\(for: message\.id, in: entries\)/)
+  assert.match(fn, /ChatContinuationCheckpoint\.toolIDs\(for: message\.checkpointTurn, in: timeline\.sessionActivities\)/)
   assert.match(fn, /timeline\.sessionActivities\.filter \{ toolIDs\.contains\(\$0\.id\) \}/,
     'checkpoint successes must belong to the selected interrupted turn')
   assert.doesNotMatch(fn, /host\.dshToolActivities\.filter \{ \$0\.sessionId == activeSessionId \}/,
@@ -68,7 +68,12 @@ test('Task #3: autoReview fast mode bypasses non-destructive approvals while pre
   const dock = read('ios/Sources/UI/ChatApprovalDockViews.swift')
 
   const notifFn = sliceBetween(host, 'private func handleNativeApprovalNotification(', 'private static func isHighRiskDestructiveApproval(')
-  assert.match(notifFn, /if botMode == "autoReview" && !isHighRiskDestructive \{[\s\S]*?settleApproval\(approval, approved: true\)[\s\S]*?return/)
+  assert.match(notifFn, /if botMode == "autoReview" && !isHighRiskDestructive\s*&& !Self\.requiresExplicitApproval\(approval\) \{[\s\S]*?settleApproval\(approval, approved: true\)[\s\S]*?return/)
+  assert.match(notifFn, /requiresExplicitApproval: params\["requiresExplicitApproval"\] as\? Bool == true/)
+  const explicitPolicy = sliceBetween(host, 'private static func requiresExplicitApproval(', 'public func approveAndSwitchToAutoReview(')
+  assert.match(explicitPolicy, /tool == "python_pkg"/)
+  const bulkPolicy = sliceBetween(host, 'private func autoSettlePendingApprovalsForAutoReview(', 'private func handleDSHQuestionNotification(')
+  assert.match(bulkPolicy, /!Self\.requiresExplicitApproval\(item\) else \{ continue \}/)
   assert.match(notifFn, /if botMode == "readOnly" && isWriteOrMutate \{/)
   assert.match(dock, /struct BottomApprovalDockView/)
 })

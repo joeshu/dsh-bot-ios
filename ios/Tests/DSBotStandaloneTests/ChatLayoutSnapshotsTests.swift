@@ -271,6 +271,24 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveThinkingPreviewGrowsFromShortTextAndStaysBounded() {
+        let session = "thinking-adaptive-height-" + UUID().uuidString
+        defer { ChatPresentationState.shared.remove(session: session) }
+        func height(_ content: String, item: String) -> CGFloat {
+            ChatPresentationState.shared.setExpanded(true, session: session, item: item)
+            let view = ChatThinkingDisclosure(content: content, presentationID: item,
+                                              isComplete: false, isCurrentTurn: true)
+                .environment(\.chatPresentationSession, session)
+                .environment(\.dynamicTypeSize, .large)
+            return UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 320, height: 10_000)).height
+        }
+        let short = height("核查状态。", item: "short")
+        let long = height(String(repeating: "核查状态与执行结果。", count: 100), item: "long")
+        XCTAssertGreaterThan(long, short + 30)
+        XCTAssertLessThan(long, 360)
+    }
+
+    @MainActor
     func testExpandedSixtyThousandCharacterThoughtKeepsBoundedTranscriptHeight() {
         let session = "long-thinking-height-" + UUID().uuidString
         defer { ChatPresentationState.shared.remove(session: session) }

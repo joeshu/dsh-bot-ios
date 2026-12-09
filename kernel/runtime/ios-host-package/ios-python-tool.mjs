@@ -76,13 +76,16 @@ export function mountIOSPythonTool(ctx) {
       }
       const approvalService = getOptionalService(ctx, 'approval')
       const needsApproval = bridgeCtx?.permissionMode !== 'autoReview'
-      if (needsApproval && approvalService && typeof approvalService.request === 'function') {
+      if (needsApproval) {
+        if (!approvalService || typeof approvalService.request !== 'function') {
+          throw new Error('Python execution approval service is unavailable.')
+        }
         const outcome = await approvalService.request({
           agent: exec.agent,
           toolName: 'python_exec',
           ...(exec.callId ? { callId: exec.callId } : {}),
           reason: `Run native CPython 3.15 code (${code.length} chars)`,
-          displayReason: `允许在本机 CPython 3.15 沙盒运行以下 Python 代码？\n\n${code.slice(0, 4000)}`,
+          displayReason: `允许在本机 CPython 3.15 运行以下 Python 代码？代码可访问应用容器文件和网络。\n\n${code}`,
           signal: exec.signal,
         })
         if (outcome !== 'allowed-once' && outcome !== 'allowed-session') {

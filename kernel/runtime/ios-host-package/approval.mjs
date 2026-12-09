@@ -162,7 +162,9 @@ function apply(ctx) {
         const approvalId = `dsh_${Date.now()}_${Math.random().toString(36).slice(2)}`
         const display = request.displayReason
         const localized = typeof display === 'string' ? display : display?.zh ?? display?.en
-        const maxSummary = toolName === 'run_code' ? 20_000 : (toolName === 'terminal_exec' || toolName === 'terminal_job_start') ? 8_500 : 4_000
+        const maxSummary = toolName === 'node_exec' || toolName === 'node_job_start' ? 33_000
+          : toolName === 'run_code' || toolName === 'python_exec' ? 20_000
+            : (toolName === 'terminal_exec' || toolName === 'terminal_job_start') ? 8_500 : 4_000
         const summary = String(localized ?? request.reason ?? `DSH 需要执行 ${toolName || 'DSH 工具'}。`).slice(0, maxSummary)
         let settle
         let timeoutHandle
@@ -192,6 +194,8 @@ function apply(ctx) {
           rpc.notify('approval.request', {
             source, approvalId, sessionId, turnId,
             tool: toolName || 'DSH 工具', summary,
+            requiresExplicitApproval: toolName === 'python_pkg' || toolName === 'node_job_start'
+              || (toolName === 'node_exec' && summary.split('\n', 1)[0].includes('开启联网 fetch')),
           })
         }
         return answer.finally(cleanup)

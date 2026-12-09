@@ -14,7 +14,109 @@ public actor EmbeddedPythonRunner {
         let turnID: String
     }
 
-    private var activeKey: ActiveKey?
+    private struct WaitingExecution {
+        let id: UUID
+        let key: ActiveKey
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private var activeExecution: (id: UUID, key: ActiveKey)?
+    private var waitingExecutions: [WaitingExecution] = []
+
+    private func acquireExecution(id: UUID, key: ActiveKey) async throws {
+        try Task.checkCancellation()
+        if activeExecution == nil {
+            dsbot_prepare_python_execution()
+            activeExecution = (id, key)
+            return
+        }
+        try await withCheckedThrowingContinuation { continuation in
+            waitingExecutions.append(WaitingExecution(id: id, key: key, continuation: continuation))
+        }
+    }
+
+    private func releaseExecution(id: UUID) {
+        guard activeExecution?.id == id else { return }
+        activeExecution = nil
+        if !waitingExecutions.isEmpty {
+            let next = waitingExecutions.removeFirst()
+            dsbot_prepare_python_execution()
+            activeExecution = (next.id, next.key)
+            next.continuation.resume()
+        }
+    }
+
+    private func cancelExecution(id: UUID) {
+        if let index = waitingExecutions.firstIndex(where: { $0.id == id }) {
+            waitingExecutions.remove(at: index).continuation.resume(throwing: CancellationError())
+        } else if activeExecution?.id == id {
+            dsbot_cancel_python_execution()
+        }
+    }
+
+    private var cancelledPackageUpdates: [UUID: Date] = [:]
+
+    private var packageWorkerIDs: [UUID: UUID] = [:]
+    private var exitedPackageWorkers: Set<UUID> = []
+
+    public func beginPackageUpdate(id: UUID, workerID: UUID? = nil) async throws {
+        if cancelledPackageUpdates.removeValue(forKey: id) != nil { throw CancellationError() }
+        if let workerID {
+            guard !exitedPackageWorkers.contains(workerID) else { throw CancellationError() }
+            packageWorkerIDs[id] = workerID
+        }
+        do {
+            try await acquireExecution(id: id, key: ActiveKey(sessionID: "__package_update__", turnID: id.uuidString))
+            if let workerID, exitedPackageWorkers.contains(workerID) { throw CancellationError() }
+        } catch {
+            packageWorkerIDs.removeValue(forKey: id)
+            releaseExecution(id: id)
+            throw error
+        }
+    }
+
+    public func retirePackageWorker(_ workerID: UUID) {
+        exitedPackageWorkers.insert(workerID)
+        let ids = packageWorkerIDs.filter { $0.value == workerID }.map(\.key)
+        // Clear queued requests before releasing any active lease.
+        let activeID = activeExecution?.id
+        for id in ids where id != activeID { endPackageUpdate(id: id) }
+        if let activeID, ids.contains(activeID) { endPackageUpdate(id: activeID) }
+    }
+
+    public func endPackageUpdate(id: UUID) {
+        packageWorkerIDs.removeValue(forKey: id)
+        if activeExecution?.id == id {
+            releaseExecution(id: id)
+        } else if let index = waitingExecutions.firstIndex(where: { $0.id == id }) {
+            waitingExecutions.remove(at: index).continuation.resume(throwing: CancellationError())
+        } else {
+            let now = Date()
+            cancelledPackageUpdates = cancelledPackageUpdates.filter { now.timeIntervalSince($0.value) < 600 }
+            if cancelledPackageUpdates.count >= 1024, let oldest = cancelledPackageUpdates.min(by: { $0.value < $1.value })?.key {
+                cancelledPackageUpdates.removeValue(forKey: oldest)
+            }
+            cancelledPackageUpdates[id] = now
+        }
+    }
+
+    public func cancelPackageUpdates() {
+        let waitingIDs = waitingExecutions.filter { $0.key.sessionID == "__package_update__" }.map(\.id)
+        for id in waitingIDs { endPackageUpdate(id: id) }
+        if let active = activeExecution, active.key.sessionID == "__package_update__" {
+            endPackageUpdate(id: active.id)
+        }
+    }
+
+    public func packageDirectory() async throws -> URL {
+        let id = UUID()
+        try await acquireExecution(id: id, key: ActiveKey(sessionID: "__package_directory__", turnID: id.uuidString))
+        defer { releaseExecution(id: id) }
+        guard let url = Self.resolvedSitePackagesURL() else {
+            throw IPCFrameError.remoteError(code: -32000, message: "无法恢复 Python 软件包目录。")
+        }
+        return url
+    }
 
     private static func resolvePythonHome() -> (home: String?, missingReason: String?) {
         guard let frameworksURL = Bundle.main.privateFrameworksURL else {
@@ -52,12 +154,51 @@ public actor EmbeddedPythonRunner {
         guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
-        let dir = appSupport
-            .appendingPathComponent("DSBot", isDirectory: true)
-            .appendingPathComponent("Python", isDirectory: true)
-            .appendingPathComponent("site-packages", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        let dsbotDirectory = appSupport.appendingPathComponent("DSBot", isDirectory: true)
+        let pythonDirectory = dsbotDirectory.appendingPathComponent("Python", isDirectory: true)
+        let dir = pythonDirectory.appendingPathComponent("site-packages", isDirectory: true)
+        let backup = URL(fileURLWithPath: dir.path + ".dsbot-backup", isDirectory: true)
+        do {
+            if !Self.pathExists(dsbotDirectory, fileManager: fm) {
+                try fm.createDirectory(at: dsbotDirectory, withIntermediateDirectories: true)
+            }
+            guard Self.isRegularDirectory(dsbotDirectory, fileManager: fm) else { return nil }
+            if !Self.pathExists(pythonDirectory, fileManager: fm) {
+                try fm.createDirectory(at: pythonDirectory, withIntermediateDirectories: true)
+            }
+            guard Self.isRegularDirectory(pythonDirectory, fileManager: fm) else { return nil }
+
+            let retired = URL(fileURLWithPath: backup.path + ".cleanup", isDirectory: true)
+            if Self.pathExists(retired, fileManager: fm) { try? fm.removeItem(at: retired) }
+            if Self.pathExists(backup, fileManager: fm) {
+                guard Self.isRegularDirectory(backup, fileManager: fm) else { return nil }
+                if Self.pathExists(dir, fileManager: fm) {
+                    guard Self.isRegularDirectory(dir, fileManager: fm) else { return nil }
+                    try? fm.moveItem(at: backup, to: retired)
+                    if Self.pathExists(retired, fileManager: fm) { try? fm.removeItem(at: retired) }
+                } else {
+                    try fm.moveItem(at: backup, to: dir)
+                }
+            }
+            let staging = URL(fileURLWithPath: dir.path + ".dsbot-staging", isDirectory: true)
+            if Self.pathExists(staging, fileManager: fm) { try? fm.removeItem(at: staging) }
+            if !Self.pathExists(dir, fileManager: fm) {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            }
+            guard Self.isRegularDirectory(dir, fileManager: fm) else { return nil }
+            return dir
+        } catch {
+            return nil
+        }
+    }
+
+    private static func pathExists(_ url: URL, fileManager: FileManager) -> Bool {
+        (try? fileManager.attributesOfItem(atPath: url.path)) != nil
+    }
+
+    private static func isRegularDirectory(_ url: URL, fileManager: FileManager) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
     }
 
     public func execute(
@@ -115,12 +256,6 @@ public actor EmbeddedPythonRunner {
             )
         }
 
-        let key = ActiveKey(sessionID: sessionID, turnID: turnID)
-        activeKey = key
-        defer {
-            if activeKey == key { activeKey = nil }
-        }
-
         let boundedTimeout = Int32(max(1_000, min(timeoutMilliseconds, 180_000)))
         let workspacePath: String = {
             guard let ws = workspace else { return "" }
@@ -128,44 +263,60 @@ public actor EmbeddedPythonRunner {
             try? FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
             return filesDir.path
         }()
-        let sitePackagesPath = Self.resolvedSitePackagesURL()?.path ?? ""
-        Self.ensureToolkitInstalled(sitePackagesPath: sitePackagesPath)
         let statefulFlag: Int32 = stateful ? 1 : 0
         let resetFlag: Int32 = resetState ? 1 : 0
 
-        return await Task.detached(priority: .userInitiated) {
-            let utf8 = Array(code.utf8)
-            let res = utf8.withUnsafeBufferPointer { buf -> DSBotPythonResult in
-                pythonHome.withCString { homePtr in
-                    workspacePath.withCString { wsPtr in
-                        sitePackagesPath.withCString { spPtr in
-                            sessionID.withCString { sidPtr in
-                                dsbot_execute_python_session(
-                                    UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self),
-                                    utf8.count,
-                                    boundedTimeout,
-                                    homePtr,
-                                    wsPtr,
-                                    spPtr,
-                                    sidPtr,
-                                    statefulFlag,
-                                    resetFlag
-                                )
+        let key = ActiveKey(sessionID: sessionID, turnID: turnID)
+        let requestID = UUID()
+        return try await withTaskCancellationHandler {
+            try await acquireExecution(id: requestID, key: key)
+            defer { releaseExecution(id: requestID) }
+            try Task.checkCancellation()
+            guard let sitePackagesPath = Self.resolvedSitePackagesURL()?.path else {
+                throw IPCFrameError.remoteError(code: -32000, message: "无法恢复 Python 软件包目录。")
+            }
+            Self.ensureToolkitInstalled(sitePackagesPath: sitePackagesPath)
+            return await Task.detached(priority: .userInitiated) {
+                let utf8 = Array(code.utf8)
+                let res = utf8.withUnsafeBufferPointer { buf -> DSBotPythonResult in
+                    pythonHome.withCString { homePtr in
+                        workspacePath.withCString { wsPtr in
+                            sitePackagesPath.withCString { spPtr in
+                                sessionID.withCString { sidPtr in
+                                    dsbot_execute_prepared_python_session(
+                                        UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self),
+                                        utf8.count,
+                                        boundedTimeout,
+                                        homePtr,
+                                        wsPtr,
+                                        spPtr,
+                                        sidPtr,
+                                        statefulFlag,
+                                        resetFlag
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            defer { dsbot_free_python_result(res) }
-            let outStr = res.output.map { String(cString: $0) } ?? ""
-            let errStr = res.error.map { String(cString: $0) }
-            return (outStr, errStr, res.exit_code)
-        }.value
+                defer { dsbot_free_python_result(res) }
+                let outStr = res.output.map { String(cString: $0) } ?? ""
+                let errStr = res.error.map { String(cString: $0) }
+                return (outStr, errStr, res.exit_code)
+            }.value
+        } onCancel: {
+            Task { await self.cancelExecution(id: requestID) }
+        }
     }
 
     public func cancel(sessionID: String, turnID: String) async {
         let key = ActiveKey(sessionID: sessionID, turnID: turnID)
-        if activeKey == nil || activeKey == key {
+        let cancelled = waitingExecutions.filter { $0.key == key }
+        waitingExecutions.removeAll { $0.key == key }
+        for waiter in cancelled {
+            waiter.continuation.resume(throwing: CancellationError())
+        }
+        if activeExecution?.key == key {
             dsbot_cancel_python_execution()
         }
     }

@@ -273,6 +273,7 @@ class IPARegressionTests(unittest.TestCase):
             archive.writestr(base + "DSHRuntime/web-roster-repair.mjs", b"// web-roster-repair.mjs")
             archive.writestr(base + "DSHRuntime/alpine-apk-catalog.json", b'{"schemaVersion":2,"installEnabled":true,"packages":[]}')
             archive.writestr(base + "DSHRuntime/skill-distiller.mjs", b"// skill-distiller.mjs")
+            archive.writestr(base + "DSHRuntime/legacy-skill-migration.mjs", b"// legacy-skill-migration.mjs")
             archive.writestr(base + "DSHRuntime/session-workspace-isolator.mjs", b"// session-workspace-isolator.mjs")
             archive.writestr(base + "DSHRuntime/session-organizer-store.mjs", b"// session-organizer-store.mjs")
             archive.writestr(base + "DSHRuntime/cost-tracker.mjs", b"// cost-tracker.mjs")

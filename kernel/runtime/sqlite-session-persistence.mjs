@@ -460,6 +460,16 @@ export class SQLiteSessionPersistence extends SessionPersistence {
     return handle
   }
 
+  precedingTurnBoundary(id, beforeSeq) {
+    // A bounded result even when a turn spans many pages. SQLite walks the
+    // session's primary key backwards without materializing its transcript.
+    const row = this.stmt(`SELECT event_json FROM session_events
+      WHERE session_id = ? AND seq < ?
+        AND json_extract(event_json, '$.type') IN ('turn/start', 'turn/end')
+      ORDER BY seq DESC LIMIT 1`).get(id, beforeSeq)
+    return row ? JSON.parse(row.event_json) : undefined
+  }
+
   async stat(id, options = {}) {
     abortIfRequested(options.signal)
     return snapshot(this.db.prepare(`SELECT id, header_json, next_seq, revision,

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -519,7 +520,7 @@ function apply(context) {
     }),
     defineTool({
       ...common, name: 'terminal_session',
-      description: 'Manage a persistent, stateful ARM64 Alpine Linux PTY shell session across turns (POSIX TZ synced, `/workspace/bin` on `PATH`, `/dev/fd` & `/dev/shm` ready). Actions: "open" (returns terminalId), "exec" (non-interactive command with </dev/null), "send" (raw stdin e.g. "y\\n" or "\\u0003"), "read" (drain output), "close", "close_all" (reclaim all PTY slots), "status" (live active/max PTY slots), "list", "apk_install" (iOS host downloads Alpine v3.23 aarch64 packages + deps into `/workspace/.apk-cache/` and installs them offline in iSH via `apk add --no-network`).',
+      description: 'Manage a persistent, stateful ARM64 Alpine Linux PTY shell session across turns (POSIX TZ synced, `/workspace/bin` on `PATH`, `/dev/fd` & `/dev/shm` ready). Actions: "open" (returns terminalId), "exec" (non-interactive command with </dev/null), "send" (raw stdin e.g. "y\\n" or "\\u0003"), "read" (drain output), "close", "close_all" (reclaim PTY slots for this session), "status" (live active/max PTY slots), "list", "apk_install" (iOS host downloads Alpine v3.23 aarch64 packages and dependencies for offline installation in iSH).',
       parameters: {
         purpose: { type: 'string', description: 'Briefly explain why this operation is needed for the current user task.' },
         action: { type: 'string', required: true, enum: ['open', 'exec', 'send', 'read', 'close', 'close_all', 'status', 'list', 'apk_install'], description: 'Session lifecycle or offline toolbox action.' },
@@ -569,19 +570,40 @@ function apply(context) {
             throw new Error(`User did not approve terminal_session.${action}`)
           }
         }
-        const res = await rpc.request('native.terminal.session', {
-          ...args,
-          action,
-          botId: bridgeCtx.botId,
-          webSessionId: bridgeCtx.webSessionId,
-          turnId: bridgeCtx.turnId,
-        }, 190_000, exec.signal)
+        const executionTurnId = ['open', 'exec', 'send'].includes(action) && bridgeCtx.surface === 'web'
+          ? `${bridgeCtx.turnId}_${randomUUID()}`
+          : bridgeCtx.turnId
+        const cancelExecution = () => {
+          if (!['open', 'exec', 'send'].includes(action)) return
+          void rpc.request('native.terminal.session.cancel', {
+            botId: bridgeCtx.botId,
+            webSessionId: bridgeCtx.webSessionId,
+            turnId: executionTurnId,
+          }, 5_000).catch(() => {})
+        }
+        let res
+        exec.signal?.addEventListener('abort', cancelExecution, { once: true })
+        try {
+          res = await rpc.request('native.terminal.session', {
+            ...args,
+            action,
+            botId: bridgeCtx.botId,
+            webSessionId: bridgeCtx.webSessionId,
+            turnId: executionTurnId,
+          }, 190_000, exec.signal)
+        } finally {
+          exec.signal?.removeEventListener('abort', cancelExecution)
+        }
         if (action === 'open') {
           return { output: `已开启持久化 Alpine 终端会话：${res?.terminalId ?? ''}\n提示：后续调用传入 terminalId="${res?.terminalId ?? ''}" 即可在同一会话中执行命令或发送输入。` }
         }
         if (action === 'exec') {
-          const header = res?.timedOut ? '[timedOut]' : `[exit ${res?.exitCode ?? 0}]`
-          return { output: `${header}\n${String(res?.output ?? '')}` }
+          const output = String(res?.output ?? '')
+          if (res?.timedOut) throw new Error(`[timedOut]\n${output}`)
+          if (!Number.isInteger(res?.exitCode)) throw new Error(`Terminal did not return an exit code.\n${output}`)
+          const receipt = `[exit ${res.exitCode}]\n${output}`
+          if (res.exitCode !== 0) throw new Error(receipt)
+          return { output: receipt }
         }
         if (action === 'list') {
           return { output: JSON.stringify(res?.sessions ?? [], null, 2) }
@@ -597,7 +619,7 @@ function apply(context) {
         }
         if (action === 'apk_install') {
           const cached = Array.isArray(res?.cachedFiles) ? res.cachedFiles.length : 0
-          return { output: `宿主代下并离线安装完成（共缓存 ${cached} 个 APK）：\n${String(res?.output ?? '')}` }
+          return { output: `宿主代下并离线安装完成（共下载 ${cached} 个 APK）：\n${String(res?.output ?? '')}` }
         }
         return { output: String(res?.output ?? '') }
       },

@@ -54,17 +54,30 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
         },
       }
       executions.set(key, job)
+      const onAbort = () => job.stop()
+      signal?.addEventListener?.('abort', onAbort, { once: true })
       try {
-        const res = await rpc.request('native.python.execute', {
-          code,
-          botId,
-          turnId,
-          timeoutMs: boundedTimeoutMs,
-          stateful: Boolean(stateful),
-          reset: Boolean(reset),
-        }, boundedTimeoutMs + 10_000, signal)
+        let res
+        try {
+          res = await rpc.request('native.python.execute', {
+            code,
+            botId,
+            turnId,
+            timeoutMs: boundedTimeoutMs,
+            stateful: Boolean(stateful),
+            reset: Boolean(reset),
+          }, boundedTimeoutMs + 10_000)
+        } catch (error) {
+          job.stop()
+          throw error
+        }
+        if (signal?.aborted) throw new Error('Local Python execution was aborted.')
+        if (res?.error || (Number.isInteger(res?.exitCode) && res.exitCode !== 0)) {
+          throw new Error(String(res?.output || res?.error || `Python exited with code ${res.exitCode}`))
+        }
         return { output: String(res?.output ?? '').slice(0, MAX_OUTPUT_CHARACTERS) }
       } finally {
+        signal?.removeEventListener?.('abort', onAbort)
         releaseWorkerSlot()
         if (executions.get(key) === job) executions.delete(key)
       }
@@ -107,7 +120,11 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
     signal?.addEventListener?.('abort', onAbort, { once: true })
     worker.on('message', (message) => {
       if (message?.type !== 'completed') return
-      settle(undefined, message.output)
+      if (message.error) {
+        settle(new Error(String(message.output || message.error.message || 'Python execution failed.')))
+      } else {
+        settle(undefined, message.output)
+      }
     })
     worker.once('error', (error) => settle(error))
     worker.once('exit', (code) => {

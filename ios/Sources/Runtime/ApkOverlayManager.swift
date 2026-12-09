@@ -110,9 +110,8 @@ public final class ApkOverlayManager: ObservableObject {
 /// Host-side Alpine Linux aarch64 APK downloader + offline iSH guest installer.
 /// Because iSH guest has no working outbound network, iOS host URLSession downloads
 /// the requested `.apk` packages (and their pinned/declared dependencies) from
-/// `dl-cdn.alpinelinux.org` into `files/.apk-cache/` (`/workspace/.apk-cache/`),
-/// then runs `apk add --no-network --allow-untrusted` inside iSH so Alpine's fakefs
-/// and SQLite `meta.db` install them natively and persistently.
+/// `dl-cdn.alpinelinux.org` into a temporary workspace directory. Alpine's apk
+/// verifies each package against the guest's trusted keys during installation.
 public enum HostAlpineAPKInstaller {
     public struct InstallResult: Sendable {
         public let installed: [String]
@@ -144,22 +143,23 @@ public enum HostAlpineAPKInstaller {
         "alpine-baselayout-data", "alpine-keys", "apk-tools", "scanelf", "libc-utils",
     ]
 
-    /// Downloads the requested Alpine aarch64 packages + full transitive dependencies into `files/.apk-cache/`
-    /// via iOS host `URLSession`, then installs them offline inside iSH.
+    /// Downloads the requested packages and dependencies, then installs them offline inside iSH.
     public static func install(
         packages rawPackages: [String],
         workspaceFilesURL: URL,
         sessionID: String = "apk-install"
     ) async throws -> InstallResult {
-        let requested = rawPackages
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { !$0.isEmpty && $0.range(of: #"^[a-z0-9._+-]{1,48}$"#, options: .regularExpression) != nil }
-        guard !requested.isEmpty else {
+        let requested = rawPackages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        guard !requested.isEmpty, requested.allSatisfy({
+            $0.range(of: #"^[a-z0-9._+-]{1,48}$"#, options: .regularExpression) != nil
+        }) else {
             throw ARM64GuestPTYProtocolError.guestRejected("请至少指定一个有效的 Alpine 软件包名（如 jq、ripgrep、sqlite、git）。")
         }
 
-        let cacheDir = workspaceFilesURL.appendingPathComponent(".apk-cache", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let stagingName = ".apk-install-" + UUID().uuidString.lowercased()
+        let cacheDir = workspaceFilesURL.appendingPathComponent(stagingName, isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
 
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 20
@@ -173,66 +173,59 @@ public enum HostAlpineAPKInstaller {
         // Expand transitive dependencies in topological order (deps first), capped at 36 packages for safety.
         var ordered: [String] = []
         var seen: Set<String> = []
+        var missing: Set<String> = []
+        var limitExceeded = false
         let maxPackages = 36
         func addWithDeps(_ pkgName: String) {
-            guard ordered.count < maxPackages else { return }
             let resolved = index.entries[pkgName] != nil ? pkgName : (index.provides[pkgName] ?? pkgName)
             guard !baseRootfsProvides.contains(resolved), seen.insert(resolved).inserted else { return }
+            guard seen.count <= maxPackages else { limitExceeded = true; return }
+            guard let entry = index.entries[resolved] else { missing.insert(pkgName); return }
             for dep in knownDependencies[resolved] ?? [] {
                 addWithDeps(dep)
             }
-            if let entry = index.entries[resolved] {
-                for rawDep in entry.depends {
-                    let depToken = stripVersionConstraint(rawDep)
-                    guard !depToken.isEmpty, !depToken.hasPrefix("!"), !baseRootfsProvides.contains(depToken) else { continue }
-                    if let provider = index.entries[depToken] != nil ? depToken : index.provides[depToken] {
-                        addWithDeps(provider)
-                    }
-                }
+            for rawDep in entry.depends {
+                let depToken = stripVersionConstraint(rawDep)
+                guard !depToken.isEmpty, !depToken.hasPrefix("!"), !baseRootfsProvides.contains(depToken) else { continue }
+                addWithDeps(depToken)
             }
-            if ordered.count < maxPackages {
-                ordered.append(resolved)
-            }
+            ordered.append(resolved)
         }
         for pkg in requested { addWithDeps(pkg) }
+        guard !limitExceeded else {
+            throw ARM64GuestPTYProtocolError.guestRejected("依赖包超过 36 个，无法完成安装。")
+        }
+        guard missing.isEmpty else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Alpine 软件源缺少依赖或请求的包：\(missing.sorted().joined(separator: ", "))。")
+        }
 
         var downloadedNames: [String] = []
-        var missingNames: [String] = []
-
         for pkg in ordered {
-            guard let entry = index.entries[pkg] else {
-                missingNames.append(pkg)
-                continue
-            }
+            guard let entry = index.entries[pkg] else { continue }
             let localURL = cacheDir.appendingPathComponent(entry.filename)
-            if !FileManager.default.fileExists(atPath: localURL.path) {
-                let (data, resp) = try await session.data(from: entry.url)
-                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                guard code == 200, !data.isEmpty, data.count <= 32 * 1024 * 1024 else {
-                    throw ARM64GuestPTYProtocolError.guestRejected("宿主下载 \(entry.filename) 失败（HTTP \(code)）。")
-                }
-                try data.write(to: localURL, options: .atomic)
+            let (data, resp) = try await session.data(from: entry.url)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200, !data.isEmpty, data.count <= 32 * 1024 * 1024 else {
+                throw ARM64GuestPTYProtocolError.guestRejected("宿主下载 \(entry.filename) 失败（HTTP \(code)）。")
             }
+            try data.write(to: localURL, options: .atomic)
             downloadedNames.append(entry.filename)
         }
 
-        guard !downloadedNames.isEmpty else {
-            throw ARM64GuestPTYProtocolError.guestRejected("未在 Alpine \(alpineBranch) aarch64 仓库中找到包：\(missingNames.joined(separator: ", "))。")
-        }
-
-        let guestPaths = downloadedNames.map { "/workspace/.apk-cache/\($0)" }.joined(separator: " ")
-        let installCmd = "apk add --no-network --allow-untrusted \(guestPaths)"
+        let guestPaths = downloadedNames.map { "/workspace/\(stagingName)/\($0)" }.joined(separator: " ")
+        let requestedPackages = requested.map { index.entries[$0] != nil ? $0 : (index.provides[$0] ?? $0) }
+        let verifyCmd = "apk info --installed " + requestedPackages.joined(separator: " ")
+        let installCmd = downloadedNames.isEmpty ? verifyCmd : "apk add --no-network \(guestPaths) && \(verifyCmd)"
         let res = try await ARM64GuestPTYCommandRunner.shared.execute(
             command: installCmd,
             sessionID: sessionID,
-            turnID: "apk-\(Int(Date().timeIntervalSince1970))",
+            turnID: "apk-\(UUID().uuidString)",
             timeoutSeconds: 90
         )
-        var note = res.output
-        if !missingNames.isEmpty {
-            note += "\n[提示] 未在索引中匹配到的包：\(missingNames.joined(separator: ", "))"
+        guard res.exitCode == 0 else {
+            throw ARM64GuestPTYProtocolError.guestRejected("Alpine 软件包安装失败（退出码 \(res.exitCode)）：\n\(res.output)")
         }
-        return InstallResult(installed: requested, cachedFiles: downloadedNames, output: note)
+        return InstallResult(installed: requested, cachedFiles: downloadedNames, output: res.output)
     }
 
     private struct IndexEntry {
@@ -274,6 +267,8 @@ public enum HostAlpineAPKInstaller {
                 for rawLine in indexText.split(separator: "\n", omittingEmptySubsequences: false) {
                     if rawLine.isEmpty {
                         if let n = curName, let v = curVer, entries[n] == nil,
+                           n.range(of: #"^[a-z0-9._+-]{1,100}$"#, options: .regularExpression) != nil,
+                           v.range(of: #"^[A-Za-z0-9._+~-]{1,100}$"#, options: .regularExpression) != nil,
                            let pkgURL = URL(string: "\(base)/\(n)-\(v).apk") {
                             entries[n] = IndexEntry(filename: "\(n)-\(v).apk", url: pkgURL, depends: curDeps)
                             for prov in curProvides {

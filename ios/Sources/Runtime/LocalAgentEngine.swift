@@ -753,7 +753,11 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
         switch name {
         case "js_eval":
             let result = await js.evaluate(text("script"))
-            return result.error ?? (result.value.isEmpty ? result.logs.joined(separator: "\n") : result.value)
+            if !result.ok {
+                let details = (result.logs + [result.error ?? "JavaScript evaluation failed."]).joined(separator: "\n")
+                throw IPCFrameError.remoteError(code: -32000, message: details)
+            }
+            return result.value.isEmpty ? result.logs.joined(separator: "\n") : result.value
         case "python_exec":
             guard pythonRunner != nil else { return "本机 Python 运行时尚未连接。请重启 DSH 运行时后重试。" }
             let code = args["code"] as? String ?? ""
@@ -761,7 +765,13 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
                   code.count <= 16_000, !code.unicodeScalars.contains(where: { $0.value == 0 }) else {
                 return "Python 代码不能为空、不能包含 NUL，且最多 16,000 个字符。"
             }
-            summary = "本机进程内原生 CPython 3.15（Route C，需批准；代码留在本机）\n每次在独立命名空间中运行，45 秒上限、32,000 字符输出上限。注意：进程内执行可读取应用容器文件，结构化文件操作请使用工作区工具。\n完整代码（\(code.count) 字符）：\n\(code)"
+            let requestedTimeout = (args["timeoutSeconds"] as? NSNumber)?.doubleValue ?? 45
+            let timeout = requestedTimeout.isFinite ? Int(max(5, min(requestedTimeout, 90))) : 45
+            let stateful = (args["stateful"] as? Bool) ?? true
+            let reset = (args["reset"] as? Bool) ?? false
+            let stateDescription = stateful ? "保留此会话的 Python 变量" : "本次使用独立命名空间"
+            let resetDescription = reset ? "，先清除已保存的会话变量" : ""
+            summary = "本机进程内原生 CPython 3.15（需批准）\n\(stateDescription)\(resetDescription)，执行超时 \(timeout) 秒，输出最多 32,000 字符。代码可访问应用容器文件和网络。\n完整代码（\(code.count) 字符）：\n\(code)"
         case "terminal_exec":
             let command = args["command"] as? String ?? ""
             do { _ = try ARM64GuestPTYCommandPolicy.validate(command) }

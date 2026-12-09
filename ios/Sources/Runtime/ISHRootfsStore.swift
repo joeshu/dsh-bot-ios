@@ -12,6 +12,7 @@ public enum ISHRootfsStoreError: Error, LocalizedError, Equatable {
     case invalidArchive(String)
     case invalidRootfsLayout
     case metadataDatabaseInvalid
+    case invalidRecoveryRequest
 
     public var errorDescription: String? {
         switch self {
@@ -33,13 +34,15 @@ public enum ISHRootfsStoreError: Error, LocalizedError, Equatable {
             return "The iSH rootfs is missing required Alpine files."
         case .metadataDatabaseInvalid:
             return "The iSH fakefs metadata database failed its integrity check."
+        case .invalidRecoveryRequest:
+            return "The saved iSH rootfs recovery request is invalid."
         }
     }
 }
 
 /// Strategy for recovering or upgrading an existing persistent iSH Alpine fakefs.
-public enum RootfsMigrationStrategy: String, Sendable, CaseIterable {
-    /// Atomically rotate the existing rootfs to `AlpineRootfs.backup-<timestamp>` (retaining at most 1 backup)
+public enum RootfsMigrationStrategy: String, Codable, Sendable, CaseIterable {
+    /// Atomically rotate the existing rootfs to a uniquely named backup
     /// before promoting the verified new staging rootfs.
     case backupAndReplace
     /// Remove the existing rootfs only after the new staging rootfs passes full ZIP, layout, and SQLite checks.
@@ -53,11 +56,21 @@ public struct RootfsStatus: Sendable, Equatable {
     public let imageSHA256: String?
     public let backupCount: Int
     public let diskBytes: Int64
+    public let recoveryState: RootfsRecoveryState
+    public let recoveryError: String?
+}
+
+public enum RootfsRecoveryState: Sendable, Equatable {
+    case none
+    case awaitingAppRestart
+    case awaitingStart
+    case awaitingMount
+    case invalid
 }
 
 /// Installs the pinned fakefs image once into Application Support and keeps it
 /// separate from the app bundle. Upgrades never replace a rootfs with user data
-/// unless the user explicitly invokes `migrateOrResetRootfs(strategy:)`.
+/// unless the user explicitly schedules recovery.
 public actor ISHRootfsStore {
     public static let shared = ISHRootfsStore()
 
@@ -87,29 +100,140 @@ public actor ISHRootfsStore {
         let schemaVersion: Int
         let alpineVersion: String
         let imageSHA256: String
+        var recoveryID: UUID? = nil
     }
+
+    private struct RecoveryRequest: Codable {
+        enum Phase: String, Codable { case requested, promoted }
+        let processIdentity: String
+        let strategy: RootfsMigrationStrategy
+        var phase: Phase
+        var id: UUID? = nil
+    }
+
+    private static let processIdentity = UUID().uuidString
 
     private let bundle: Bundle
     private let fileManager: FileManager
     private let supportDirectory: URL
+    private var recoveryError: String?
+    private let didMoveRecoveryDirectory: (@Sendable (URL) -> Void)?
 
     public init(bundle: Bundle = .main, supportDirectory: URL? = nil) {
         let manager = FileManager.default
         self.bundle = bundle
         self.fileManager = manager
+        self.didMoveRecoveryDirectory = nil
         self.supportDirectory = supportDirectory
             ?? (manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("DSBot/ISH", isDirectory: true))
+    }
+
+    init(bundle: Bundle, supportDirectory: URL, didMoveRecoveryDirectory: @escaping @Sendable (URL) -> Void) {
+        self.bundle = bundle
+        self.fileManager = .default
+        self.supportDirectory = supportDirectory
+        self.didMoveRecoveryDirectory = didMoveRecoveryDirectory
     }
 
     public var rootfsURL: URL {
         supportDirectory.appendingPathComponent("AlpineRootfs", isDirectory: true)
     }
 
+    private var recoveryRequestURL: URL {
+        supportDirectory.appendingPathComponent("rootfs-recovery-request.json")
+    }
+
+    private func readRecoveryRequest() throws -> RecoveryRequest? {
+        guard fileManager.fileExists(atPath: recoveryRequestURL.path) else { return nil }
+        do {
+            let request = try JSONDecoder().decode(RecoveryRequest.self, from: Data(contentsOf: recoveryRequestURL))
+            guard request.strategy == .backupAndReplace, !request.processIdentity.isEmpty else {
+                throw ISHRootfsStoreError.invalidRecoveryRequest
+            }
+            return request
+        } catch {
+            throw ISHRootfsStoreError.invalidRecoveryRequest
+        }
+    }
+
+    /// Defer replacement until a different app process starts iSH. A live fakefs
+    /// can remain mounted even after its PTYs are closed.
+    public func scheduleRecovery() throws {
+        try fileManager.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
+        var invalidRequestBackup: URL?
+        do {
+            _ = try readRecoveryRequest()
+        } catch ISHRootfsStoreError.invalidRecoveryRequest {
+            // Keep the damaged receipt for diagnostics, but let an explicit user
+            // action replace it with a valid request so recovery is not a dead end.
+            let archived = supportDirectory.appendingPathComponent(
+                "rootfs-recovery-request.invalid-\(UUID().uuidString.lowercased()).json"
+            )
+            try fileManager.moveItem(at: recoveryRequestURL, to: archived)
+            invalidRequestBackup = archived
+        }
+        // Replacing a valid request is also safe: a retry is deferred until the
+        // next app process, so a rootfs that may still be mounted is never moved.
+        let request = RecoveryRequest(processIdentity: Self.processIdentity, strategy: .backupAndReplace, phase: .requested, id: UUID())
+        do {
+            try JSONEncoder().encode(request).write(to: recoveryRequestURL, options: .atomic)
+        } catch {
+            if let invalidRequestBackup {
+                try? fileManager.moveItem(at: invalidRequestBackup, to: recoveryRequestURL)
+            }
+            throw error
+        }
+        recoveryError = nil
+    }
+
+    /// Called only after the native bridge confirms that the new rootfs mounted.
+    public func confirmRecoveryMounted() throws {
+        guard let request = try readRecoveryRequest(), request.phase == .promoted else { return }
+        do {
+            try fileManager.removeItem(at: recoveryRequestURL)
+            recoveryError = nil
+        } catch {
+            recoveryError = error.localizedDescription
+            throw error
+        }
+    }
+
+    public func recordRecoveryMountFailure(_ message: String) {
+        guard let request = try? readRecoveryRequest(), request.phase == .promoted else { return }
+        recoveryError = message
+    }
+
     /// Returns the persistent fakefs directory expected by `mount_root`.
     /// Extraction happens in a sibling staging directory and is moved into
     /// place only after ZIP, CRC, path, layout, and SQLite checks succeed.
     public func installIfNeeded() throws -> URL {
+        do {
+            if var request = try readRecoveryRequest(), request.phase == .requested,
+               request.processIdentity != Self.processIdentity {
+                let id = request.id ?? UUID()
+                if request.id == nil {
+                    request.id = id
+                    try JSONEncoder().encode(request).write(to: recoveryRequestURL, options: .atomic)
+                }
+                if !hasPromotedRecovery(id) {
+                    _ = try migrateOrResetRootfs(recoveryID: id)
+                }
+                request.phase = .promoted
+                try JSONEncoder().encode(request).write(to: recoveryRequestURL, options: .atomic)
+            }
+            let root = try installValidatedRootfsIfNeeded()
+            recoveryError = nil
+            return root
+        } catch {
+            if (try? readRecoveryRequest()) != nil {
+                recoveryError = error.localizedDescription
+            }
+            throw error
+        }
+    }
+
+    private func installValidatedRootfsIfNeeded() throws -> URL {
         let resources = bundle.resourceURL?.appendingPathComponent("DSBotISHRuntime", isDirectory: true)
         guard let resources else { throw ISHRootfsStoreError.missingBundleResources }
         let archiveURL = resources.appendingPathComponent("alpine-rootfs.zip")
@@ -125,25 +249,7 @@ public actor ISHRootfsStore {
         } catch {
             throw ISHRootfsStoreError.invalidManifest
         }
-        guard manifest.format == "iSH fakefs rootfs ZIP",
-              manifest.architecture == "aarch64",
-              !manifest.distributionVersion.isEmpty,
-              manifest.source.sha256.count == 64,
-              manifest.image.path == "rootfs/alpine-rootfs.zip",
-              manifest.image.sha256.count == 64,
-              manifest.image.bytes > 0,
-              manifest.image.expandedFakefsBytes > 0,
-              manifest.image.metadataPathCount > 0,
-              manifest.image.metadataPathCount <= 20_001,
-              manifest.image.archiveEntryCount > 0,
-              manifest.image.archiveEntryCount <= 20_000,
-              manifest.image.metaDatabaseBytes > 0 else {
-            throw ISHRootfsStoreError.invalidManifest
-        }
-        guard manifest.image.bytes <= 64 * 1024 * 1024,
-              manifest.image.expandedFakefsBytes <= 128 * 1024 * 1024 else {
-            throw ISHRootfsStoreError.rootfsImageTooLarge
-        }
+        try Self.validateManifest(manifest)
         let attributes = try fileManager.attributesOfItem(atPath: archiveURL.path)
         guard let byteCount = attributes[.size] as? NSNumber,
               byteCount.intValue == manifest.image.bytes,
@@ -204,6 +310,28 @@ public actor ISHRootfsStore {
         }
     }
 
+    private static func validateManifest(_ manifest: Manifest) throws {
+        guard manifest.format == "iSH fakefs rootfs ZIP",
+              manifest.architecture == "aarch64",
+              !manifest.distributionVersion.isEmpty,
+              manifest.source.sha256.count == 64,
+              manifest.image.path == "rootfs/alpine-rootfs.zip",
+              manifest.image.sha256.count == 64,
+              manifest.image.bytes > 0,
+              manifest.image.expandedFakefsBytes > 0,
+              manifest.image.metadataPathCount > 0,
+              manifest.image.metadataPathCount <= 20_001,
+              manifest.image.archiveEntryCount > 0,
+              manifest.image.archiveEntryCount <= 20_000,
+              manifest.image.metaDatabaseBytes > 0 else {
+            throw ISHRootfsStoreError.invalidManifest
+        }
+        guard manifest.image.bytes <= 64 * 1024 * 1024,
+              manifest.image.expandedFakefsBytes <= 128 * 1024 * 1024 else {
+            throw ISHRootfsStoreError.rootfsImageTooLarge
+        }
+    }
+
     /// Returns current installation metadata, backup count, and disk usage for UI diagnostics.
     public func status() -> RootfsStatus {
         let installed = fileManager.fileExists(atPath: rootfsURL.path)
@@ -220,20 +348,42 @@ public actor ISHRootfsStore {
         let entries = (try? fileManager.contentsOfDirectory(at: supportDirectory, includingPropertiesForKeys: nil)) ?? []
         let backupCount = entries.filter { $0.lastPathComponent.hasPrefix("AlpineRootfs.backup-") }.count
         let diskBytes = installed ? Self.directorySizeBytes(at: rootfsURL, fileManager: fileManager) : 0
+        let recoveryState: RootfsRecoveryState
+        do {
+            if let request = try readRecoveryRequest() {
+                if request.phase == .promoted {
+                    recoveryState = .awaitingMount
+                } else {
+                    recoveryState = request.processIdentity == Self.processIdentity ? .awaitingAppRestart : .awaitingStart
+                }
+            } else {
+                recoveryState = .none
+            }
+        } catch {
+            recoveryState = .invalid
+        }
         return RootfsStatus(
             installed: installed,
             alpineVersion: alpineVersion,
             imageSHA256: imageSHA256,
             backupCount: backupCount,
-            diskBytes: diskBytes
+            diskBytes: diskBytes,
+            recoveryState: recoveryState,
+            recoveryError: recoveryError
         )
     }
 
     /// Atomically migrates or resets an existing rootfs to match the bundled Alpine image.
+    private func hasPromotedRecovery(_ id: UUID) -> Bool {
+        let markerURL = rootfsURL.appendingPathComponent(".dsbot-rootfs-install.json")
+        guard let data = try? Data(contentsOf: markerURL),
+              let marker = try? JSONDecoder().decode(InstallMarker.self, from: data) else { return false }
+        return marker.recoveryID == id
+    }
+
     /// The existing rootfs is never modified until the new staging image passes SHA-256,
     /// layout, and SQLite `PRAGMA integrity_check` validation.
-    @discardableResult
-    public func migrateOrResetRootfs(strategy: RootfsMigrationStrategy = .backupAndReplace) throws -> URL {
+    private func migrateOrResetRootfs(recoveryID: UUID) throws -> URL {
         let resources = bundle.resourceURL?.appendingPathComponent("DSBotISHRuntime", isDirectory: true)
         guard let resources else { throw ISHRootfsStoreError.missingBundleResources }
         let archiveURL = resources.appendingPathComponent("alpine-rootfs.zip")
@@ -248,6 +398,7 @@ public actor ISHRootfsStore {
         } catch {
             throw ISHRootfsStoreError.invalidManifest
         }
+        try Self.validateManifest(manifest)
         let attributes = try fileManager.attributesOfItem(atPath: archiveURL.path)
         guard let byteCount = attributes[.size] as? NSNumber,
               byteCount.intValue == manifest.image.bytes,
@@ -274,7 +425,8 @@ public actor ISHRootfsStore {
             let marker = InstallMarker(
                 schemaVersion: 1,
                 alpineVersion: manifest.distributionVersion,
-                imageSHA256: manifest.image.sha256
+                imageSHA256: manifest.image.sha256,
+                recoveryID: recoveryID
             )
             let markerData = try JSONEncoder().encode(marker)
             try markerData.write(
@@ -282,56 +434,29 @@ public actor ISHRootfsStore {
                 options: .atomic
             )
 
-            var rotatedBackupURL: URL?
+            let backupURL = supportDirectory.appendingPathComponent(
+                "AlpineRootfs.backup-\(recoveryID.uuidString.lowercased())",
+                isDirectory: true
+            )
             if fileManager.fileExists(atPath: rootfsURL.path) {
-                switch strategy {
-                case .backupAndReplace:
-                    let stamp = Int(Date().timeIntervalSince1970)
-                    let backupURL = supportDirectory.appendingPathComponent(
-                        "AlpineRootfs.backup-\(stamp)",
-                        isDirectory: true
-                    )
-                    if fileManager.fileExists(atPath: backupURL.path) {
-                        try fileManager.removeItem(at: backupURL)
-                    }
-                    try fileManager.moveItem(at: rootfsURL, to: backupURL)
-                    rotatedBackupURL = backupURL
-                case .cleanReset:
-                    try fileManager.removeItem(at: rootfsURL)
-                }
+                // A backup with this transaction ID must never be overwritten.
+                try fileManager.moveItem(at: rootfsURL, to: backupURL)
+                didMoveRecoveryDirectory?(backupURL)
             }
-
             do {
                 try fileManager.moveItem(at: stagingURL, to: rootfsURL)
+                didMoveRecoveryDirectory?(rootfsURL)
             } catch {
-                // Roll back backup if final atomic promotion fails.
-                if let rotatedBackupURL, !fileManager.fileExists(atPath: rootfsURL.path) {
-                    try? fileManager.moveItem(at: rotatedBackupURL, to: rootfsURL)
+                if !fileManager.fileExists(atPath: rootfsURL.path),
+                   fileManager.fileExists(atPath: backupURL.path) {
+                    try? fileManager.moveItem(at: backupURL, to: rootfsURL)
                 }
                 throw error
             }
-            pruneOldBackups(keepLatest: 1)
             return rootfsURL
         } catch {
             try? fileManager.removeItem(at: stagingURL)
             throw error
-        }
-    }
-
-    private func pruneOldBackups(keepLatest: Int) {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: supportDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: []
-        ) else { return }
-        let backups = entries
-            .filter { $0.lastPathComponent.hasPrefix("AlpineRootfs.backup-") }
-            .sorted { lhs, rhs in
-                lhs.lastPathComponent > rhs.lastPathComponent
-            }
-        guard backups.count > keepLatest else { return }
-        for stale in backups.dropFirst(keepLatest) {
-            try? fileManager.removeItem(at: stale)
         }
     }
 

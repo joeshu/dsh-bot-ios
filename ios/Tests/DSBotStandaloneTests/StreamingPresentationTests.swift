@@ -118,6 +118,7 @@ final class StreamingPresentationTests: XCTestCase {
         state.appendContent("\n🙂")
         state.recordToolCall(callId: "call-a") // update, not a second chronological event
         XCTAssertEqual(state.segments.count, 5)
+        XCTAssertEqual(state.segments[0].characterCount, "e\u{301}".count)
         guard case .thinking(_, true, _) = state.segments[0].kind,
               case .text(let earlier, _, _, true) = state.segments[1].kind,
               case .toolGroup(let ids) = state.segments[2].kind,

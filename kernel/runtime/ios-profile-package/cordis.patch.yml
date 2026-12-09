@@ -209,9 +209,8 @@
       config:
         policy: ask
 
-    # Python PTC is opt-in through its own iOS Agent preset. It uses the same
-    # offline Pyodide runtime as python_exec but exposes DSH tools only through
-    # the approved, bounded PTC binding bridge.
+    # Python PTC is opt-in through its own iOS Agent preset. It uses an offline
+    # Pyodide worker and exposes DSH tools through the approved, bounded bridge.
     - id: ios-python-ptc-runtime
       name: '@dsbot/dsh-ios-host/ios-ptc-runtime'
 

@@ -3,6 +3,35 @@ import XCTest
 
 final class ChatPresentationContinuityTests: XCTestCase {
     @MainActor
+    func testFrozenQuoteSurvivesStreamCompletionAndKeepsDraftOwnership() {
+        let generation = UUID()
+        let stream = StreamingTurnState()
+        stream.begin(sessionId: "session", turnId: "turn")
+        stream.appendContent("第一行\n第二行")
+        let reader = ChatTextPresentation(sessionID: "session", composerGeneration: generation,
+                                          kind: .quote, text: stream.content)
+        stream.reset()
+        XCTAssertTrue(reader.belongs(to: "session", generation: generation))
+        XCTAssertFalse(reader.belongs(to: "other", generation: generation))
+        XCTAssertFalse(reader.belongs(to: "session", generation: UUID()))
+        XCTAssertEqual(reader.appendingQuote(to: "已有草稿"), "已有草稿\n\n> 第一行\n> 第二行\n")
+        XCTAssertEqual(reader.appendingQuote(to: ""), "> 第一行\n> 第二行\n")
+    }
+
+    @MainActor
+    func testRepeatedToolFocusInvalidatesBothLiveAndSettledCards() {
+        let first = UUID()
+        let second = UUID()
+        let stream = StreamingTurnState()
+        let liveFirst = StreamingTurnRow(botName: "Bot", liveStream: stream, focusedToolRowID: "tool-a", toolFocusRequest: first, onStreamGrowth: {})
+        let liveSecond = StreamingTurnRow(botName: "Bot", liveStream: stream, focusedToolRowID: "tool-a", toolFocusRequest: second, onStreamGrowth: {})
+        XCTAssertFalse(liveFirst == liveSecond)
+        let settledFirst = DSHToolBurstCard(activities: [], onViewFull: { _ in }, focusedToolRowID: "tool-a", toolFocusRequest: first)
+        let settledSecond = DSHToolBurstCard(activities: [], onViewFull: { _ in }, focusedToolRowID: "tool-a", toolFocusRequest: second)
+        XCTAssertFalse(settledFirst == settledSecond)
+    }
+
+    @MainActor
     func testExactCommitTransfersChoiceAndRejectsPrefixMatches() {
         let state = ChatPresentationState()
         let stream = StreamingTurnState()

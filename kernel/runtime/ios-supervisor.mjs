@@ -1,10 +1,18 @@
 import net from 'node:net'
+import { randomUUID } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
 import { FrameDecoder, encodeFrame } from './ipc-protocol.mjs'
 
 const args = process.argv.slice(2)
 const option = (name) => args.find((arg) => arg.startsWith('--' + name + '='))?.split('=').slice(1).join('=')
 const workspace = option('workspace')
+let privateSessionToken = option('private-session-ids')
+function updatePrivateSessions(ids) {
+  if (!Array.isArray(ids) || ids.length > 10000
+      || ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id))) return false
+  privateSessionToken = Buffer.from(JSON.stringify([...new Set(ids)])).toString('base64url')
+  return true
+}
 const fd = Number(option('ipc-fd'))
 if (!workspace || !Number.isInteger(fd) || fd < 0) throw new Error('Invalid supervisor arguments')
 process.chdir(workspace)
@@ -21,9 +29,11 @@ let ready = false
 let closed = false
 let safeMode = args.includes('--safe-mode')
 let restart
+let restartSafeMode = false
 let stopTimer
 let startupTimer
 let stableReadyTimer
+let recoveryTimer
 const stableReadyWindowMs = 60_000
 
 function send(message) {
@@ -49,10 +59,14 @@ let lastBootError = ''
 
 function launch() {
   const threadDecoder = new FrameDecoder()
+  const workerID = randomUUID()
   let bootError
   let failureKind = "worker_exit"
   const thread = new Worker(new URL('./dsh-ios-entry.mjs', import.meta.url), {
-    argv: args,
+    argv: privateSessionToken === undefined ? args : [
+      ...args.filter(arg => !arg.startsWith('--private-session-ids=')),
+      `--private-session-ids=${privateSessionToken}`,
+    ],
     workerData: { supervised: true, safeMode, recoveringRevision, lastBootError: safeMode ? lastBootError : '' },
     trackUnmanagedFds: false,
     resourceLimits: {
@@ -69,6 +83,9 @@ function launch() {
   thread.on('message', ({ data }) => {
     if (!data || thread !== worker || closed) return
     for (const message of threadDecoder.push(data)) {
+      if (message.method === 'native.python.package.begin') {
+        message.params = { ...message.params, workerID }
+      }
       if (message.method === 'runtime.failed') {
         bootError = message.params?.message
         continue
@@ -113,6 +130,7 @@ function launch() {
     clearTimeout(stopTimer)
     clearTimeout(stableReadyTimer)
     if (closed) return
+    send({ jsonrpc: '2.0', method: 'runtime.workerExited', params: { workerID } })
     if (bootError) lastBootError = String(bootError)
     const wasReady = ready
     ready = false
@@ -131,22 +149,25 @@ function launch() {
     for (const id of pending.keys()) fail(id, 'DSH engine stopped before completing the request', -32070)
     pending.clear()
     if (wasReady && restart !== undefined) {
-      safeMode = false
+      safeMode = restartSafeMode
       lastBootError = ''
       launch()
     } else if (wasReady && restart === undefined && unexpectedCrashCount < 2) {
       unexpectedCrashCount += 1
-      setTimeout(() => { if (!closed) launch() }, 750).unref()
+      recoveryTimer = setTimeout(() => { if (!closed) launch() }, 750).unref()
     } else if (restart !== undefined && !recoveringRevision && !safeMode) {
       recoveringRevision = true
       launch()
     } else if (!safeMode) {
       recoveringRevision = false
       safeMode = true
-      setTimeout(() => { if (!closed) launch() }, 750).unref()
+      recoveryTimer = setTimeout(() => { if (!closed) launch() }, 750).unref()
     } else {
       recoveringRevision = false
-      if (restart !== undefined) fail(restart, 'DSH recovery failed')
+      if (restart !== undefined) {
+        fail(restart, 'DSH recovery failed')
+        restart = undefined
+      }
       send({ jsonrpc: '2.0', method: 'runtime.failed', params: { message: bootError ?? 'DSH recovery failed' } })
     }
   })
@@ -157,16 +178,29 @@ socket.on('data', (buffer) => {
   try { messages = decoder.push(buffer) } catch { socket.destroy(); return }
   for (const message of messages) {
     if (message.method === 'runtime.restart') {
-      if (!ready || restart !== undefined || pending.size || activeTurns.size > 0) fail(message.id, 'DSH is busy')
-      else {
+      if (restart !== undefined || pending.size || activeTurns.size > 0 || (!ready && worker?.threadId !== -1)) fail(message.id, 'DSH is busy')
+      else if (message.params?.privateBotIds !== undefined && !updatePrivateSessions(message.params.privateBotIds)) {
+        fail(message.id, 'Invalid private Bot id list', -32602)
+      } else {
         restart = message.id
-        stopWorker()
+        restartSafeMode = message.params?.safeMode === true
+        if (ready) stopWorker()
+        else {
+          clearTimeout(recoveryTimer)
+          recoveringRevision = false
+          safeMode = restartSafeMode
+          launch()
+        }
       }
     } else if (ready && restart === undefined) {
       if (message.method && message.id !== undefined) {
         const limit = maxPendingHostRequests + (controlRequests.has(message.method) ? 8 : 0)
         if (pending.size >= limit) {
           fail(message.id, 'DSH has too many outstanding requests', -32072)
+          continue
+        }
+        if (message.method === 'session.private.update' && !updatePrivateSessions(message.params?.botIds)) {
+          fail(message.id, 'Invalid private Bot id list', -32602)
           continue
         }
         pending.set(message.id, {
@@ -188,6 +222,7 @@ socket.on('data', (buffer) => {
 socket.on('error', () => socket.destroy())
 socket.on('close', () => {
   closed = true
+  clearTimeout(recoveryTimer)
   if (worker && worker.threadId !== -1) stopWorker()
 })
 launch()

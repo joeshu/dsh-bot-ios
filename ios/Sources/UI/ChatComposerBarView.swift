@@ -453,7 +453,7 @@ extension ChatView {
                                     Image(systemName: "clock.arrow.circlepath")
                                         .font(.system(size: 13, weight: .semibold))
                                     if !dynamicType.isAccessibilitySize {
-                                        Text("排队").dsFont(.microBadge).lineLimit(1)
+                                        Text("排队发送").dsFont(.microBadge).lineLimit(1)
                                     }
                                 }
                                 .foregroundStyle(DS.Color.accent)
@@ -486,7 +486,7 @@ extension ChatView {
                                         Image(systemName: "arrow.turn.up.right")
                                             .font(.system(size: 11, weight: .semibold))
                                         if !dynamicType.isAccessibilitySize {
-                                            Text("插话").dsFont(.microBadge).lineLimit(1)
+                                            Text("插入本轮").dsFont(.microBadge).lineLimit(1)
                                         }
                                     }
                                     .foregroundStyle(DS.Color.statusWarning)
@@ -537,7 +537,8 @@ extension ChatView {
                             followsLiveOutput = true
                             Task {
                                 defer { submittingSessionIDs.remove(sessionId) }
-                                guard await host.sendMessage(sessionId: sessionId, text: payload, model: model, imagePaths: imagePaths) else {
+                                guard await host.sendMessage(sessionId: sessionId, text: payload, model: model,
+                                                             imagePaths: imagePaths, titleText: raw) else {
                                     if activeSessionId == sessionId, composerGeneration == generation {
                                         if let reason = host.streamErrorsBySession[sessionId], !reason.isEmpty {
                                             actionStatus = "未提交：\(reason)"
@@ -573,6 +574,16 @@ extension ChatView {
                         .accessibilityLabel(command == nil ? "发送消息" : "执行会话指令")
                     }
                 }
+                } else if host.isSessionStreaming(activeSessionId) {
+                    // The command palette replaces the normal toolbar. Keep stop
+                    // available while it is open, including for partial commands.
+                    let session = activeSessionId
+                    HStack {
+                        Spacer()
+                        ChatStopButton(streamMetrics: host.liveStream(for: session).liveMetrics) {
+                            Task { await host.abortActiveTurn(sessionId: session) }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, DS.Space.s12)

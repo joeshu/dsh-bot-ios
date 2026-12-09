@@ -2,67 +2,31 @@ import XCTest
 @testable import DSBotStandalone
 
 final class ChatContinuationCheckpointTests: XCTestCase {
-    private typealias Entry = ChatContinuationCheckpoint.Entry
-
-    func testOnlyTheTargetsUserTurnBecomesACheckpoint() {
-        let entries: [Entry] = [
-            .message(id: "old", isUser: true),
-            .tool(id: "old-success", turnID: "old"),
-            .message(id: "old-answer", isUser: false),
-            .message(id: "current", isUser: true),
-            .tool(id: "current-read", turnID: "current"),
-            .message(id: "interrupted", isUser: false),
-            .tool(id: "current-failure", turnID: "current"),
-            .message(id: "next", isUser: true),
-            .tool(id: "next-success", turnID: "next")
-        ]
-        XCTAssertEqual(ChatContinuationCheckpoint.toolIDs(for: "interrupted", in: entries),
-                       ["current-read", "current-failure"])
-        XCTAssertEqual(ChatContinuationCheckpoint.toolIDs(for: "current", in: entries),
-                       ["current-read", "current-failure"])
+    private func receipt(_ id: String, transportTurn: String, checkpointTurn: Int?) -> DSHToolActivity {
+        DSHToolActivity(id: id, callId: id, sessionId: "bot", turnId: transportTurn,
+                        toolName: "read", phase: "completed", arguments: "", result: "",
+                        timestamp: Date(), sequence: 80, callSequence: 72, checkpointTurn: checkpointTurn)
     }
 
-    func testExactTurnIdentityRejectsLateReceiptsFromOlderTurns() {
-        let entries: [Entry] = [
-            .message(id: "current", isUser: true),
-            .tool(id: "late-old-receipt", turnID: "old"),
-            .tool(id: "current-success", turnID: "current"),
-            .message(id: "answer", isUser: false)
+    func testLiveAndHistoryReceiptsShareTheDurableCheckpoint() throws {
+        let message = try JSONDecoder().decode(ChatMessageItem.self, from: Data("""
+        {"id":"generated-by-dsh","sessionId":"bot","role":"user","content":"Continue","reasoning":"",
+         "timestamp":0,"sequence":65,"checkpointTurn":63}
+        """.utf8))
+        let receipts = [
+            receipt("late-old", transportTurn: "dsh-history-1", checkpointTurn: 14),
+            receipt("live", transportTurn: "native-turn-uuid", checkpointTurn: 63),
+            receipt("history", transportTurn: "dsh-history-2", checkpointTurn: 63),
+            receipt("unscoped", transportTurn: "generated-by-dsh", checkpointTurn: nil),
+            receipt("later", transportTurn: "dsh-history-3", checkpointTurn: 90),
         ]
-        XCTAssertEqual(ChatContinuationCheckpoint.toolIDs(for: "answer", in: entries), ["current-success"])
+        XCTAssertEqual(ChatContinuationCheckpoint.toolIDs(for: message.checkpointTurn, in: receipts), ["live", "history"])
     }
 
-    func testLegacyMessageIDsWithoutProvenTurnIdentitySupplyNoCheckpoints() {
-        let entries: [Entry] = [
-            .message(id: "user-history-id", isUser: true),
-            .tool(id: "read", turnID: "turn-history-id"),
-            .message(id: "answer", isUser: false)
-        ]
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "answer", in: entries).isEmpty)
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "answer", in:
-            entries + [.tool(id: "ambiguous", turnID: "different-turn")]).isEmpty)
-    }
-
-    func testALoneLateReceiptIsNotMistakenForTheCurrentTurn() {
-        let entries: [Entry] = [
-            .message(id: "current", isUser: true),
-            .tool(id: "old-success", turnID: "old"),
-            .message(id: "interrupted", isUser: false)
-        ]
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "interrupted", in: entries).isEmpty)
-    }
-
-    func testPartialOrMissingHistoryDoesNotBorrowCheckpoints() {
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "answer", in: [
-            .tool(id: "unscoped", turnID: "old"), .message(id: "answer", isUser: false)
-        ]).isEmpty)
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "missing", in: [
-            .message(id: "current", isUser: true), .tool(id: "read", turnID: "current")
-        ]).isEmpty)
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "answer", in: [
-            .message(id: "user", isUser: true), .tool(id: "unknown", turnID: ""),
-            .message(id: "answer", isUser: false)
-        ]).isEmpty)
-        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: "user", in: [.message(id: "user", isUser: true)]).isEmpty)
+    func testHistoryWithoutTurnAssociationDoesNotBorrowReceipts() {
+        let receipts = [receipt("unscoped", transportTurn: "history", checkpointTurn: nil),
+                        receipt("other", transportTurn: "native-turn", checkpointTurn: 7)]
+        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: nil, in: receipts).isEmpty)
+        XCTAssertTrue(ChatContinuationCheckpoint.toolIDs(for: 1, in: receipts).isEmpty)
     }
 }

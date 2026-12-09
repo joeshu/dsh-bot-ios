@@ -56,6 +56,7 @@ struct ChatThinkingDisclosure: View, Equatable {
     var contentRevision: Int? = nil
     var contentByteCount: Int? = nil
     var contentCharacterCount: Int? = nil
+    var onOpenReader: ((ChatThinkingReaderSnapshot) -> Void)? = nil
 
     @Environment(\.chatPresentationSession) private var session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -86,8 +87,10 @@ struct ChatThinkingDisclosure: View, Equatable {
 
     private func openReader() {
         // Freeze the full text once on request; new deltas must not move a selection.
-        reader = ChatThinkingReaderSnapshot(content: content, isComplete: isComplete,
-                                            characterCount: resolvedCharacterCount)
+        let snapshot = ChatThinkingReaderSnapshot(content: content, isComplete: isComplete,
+                                                   characterCount: content.count)
+        if let onOpenReader { onOpenReader(snapshot) }
+        else { reader = snapshot }
         DSHaptics.impact(.soft)
     }
 
@@ -112,7 +115,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                 ToolElapsedLabel(startedAt: startedAt)
             }
             if resolvedCharacterCount > 0 {
-                Text(ChatThinkingPresentation.compactCount(resolvedCharacterCount))
+                Text((isComplete ? "" : "约 ") + ChatThinkingPresentation.compactCount(resolvedCharacterCount))
             }
         }
         .font(DS.Font.metaMono)
@@ -153,7 +156,7 @@ struct ChatThinkingDisclosure: View, Equatable {
             .buttonStyle(.plain)
             .accessibilityLabel(isComplete ? "思考已结束" : "正在思考")
             .accessibilityValue([expanded ? "已展开" : "已折叠",
-                                 ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
+                                 (isComplete ? "" : "约 ") + ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
                 .joined(separator: "，"))
             .accessibilityHint(expanded ? "双击收起思考预览" : "双击展开思考预览，可查看完整内容")
 
@@ -191,7 +194,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                     .font(DS.Font.thinkingBody)
                     .lineSpacing(3)
                     .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(6, reservesSpace: !isComplete)
+                    .lineLimit(6)
                     .truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(preview.isTail ? "最近思考片段：\(preview.text)" : preview.text)
@@ -249,14 +252,14 @@ struct ChatThinkingDisclosure: View, Equatable {
     }
 }
 
-private struct ChatThinkingReaderSnapshot: Identifiable {
-    let id = UUID()
+public struct ChatThinkingReaderSnapshot: Identifiable {
+    public let id = UUID()
     let content: String
     let isComplete: Bool
     let characterCount: Int
 }
 
-private struct ChatThinkingReaderSheet: View {
+struct ChatThinkingReaderSheet: View {
     let snapshot: ChatThinkingReaderSnapshot
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
@@ -1033,12 +1036,14 @@ struct ChatParallelToolClusterView: View, Equatable {
             && lhs.sessionID == rhs.sessionID
             && lhs.isCurrentTurn == rhs.isCurrentTurn
             && lhs.focusedToolRowID == rhs.focusedToolRowID
+            && lhs.toolFocusRequest == rhs.toolFocusRequest
     }
 
     let activities: [DSHToolActivity]
     let sessionID: String
     let isCurrentTurn: Bool
     let focusedToolRowID: String?
+    var toolFocusRequest: UUID? = nil
     let onOpen: (DSHToolActivity) -> Void
     let onOpenFile: ((String) -> Void)?
 
@@ -1160,12 +1165,12 @@ struct ChatParallelToolClusterView: View, Equatable {
                         candidate.id == focusedCluster.id || recentClusters.contains { $0.id == candidate.id }
                     }
                 }()
-                if !showAllCompleted && clusters.count > 6 {
+                if !showAllCompleted && visibleClusters.count < clusters.count {
                     Button {
                         showAllCompleted = true
                         DSHaptics.impact(.soft)
                     } label: {
-                        Label("展开更早的 \(clusters.count - 6) 步操作", systemImage: "ellipsis.circle")
+                        Label("展开更早的 \(clusters.count - visibleClusters.count) 步操作", systemImage: "ellipsis.circle")
                             .dsFont(.metaMono)
                             .foregroundStyle(DS.Color.accent)
                             .frame(minHeight: DS.Space.minTap)
@@ -1173,7 +1178,9 @@ struct ChatParallelToolClusterView: View, Equatable {
                     .buttonStyle(.plain)
                 }
                 ForEach(visibleClusters) { cluster in
-                    if cluster.isAggregatedSameFileRead, let title = cluster.aggregatedTitle {
+                    if cluster.isAggregatedSameFileRead,
+                       !cluster.activities.contains(where: { "tool-\($0.id)" == activeFocusedToolRowID }),
+                       let title = cluster.aggregatedTitle {
                         AggregatedSameFileReadRow(
                             cluster: cluster,
                             title: title,
@@ -1181,29 +1188,31 @@ struct ChatParallelToolClusterView: View, Equatable {
                             onOpen: onOpen,
                             onOpenFile: onOpenFile
                         )
-                    } else if let activity = cluster.activities.first {
-                        let isPTCNested = activity.parentCallId != nil
-                        HStack(alignment: .top, spacing: DS.Space.xs) {
-                            if isPTCNested {
-                                Rectangle()
-                                    .fill(DS.Color.hairline)
-                                    .frame(width: 1)
-                                    .padding(.leading, 10)
-                                    .accessibilityHidden(true)
+                    } else {
+                        ForEach(cluster.activities) { activity in
+                            let isPTCNested = activity.parentCallId != nil
+                            HStack(alignment: .top, spacing: DS.Space.xs) {
+                                if isPTCNested {
+                                    Rectangle()
+                                        .fill(DS.Color.hairline)
+                                        .frame(width: 1)
+                                        .padding(.leading, 10)
+                                        .accessibilityHidden(true)
+                                }
+                                ChatTimelineProcessTool(
+                                    activity: activity,
+                                    approval: nil,
+                                    sessionID: sessionID,
+                                    isCurrentTurn: isCurrentTurn,
+                                    onOpen: { onOpen(activity) },
+                                    onOpenFile: activity.phase == "completed" ? onOpenFile.flatMap { open in
+                                        activity.fileSummary.map { path in { open(path) } }
+                                    } : nil
+                                )
+                                // Use the same child anchor as settled tool bursts so a
+                                // turn summary can locate a failed tool before it commits.
+                                .id("burst-item-\(activity.id)")
                             }
-                            ChatTimelineProcessTool(
-                                activity: activity,
-                                approval: nil,
-                                sessionID: sessionID,
-                                isCurrentTurn: isCurrentTurn,
-                                onOpen: { onOpen(activity) },
-                                onOpenFile: activity.phase == "completed" ? onOpenFile.flatMap { open in
-                                    activity.fileSummary.map { path in { open(path) } }
-                                } : nil
-                            )
-                            // Use the same child anchor as settled tool bursts so a
-                            // turn summary can locate a failed tool before it commits.
-                            .id("burst-item-\(activity.id)")
                         }
                     }
                 }
@@ -1211,6 +1220,9 @@ struct ChatParallelToolClusterView: View, Equatable {
             }
         }
         .onChange(of: focusedToolRowID) { _ in
+            dismissedFocusedToolRowID = nil
+        }
+        .onChange(of: toolFocusRequest) { _ in
             dismissedFocusedToolRowID = nil
         }
     }
