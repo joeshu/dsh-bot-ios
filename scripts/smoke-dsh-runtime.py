@@ -507,8 +507,19 @@ def check_model_retry(peer, workspace):
                 # A text-only recovery retry adds a system safety policy while
                 # preserving the conversation history and omitting tool declarations.
                 retry_messages = requests[1]["messages"]
-                without_system = lambda messages: [message for message in messages if message.get("role") != "system"]
-                assert without_system(requests[0]["messages"]) == without_system(retry_messages), (requests[0], requests[1])
+                def stable_history(messages):
+                    preserved = []
+                    for message in messages:
+                        if message.get("role") == "system":
+                            continue
+                        normalized = dict(message)
+                        content = normalized.get("content")
+                        if normalized.get("role") == "user" and isinstance(content, str):
+                            # Runtime reminders are refreshed for each model attempt.
+                            normalized["content"] = content.split("\n<system-reminder>", 1)[0]
+                        preserved.append(normalized)
+                    return preserved
+                assert stable_history(requests[0]["messages"]) == stable_history(retry_messages), (requests[0], requests[1])
                 assert "本次是模型故障恢复后的文字重试" in json.dumps(requests[1], ensure_ascii=False), requests[1]
                 assert not requests[1].get("tools"), requests[1].get("tools")
                 assert not requests[2].get("tools"), requests[2].get("tools")
