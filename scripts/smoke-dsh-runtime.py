@@ -503,7 +503,15 @@ def check_model_retry(peer, workspace):
                 assert history_by_id[durable_steps[0]["id"]]["retried"] is True, history_rows
                 assert history_by_id[durable_steps[-1]["id"]]["presentationOrder"], history_rows
                 assert peer.request("chat.retry", notice) == repeat_receipt
-                assert len(requests) == 3 and requests[0]["messages"] == requests[1]["messages"]
+                assert len(requests) == 3, requests
+                # A text-only recovery retry adds a system safety policy while
+                # preserving the conversation history and omitting tool declarations.
+                retry_messages = requests[1]["messages"]
+                without_system = lambda messages: [message for message in messages if message.get("role") != "system"]
+                assert without_system(requests[0]["messages"]) == without_system(retry_messages), (requests[0], requests[1])
+                assert "本次是模型故障恢复后的文字重试" in json.dumps(requests[1], ensure_ascii=False), requests[1]
+                assert not requests[1].get("tools"), requests[1].get("tools")
+                assert not requests[2].get("tools"), requests[2].get("tools")
                 assert not (workspace / "files" / "retry-must-not-write.txt").exists()
                 activities = peer.request("session.history.page", {"sessionId": session})["toolActivities"]
                 assert any(row["toolName"] == "write" and "故障恢复只生成文字" in row["result"] for row in activities), activities
