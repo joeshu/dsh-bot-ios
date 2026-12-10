@@ -107,7 +107,8 @@ public struct ChatView: View {
     @State var showsInspector = false
     @State var showsTopicSidebar = false
     @State var conversationWidth: CGFloat = 0
-    @Environment(\.horizontalSizeClass) private var horizontalSize
+    // Shared with ChatView extensions split across UI source files.
+    @Environment(\.horizontalSizeClass) var horizontalSize
     @Environment(\.dynamicTypeSize) var dynamicType
     @State var trajectoryFullTool: DSHToolActivity?
     @State var selectedTimelineStepID: String?
