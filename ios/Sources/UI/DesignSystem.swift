@@ -97,7 +97,9 @@ public enum DS {
                     ? UIColor(red: 0.580, green: 0.639, blue: 0.722, alpha: 1.0) // #94A3B8
                     : UIColor(red: 0.200, green: 0.255, blue: 0.333, alpha: 1.0) // #334155
             }
-            return UIColor(red: 0.392, green: 0.455, blue: 0.545, alpha: 1.0)     // #64748B
+            return traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.639, green: 0.702, blue: 0.788, alpha: 1.0)     // #A3B3C9
+                : UIColor(red: 0.392, green: 0.455, blue: 0.545, alpha: 1.0)     // #64748B
         })
 
         public static let hairline = SwiftUI.Color(UIColor { traits in

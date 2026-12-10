@@ -156,6 +156,18 @@ final class ChatPresentationContinuityTests: XCTestCase {
     }
 
     @MainActor
+    func testReasoningDurationSurvivesPresentationStateRecreationWithoutStoringText() {
+        let state = ChatPresentationState()
+        let session = "duration-\(UUID().uuidString)"
+        let item = "thought-\(UUID().uuidString)"
+        state.rememberDuration(37, session: session, item: item)
+        state.remove(session: session)
+        let reopenedState = ChatPresentationState()
+        XCTAssertEqual(reopenedState.duration(session: session, item: item), 37)
+        reopenedState.remove(session: session)
+    }
+
+    @MainActor
     func testWorkbenchRecentsAreBoundedDeduplicatedAndRestorable() {
         let suite = "workbench-recents-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

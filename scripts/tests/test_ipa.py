@@ -261,6 +261,7 @@ class IPARegressionTests(unittest.TestCase):
             archive.writestr(base + "DSHRuntime/sqlite-session-persistence.mjs", b"// persistence")
             archive.writestr(base + "DSHRuntime/ipc-protocol.mjs", b"// protocol")
             archive.writestr(base + "DSHRuntime/chat-tool-outcome.mjs", b"// live and history outcome projection")
+            archive.writestr(base + "DSHRuntime/chat-request-policy.mjs", b"// bounded DeepSeek request policy")
             archive.writestr(base + "DSHRuntime/chat-stream-relay.mjs", b"// ordered stream relay")
             archive.writestr(base + "DSHRuntime/native-topic-search.mjs", b"// scoped topic search")
             archive.writestr(base + "DSHRuntime/capability-catalog.mjs", b"// capability catalog")

@@ -50,7 +50,8 @@ test('Task #2: interrupted turn continuation injects confirmed checkpointed tool
   const history = read('ios/Sources/UI/ChatHistoryCoordinator.swift')
   const fn = sliceBetween(history, 'func fillContinuationPrompt(after message: ChatMessageItem?)', 'func performSessionMarkdownExport()')
 
-  assert.match(fn, /已完成检查点（无需重跑）：/)
+  assert.match(fn, /本轮工具回执（仅表示工具返回成功，不能单独证明目标已验证）：/)
+  assert.doesNotMatch(fn, /无需重跑/)
   assert.match(fn, /本轮曾失败的步骤（请核实是否已恢复）：/)
   assert.match(fn, /ChatContinuationCheckpoint\.toolIDs\(for: message\.checkpointTurn, in: timeline\.sessionActivities\)/)
   assert.match(fn, /timeline\.sessionActivities\.filter \{ toolIDs\.contains\(\$0\.id\) \}/,
@@ -80,7 +81,7 @@ test('Task #3: autoReview fast mode bypasses non-destructive approvals while pre
 
 test('Task #6: composer left + button uses icon-only chrome without the 添加 text label', () => {
   const composer = read('ios/Sources/UI/ChatComposerBarView.swift')
-  const bar = sliceBetween(composer, 'var composerBar: some View', 'func attachMarkedImage(')
+  const bar = sliceBetween(composer, 'func composerBar(', 'func attachMarkedImage(')
 
   assert.doesNotMatch(bar, /Label\("添加",\s*systemImage:\s*"plus\.circle\.fill"\)/)
   assert.match(bar, /Image\(systemName:\s*"plus"\)/)

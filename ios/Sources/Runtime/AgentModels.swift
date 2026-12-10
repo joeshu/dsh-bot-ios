@@ -140,6 +140,17 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
         return String(format: "%.1fs", seconds)
     }
 
+    /// A text-only model retry records a guarded tool attempt as a failed
+    /// receipt in the event stream. The operation itself was never executed.
+    public var wasBlockedByTextOnlyRetry: Bool {
+        guard phase == "failed" else { return false }
+        let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = trimmed.range(of: "Error:", options: [.anchored, .caseInsensitive])
+            .map { String(trimmed[$0.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) }
+            ?? trimmed
+        return message.hasPrefix("故障恢复只生成文字")
+    }
+
     public var displayLabel: String {
         switch toolName {
         case "web_search": return "联网搜索"
@@ -304,6 +315,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
 
     public var resultSummary: String? {
         guard phase == "completed" || phase == "failed" || phase == "cancelled" else { return nil }
+        if wasBlockedByTextOnlyRetry { return "工具未执行" }
         let trimmed = result.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let data = trimmed.data(using: .utf8),
@@ -364,6 +376,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
     }
 
     public var phaseLabel: String {
+        if wasBlockedByTextOnlyRetry { return "未执行 · 文字重试" }
         switch phase {
         case "started": return "运行中"
         case "completed": return "已完成"

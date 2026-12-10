@@ -239,7 +239,8 @@ struct SessionHistoryDetailView: View {
                 toolResult = page.result
                 toolResultNext = page.resultNext
                 toolResultTotalBytes = page.resultTotalBytes
-                toolPhase = page.phase == "completed" ? "已完成"
+                toolPhase = activity.wasBlockedByTextOnlyRetry ? "未执行 · 文字重试"
+                    : page.phase == "completed" ? "已完成"
                     : page.phase == "failed" ? "失败" : "结果未知"
                 content = ""
             }
@@ -273,7 +274,8 @@ struct SessionHistoryDetailView: View {
             terminalPreview = nil
             toolResultNext = page.resultNext
             toolResultTotalBytes = page.resultTotalBytes
-            toolPhase = page.phase == "completed" ? "已完成"
+            toolPhase = activity.wasBlockedByTextOnlyRetry ? "未执行 · 文字重试"
+                : page.phase == "completed" ? "已完成"
                 : page.phase == "failed" ? "失败" : "结果未知"
         } catch {
             if !Task.isCancelled { nextPageFailed = true }

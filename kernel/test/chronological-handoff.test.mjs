@@ -24,7 +24,7 @@ test('once committed, the live step promotes exactly once and the end receipt ca
   assert.match(host, /ctx\.streamState\.retireCommittedPresentation\(\)[\s\S]*?chronologicalStreamingSessions\.insert/)
   assert.match(host, /item\.historyPreview == true, var existing = messagesBySession/)
   assert.match(ui, /!host\.chronologicalStreamingSessions\.contains\(activeSessionId\)/)
-  assert.match(ui, /if recovery\.showsRetryReceipt \{\s*Label\("已重试本步", systemImage: "arrow\.clockwise"\)[\s\S]*?\.foregroundStyle\(DS\.Color\.inkTertiary\)/,
+  assert.match(ui, /if recovery\.showsRetryReceipt \{\s*Label\("已进行文字重试", systemImage: "arrow\.clockwise"\)[\s\S]*?\.foregroundStyle\(DS\.Color\.inkTertiary\)/,
     'a historical retry receipt must remain visible without signaling a current warning')
   assert.doesNotMatch(ui, /模型中断 · 已重试本步/)
   const recovery = read('UI/ChatMessageRecoveryPresentation.swift')

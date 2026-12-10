@@ -102,8 +102,8 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(cards.includes('private var recentActionSteps: [DSHToolActivity]'), 'DSHToolBurstCard must display recentActionSteps')
   assert.ok(cards.includes('runningElapsedSec'), 'DSHToolBurstCard must tick live elapsed seconds for running tools')
   assert.ok(cards.includes('step.resultSummary'), 'DSHToolBurstCard must display concise resultSummary per step')
-  assert.match(read('ios/Sources/UI/ChatTimelineComponents.swift'), /ToolIntentPresenter\.cleanedThinkingTail\(\s*content,\s*maxChars: 140,\s*knownByteCount: resolvedByteCount\s*\)/,
-    'shared disclosure keeps a bounded preview and reuses its cached byte count')
+  assert.match(read('ios/Sources/UI/ChatTimelineComponents.swift'), /ChatThinkingPresentation\.preview\(content, knownByteCount: resolvedByteCount\)/,
+    'shared disclosure keeps one bounded preview inside the expanded reasoning card')
   assert.ok(cards.includes('private func inlineMarkdownText(_ raw: String) -> Text'), 'StreamingTurnRow must render inline Markdown for liveTail')
   assert.ok(cards.includes('liveStream.liveToolSummary'), 'StreamingTurnRow must display liveToolSummary')
 

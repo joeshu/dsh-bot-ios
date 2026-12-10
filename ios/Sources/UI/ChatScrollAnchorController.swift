@@ -93,57 +93,32 @@ extension ChatView {
         }
     }
 
-    @ViewBuilder
-    func jumpToLatestRow(proxy: ScrollViewProxy) -> some View {
+    func jumpToLatestTitle() -> String? {
         let isAwayFromBottom = bottomDistance.map { $0 >= 36 } ?? false
-        if !followsLiveOutput && (isAwayFromBottom || newProgressWhileReading)
-            && (!sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId)) {
-            Button {
-                DSHaptics.impact(.soft)
-                cancelHeadingScroll()
-                activeSectionTitle = ""
-                isLocatingStep = false
-                selectedTimelineStepID = nil
-                offsetRestoration = nil
-                pendingSearchMessageID = nil
-                pendingReaderMessageID = nil
-                restoringReaderPosition = false
-                pendingFollowResume?.cancel()
-                pendingFollowResume = nil
-                pendingTailScroll?.cancel()
-                pendingTailScroll = nil
-                followsLiveOutput = true
-                // Removing the dock changes the viewport. Scroll after layout
-                // and honor the explicit tap even during scroll deceleration.
-                requestTailScroll(using: proxy, userInitiated: true)
-            } label: {
-                let streaming = host.isSessionStreaming(activeSessionId)
-                HStack(spacing: DS.Space.xs) {
-                    if streaming {
-                        Circle()
-                            .fill(DS.Color.statusRunning)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                    }
-                    Label(newProgressWhileReading ? "有新进展 · 继续跟随"
-                          : streaming ? "回到生成中" : "回到最新",
-                          systemImage: "arrow.down")
-                }
-                .dsFont(.captionSemibold)
-                .foregroundStyle(DS.Color.accent)
-                .padding(.horizontal, DS.Space.s12)
-                .frame(minHeight: DS.Space.minTap)
-                .background(DS.Color.accentSoft, in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.12), lineWidth: DS.Border.hairline))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(DSPressableButtonStyle())
-            .accessibilityHint("跳到底部并继续跟随新回复")
-            .padding(.vertical, DS.Space.xs)
-            .frame(maxWidth: .infinity)
-            .background(DS.Color.canvas)
-            .transition(.opacity)
-        }
+        guard !followsLiveOutput, (isAwayFromBottom || newProgressWhileReading),
+              !sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId) else { return nil }
+        let streaming = host.isSessionStreaming(activeSessionId)
+        return newProgressWhileReading ? "有新进展，继续跟随"
+            : streaming ? "回到生成中" : "回到最新"
+    }
+
+    func returnToLatest(using proxy: ScrollViewProxy) {
+        DSHaptics.impact(.soft)
+        cancelHeadingScroll()
+        activeSectionTitle = ""
+        isLocatingStep = false
+        selectedTimelineStepID = nil
+        offsetRestoration = nil
+        pendingSearchMessageID = nil
+        pendingReaderMessageID = nil
+        restoringReaderPosition = false
+        pendingFollowResume?.cancel()
+        pendingFollowResume = nil
+        pendingTailScroll?.cancel()
+        pendingTailScroll = nil
+        newProgressWhileReading = false
+        followsLiveOutput = true
+        requestTailScroll(using: proxy, userInitiated: true)
     }
 
     func requestTailScroll(using proxy: ScrollViewProxy, streaming: Bool = false, userInitiated: Bool = false) {

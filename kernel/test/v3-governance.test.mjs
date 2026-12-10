@@ -381,7 +381,11 @@ test('v3 roadmap: canonical ipc-protocol, main-CI kernel-tests gate, multi-threa
   assert.match(ciWorkflow, /kernel-tests:/, 'ios-ipa-build.yml must include kernel-tests job')
   assert.match(ciWorkflow, /needs:\s*\[kernel-tests,/, 'candidate job must depend on kernel-tests')
   assert.match(privateAccessSrc, /hasPrivateRootPrefix/, 'private-session-access.mjs must isolate multi-thread ios:<botId>:<threadId> children')
-  assert.match(entrySrc, /reasoningEffort:\s*reasoningEnabled\s*\?\s*dshReasoningEffort\s*:\s*'off'/, 'dsh-ios-entry.mjs must map reasoningEffort to DSH-supported values (low/high/max/off)')
+  assert.match(entrySrc, /deepSeekRequestPolicy\(/, 'dsh-ios-entry.mjs must apply the bounded DeepSeek request policy')
+  const requestPolicy = readFileSync(join(runtimeDir, 'chat-request-policy.mjs'), 'utf8')
+  assert.match(requestPolicy, /reasoningEffort: 'off'/, 'standard official DeepSeek models must explicitly disable reasoning')
+  assert.match(requestPolicy, /reasoningEffort: normalizedEffort === 'high' \? 'high' : 'low'/, 'Messages adapter effort must map to supported values')
+  assert.match(requestPolicy, /maxTokens: REASONING_OUTPUT_BUDGET\[normalizedEffort\]/, 'reasoning outputs must use a bounded token budget')
   assert.match(entrySrc, /normalizedDisabledTools/, 'dsh-ios-entry.mjs must enforce per-Bot disabledTools denylist')
 })
 
