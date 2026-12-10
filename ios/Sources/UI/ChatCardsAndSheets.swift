@@ -273,6 +273,7 @@ public struct DSHToolActivityCard: View {
     }
 
     private var statusIcon: String {
+        if activity.wasBlockedByTextOnlyRetry { return "minus.circle" }
         switch activity.phase {
         case "started": return "gearshape.2.fill"
         case "completed": return "checkmark.circle.fill"
@@ -283,6 +284,7 @@ public struct DSHToolActivityCard: View {
     }
 
     private var statusTint: Color {
+        if activity.wasBlockedByTextOnlyRetry { return DS.Color.statusWarning }
         switch activity.phase {
         case "started": return DS.Color.accent
         case "completed": return DS.Color.statusSuccess
@@ -390,6 +392,15 @@ public struct DSHToolActivityCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(DS.Color.statusSuccess.opacity(0.07))
                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+            } else if showsDetails, activity.wasBlockedByTextOnlyRetry {
+                Label("安全文字重试未调用工具", systemImage: "info.circle")
+                    .font(DSTypographySettings.shared.metaCaptionFont)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.Color.statusWarning.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
             } else if showsDetails, activity.phase == "failed", !activity.result.isEmpty {
                 Text(ToolCardPreviewSummary.result(activity) ?? "执行失败，展开查看工具结果")
                     .font(DSTypographySettings.shared.metaCaptionFont)
@@ -457,7 +468,7 @@ public struct DSHToolBurstCard: View, Equatable {
     let compact: Bool
     let focusedToolRowID: String?
     let toolFocusRequest: UUID?
-    private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int)
+    private let burstStats: (running: DSHToolActivity?, completed: Int, failed: Int, notExecuted: Int, cancelled: Int, unknown: Int)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatPresentationSession) private var session
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -486,27 +497,31 @@ public struct DSHToolBurstCard: View, Equatable {
 
     private static func computeBurstStats(
         _ activities: [DSHToolActivity]
-    ) -> (running: DSHToolActivity?, completed: Int, failed: Int, cancelled: Int, unknown: Int) {
+    ) -> (running: DSHToolActivity?, completed: Int, failed: Int, notExecuted: Int, cancelled: Int, unknown: Int) {
         var running: DSHToolActivity?
         var completed = 0
         var failed = 0
+        var notExecuted = 0
         var cancelled = 0
         var unknown = 0
         for item in activities {
             switch item.phase {
             case "started": running = item
             case "completed": completed += 1
-            case "failed": failed += 1
+            case "failed":
+                if item.wasBlockedByTextOnlyRetry { notExecuted += 1 }
+                else { failed += 1 }
             case "cancelled": cancelled += 1
             default: unknown += 1
             }
         }
-        return (running, completed, failed, cancelled, unknown)
+        return (running, completed, failed, notExecuted, cancelled, unknown)
     }
 
     private var runningActivity: DSHToolActivity? { burstStats.running }
     private var completedCount: Int { burstStats.completed }
     private var failedCount: Int { burstStats.failed }
+    private var notExecutedCount: Int { burstStats.notExecuted }
     private var cancelledCount: Int { burstStats.cancelled }
     private var unknownCount: Int { burstStats.unknown }
 
@@ -514,7 +529,7 @@ public struct DSHToolBurstCard: View, Equatable {
     private var outcomeSummary: String {
         if allCompleted { return "全部执行完成" }
         let stats = burstStats
-        return [(stats.completed, "成功"), (stats.failed, "失败"), (stats.cancelled, "取消"), (stats.unknown, "未确认")]
+        return [(stats.completed, "成功"), (stats.failed, "失败"), (stats.notExecuted, "未执行"), (stats.cancelled, "取消"), (stats.unknown, "未确认")]
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)" }
             .joined(separator: " · ")
@@ -528,6 +543,7 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     private func stepTint(_ step: DSHToolActivity) -> Color {
+        if step.wasBlockedByTextOnlyRetry { return DS.Color.statusWarning }
         switch step.phase {
         case "started": return DS.Color.accent
         case "completed": return DS.Color.statusSuccess
@@ -537,6 +553,7 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     private func stepIcon(_ step: DSHToolActivity) -> String {
+        if step.wasBlockedByTextOnlyRetry { return "minus.circle" }
         switch step.phase {
         case "started": return step.categoryIcon
         case "completed": return "checkmark.circle.fill"
@@ -589,6 +606,7 @@ public struct DSHToolBurstCard: View, Equatable {
         let icon: String
         let title: String
         let isFailed: Bool
+        let isNotExecuted: Bool
         let isRunning: Bool
     }
 
@@ -597,15 +615,17 @@ public struct DSHToolBurstCard: View, Equatable {
         // Keep the user's attention on the reply; all purposes and results
         // remain available from the header disclosure.
         guard !allCompleted else { return [] }
-        let failedID = activities.last(where: { $0.phase == "failed" })?.id
+        let failedID = activities.last(where: { $0.phase == "failed" && !$0.wasBlockedByTextOnlyRetry })?.id
+        let notExecutedID = activities.last(where: \.wasBlockedByTextOnlyRetry)?.id
         let runningID = runningActivity?.id
-        return activities.filter { $0.id == failedID || $0.id == runningID }.map { item in
+        return activities.filter { $0.id == failedID || $0.id == notExecutedID || $0.id == runningID }.map { item in
             let intent = ToolIntentPresenter.present(item)
             return CollapsedPreviewStep(
                 id: item.id,
-                icon: item.phase == "failed" ? "exclamationmark.circle.fill" : intent.icon,
+                icon: item.wasBlockedByTextOnlyRetry ? "minus.circle" : (item.phase == "failed" ? "exclamationmark.circle.fill" : intent.icon),
                 title: intent.title,
-                isFailed: item.phase == "failed",
+                isFailed: item.phase == "failed" && !item.wasBlockedByTextOnlyRetry,
+                isNotExecuted: item.wasBlockedByTextOnlyRetry,
                 isRunning: item.phase == "started"
             )
         }
@@ -647,7 +667,7 @@ public struct DSHToolBurstCard: View, Equatable {
         let stats = burstStats
         if stats.running != nil { return DS.Color.accent }
         if stats.failed > 0 && stats.completed == 0 { return DS.Color.statusDanger }
-        if stats.failed > 0 || stats.cancelled > 0 || stats.unknown > 0 { return DS.Color.statusWarning }
+        if stats.failed > 0 || stats.notExecuted > 0 || stats.cancelled > 0 || stats.unknown > 0 { return DS.Color.statusWarning }
         return allCompleted ? DS.Color.statusSuccess : .secondary
     }
 
@@ -659,7 +679,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 if runningActivity != nil && !reduceMotion {
                     ProgressView().controlSize(.mini).tint(DS.Color.statusRunning).accessibilityHidden(true)
                 } else {
-                    Image(systemName: runningActivity != nil ? "gearshape" : (allCompleted ? "square.stack.3d.up" : "exclamationmark.triangle.fill"))
+                    Image(systemName: runningActivity != nil ? "gearshape" : (allCompleted ? "square.stack.3d.up" : (failedCount > 0 ? "exclamationmark.triangle.fill" : (notExecutedCount > 0 ? "minus.circle" : "square.stack.3d.up"))))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(allCompleted ? DS.Color.inkSecondary : statusTint)
                 }
@@ -696,7 +716,7 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     private var previewRailColor: Color {
-        if failedCount > 0 { return DS.Color.statusWarning.opacity(0.28) }
+        if failedCount > 0 || notExecutedCount > 0 { return DS.Color.statusWarning.opacity(0.28) }
         if runningActivity != nil { return DS.Color.statusRunning.opacity(0.28) }
         return DS.Color.hairline
     }
@@ -706,9 +726,16 @@ public struct DSHToolBurstCard: View, Equatable {
             if failedCount > 0 {
                 Text("\(failedCount) 项失败")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(statusTint)
+                    .foregroundStyle(DS.Color.statusDanger)
                     .lineLimit(1)
-            } else if !allCompleted && !outcomeSummary.isEmpty {
+            }
+            if notExecutedCount > 0 {
+                Text("\(notExecutedCount) 项未执行")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(DS.Color.statusWarning)
+                    .lineLimit(1)
+            }
+            if failedCount == 0 && notExecutedCount == 0 && !allCompleted && !outcomeSummary.isEmpty {
                 Text(outcomeSummary)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(statusTint)
@@ -786,7 +813,7 @@ public struct DSHToolBurstCard: View, Equatable {
                             if runningActivity != nil && !reduceMotion {
                                 ProgressView().controlSize(.small).accessibilityHidden(true)
                             } else {
-                                Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                Image(systemName: runningActivity != nil ? "gearshape" : allCompleted ? "checkmark.circle.fill" : failedCount > 0 ? "exclamationmark.triangle.fill" : notExecutedCount > 0 ? "minus.circle" : "exclamationmark.triangle.fill")
                                     .dsFont(.intentTitle)
                                     .foregroundStyle(statusTint)
                             }
@@ -848,11 +875,11 @@ public struct DSHToolBurstCard: View, Equatable {
                                         HStack(spacing: 4) {
                                             Text("↳")
                                                 .dsFont(.microBadge)
-                                                .foregroundStyle(step.phase == "failed" ? DS.Color.statusDanger : Color.secondary.opacity(0.65))
+                                                .foregroundStyle(step.phase == "failed" && !step.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .padding(.leading, 14)
                                             Text(resSummary)
                                                 .dsFont(.captionRegular)
-                                                .foregroundStyle(step.phase == "failed" ? DS.Color.statusDanger : Color.secondary)
+                                                .foregroundStyle(step.phase == "failed" && !step.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
                                         }
@@ -881,7 +908,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                                             Image(systemName: step.icon)
                                                 .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : DS.Color.statusRunning)
+                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isNotExecuted ? DS.Color.statusWarning : DS.Color.statusRunning))
                                                 .frame(width: 12)
                                             Text(step.title)
                                                 .dsFont(.captionRegular)
@@ -892,10 +919,10 @@ public struct DSHToolBurstCard: View, Equatable {
                                                 ToolElapsedLabel(startedAt: running.startedAt ?? running.timestamp)
                                             }
                                         }
-                                        if step.isFailed {
-                                            Text("执行失败 · 展开查看原因与结果")
+                                        if step.isFailed || step.isNotExecuted {
+                                            Text(step.isNotExecuted ? "未执行 · 安全文字重试未调用工具" : "执行失败 · 展开查看原因与结果")
                                                 .dsFont(.navMeta)
-                                                .foregroundStyle(DS.Color.inkTertiary)
+                                                .foregroundStyle(step.isFailed ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .padding(.leading, 18)
                                         }
                                     }

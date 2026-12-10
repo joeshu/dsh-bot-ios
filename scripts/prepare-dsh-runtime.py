@@ -25,6 +25,7 @@ FILES = {
     "ios-supervisor.mjs": SOURCE / "ios-supervisor.mjs",
     "dsh-ios-entry.mjs": SOURCE / "dsh-ios-entry.mjs",
     "chat-tool-outcome.mjs": SOURCE / "chat-tool-outcome.mjs",
+    "chat-request-policy.mjs": SOURCE / "chat-request-policy.mjs",
     "chat-stream-relay.mjs": SOURCE / "chat-stream-relay.mjs",
     "native-topic-search.mjs": SOURCE / "native-topic-search.mjs",
     "capability-catalog.mjs": SOURCE / "capability-catalog.mjs",

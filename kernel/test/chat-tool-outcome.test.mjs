@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { ChatToolCalls, chatToolID, chatToolOutcome } from '../runtime/chat-tool-outcome.mjs'
+import { ChatToolCalls, chatToolID, chatToolOutcome, requestToolsForTextOnlyRetry } from '../runtime/chat-tool-outcome.mjs'
+import { deepSeekRequestPolicy } from '../runtime/chat-request-policy.mjs'
 
 const withText = (text) => ({ message: { isError: false, content: [{ type: 'text', text }] } })
 
@@ -28,10 +29,11 @@ test('live, full history and compact timeline use the same outcome function', ()
   const ui = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
   assert.match(ui, /if allCompleted \{ return "全部执行完成" \}/)
   const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
-  assert.match(chat, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)[\s\S]*?jumpToLatestRow\(proxy: proxy\)\s*conversationFooterNotices/,
-    'return-to-latest must reserve space after the transcript so receipts remain readable')
-  assert.doesNotMatch(chat, /\.overlay\(alignment: \.bottom(?:Trailing)?\) \{ jumpToLatestRow\(proxy: proxy\) \}/,
-    'return-to-latest must not cover a failed tool receipt')
+  assert.match(chat, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*conversationFooterNotices/,
+    'the transcript must not reserve a second standalone navigation row')
+  const composer = readFileSync(new URL('../../ios/Sources/UI/ChatComposerBarView.swift', import.meta.url), 'utf8')
+  assert.match(composer, /jumpTitle: jumpTitle,[\s\S]*?onJumpToLatest: onJumpToLatest/,
+    'return-to-latest shares the existing compact metrics row below the composer')
 })
 
 test('an already displayed tool is not a second speech boundary when its result arrives', () => {
@@ -142,4 +144,57 @@ test('SQLite can seed a history page from a distant turn boundary without readin
     assert.equal(persistence.precedingTurnBoundary('topic', 4), undefined)
     assert.equal(persistence.precedingTurnBoundary('topic', 501).type, 'turn/end')
   } finally { db.close() }
+})
+
+test('text-only recovery removes tool declarations from the real retry request', () => {
+  const tools = [{ name: 'scoped_tool' }, { name: 'global_tool' }]
+  assert.equal(requestToolsForTextOnlyRetry(tools, false), tools)
+  assert.deepEqual(requestToolsForTextOnlyRetry(tools, true), [])
+  const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
+  assert.match(entry, /args\[2\] = requestToolsForTextOnlyRetry\(args\[2\], active\?\.retryTextOnly === true\)/)
+  assert.match(entry, /name: 'dsbot-ios-text-only-retry-state'[\s\S]*?required: true[\s\S]*?runtime\.activeTurns\.get\(id\)\?\.retryTextOnly/)
+  assert.match(entry, /agentCtx\.on\('agent\/request',[\s\S]*?requestPolicy\?\.maxTokens[\s\S]*?return Number\.isSafeInteger\(maxTokens\)/)
+  assert.match(entry, /permissionMode,\s*requestPolicy, done: false/)
+})
+
+test('DeepSeek reasoning effort is explicit and bounds output on compatible endpoints', () => {
+  assert.deepEqual(deepSeekRequestPolicy({ officialEndpoint: true, model: 'deepseek-flash', effort: 'medium' }),
+    { reasoningEffort: 'off', maxTokens: 8_192 })
+  assert.deepEqual(deepSeekRequestPolicy({ officialEndpoint: true, model: 'deepseek-flash-thinking', effort: 'medium' }),
+    { reasoningEffort: 'low', maxTokens: 12_288 })
+  assert.deepEqual(deepSeekRequestPolicy({ officialEndpoint: false, model: 'deepseek-v1-flash', effort: 'medium' }),
+    { reasoningEffort: 'low', maxTokens: 12_288 })
+  assert.deepEqual(deepSeekRequestPolicy({ officialEndpoint: false, model: 'glm-5.2', effort: 'high' }),
+    { reasoningEffort: 'high', maxTokens: 16_384 })
+})
+
+test('new and resumed sessions start with the same selected tool, reasoning and group policy', () => {
+  const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
+  assert.match(entry, /function setupAgent\([\s\S]*?reasoningEffort = 'medium', disabledTools = \[\], isGroupSession = false, groupContextText = ''\)/)
+  assert.match(entry, /setToolsEnabled\(toolsEnabled, subagentEnabled, webSearchEnabled, redteamMode,[\s\S]*?reasoningEffort, disabledTools, isGroupSession, groupContextText\)/)
+  assert.match(entry, /reasoningEffort: requestedEffort,[\s\S]*?disabledTools,[\s\S]*?isGroupSession: params\.isGroup === true,[\s\S]*?groupContextText:/)
+  assert.match(entry, /active\.setToolsEnabled\(toolsEnabled,[\s\S]*?requestedEffort, disabledTools, params\.isGroup === true/)
+})
+
+test('continuation drafts stay short and describe tool success as an unverified receipt', () => {
+  const coordinator = readFileSync(new URL('../../ios/Sources/UI/ChatHistoryCoordinator.swift', import.meta.url), 'utf8')
+  assert.match(coordinator, /本轮工具回执（仅表示工具返回成功，不能单独证明目标已验证）/)
+  assert.match(coordinator, /请先按需核对工具回执与实际状态/)
+  assert.doesNotMatch(coordinator, /suffix\(1200\)|prefix\(1600\)/)
+  assert.doesNotMatch(coordinator, /已完成检查点（无需重跑）/)
+})
+
+test('streaming layout protects compact titles, dark metadata, and separates live speed from session average', () => {
+  const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
+  assert.match(chat, /stepBadgeCount > 99 \? "99\+" :/)
+  assert.match(chat, /groupsThoughtAndReply[\s\S]*?DS\.Color\.surface\.opacity\(0\.34\)/)
+  const header = readFileSync(new URL('../../ios/Sources/UI/ChatCockpitHeaderView.swift', import.meta.url), 'utf8')
+  assert.match(header, /isRunning && horizontalSize != \.compact/)
+  assert.match(header, /isRunning, horizontalSize != \.compact, let routed/)
+  const design = readFileSync(new URL('../../ios/Sources/UI/DesignSystem.swift', import.meta.url), 'utf8')
+  assert.match(design, /userInterfaceStyle == \.dark[\s\S]*?#A3B3C9/)
+  const streaming = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
+  assert.ok(streaming.includes('实时 \\(streamMetrics.bytesPerSecond) B/s'))
+  assert.ok(streaming.includes('会话均速'))
+  assert.doesNotMatch(streaming, /if let rate = metrics\?\.tokensPerSecond \{ return String\(format: "均/)
 })

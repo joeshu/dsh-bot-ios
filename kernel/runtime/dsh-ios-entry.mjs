@@ -36,7 +36,8 @@ import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { capabilityCatalogPage } from './capability-catalog.mjs'
-import { CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
+import { CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, installTextOnlyRetryRestriction, requestToolsForTextOnlyRetry, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
+import { deepSeekRequestPolicy } from './chat-request-policy.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
 import { ToolSearchEngine, buildDeferredDeclarations } from './tool-search.mjs'
@@ -260,6 +261,26 @@ function guardIOSPluginFollowupLoops(agent) {
     return followup(message)
   }
   pluginFollowupGuardedAgents.add(agent)
+}
+
+function installTextOnlyRetryRequestFilter(agent, sessionId) {
+  if (!agent || agent.__dsbotTextOnlyRetryRequestFilter) return
+  const original = agent.buildRequest
+  if (typeof original !== 'function') {
+    ctx?.logger?.warn?.(`Text-only retry request filter unavailable for ${sessionId}: DSH buildRequest hook missing`)
+    return
+  }
+  const wrapped = function (...args) {
+    const active = runtime.activeTurns.get(sessionId)
+    args[2] = requestToolsForTextOnlyRetry(args[2], active?.retryTextOnly === true)
+    return original.apply(this, args)
+  }
+  try {
+    Object.defineProperty(agent, 'buildRequest', { configurable: true, writable: true, value: wrapped })
+    Object.defineProperty(agent, '__dsbotTextOnlyRetryRequestFilter', { configurable: false, value: true })
+  } catch (error) {
+    ctx?.logger?.warn?.(`Text-only retry request filter unavailable for ${sessionId}: ${String(error)}`)
+  }
 }
 
 function routeForApiBase(value) {
@@ -866,6 +887,7 @@ function rootBotIdOf(value) {
 function isPrivateBotOrThread(sessionKey) {
   return runtime.privateBotIds.has(rootBotIdOf(sessionKey))
 }
+
 function inferCustomModelCapabilities(id) {
   const lower = String(id || '').toLowerCase()
   const isVision = /(?:vl|vision|4o|claude|gemini|glm-4v|glm-5|deepseek-v4|gpt-5|qwen2\.5-vl|llava|pixtral)/i.test(lower)
@@ -1122,13 +1144,41 @@ function registeredRedteamToolNames() {
 }
 
 function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, agentPreset, toolsEnabled, subagentEnabled, webSearchEnabled,
-  redteamMode = false, redteamWriteEnabled = false, redteamSensitiveDataEnabled = false, permissionMode = 'ask' }) {
+  redteamMode = false, redteamWriteEnabled = false, redteamSensitiveDataEnabled = false, permissionMode = 'ask',
+  reasoningEffort = 'medium', disabledTools = [], isGroupSession = false, groupContextText = '' }) {
   const id = dshSessionId(botId)
   let setPersona = () => {}
   let setToolsEnabled = () => {}
+  let setTextOnlyRetryRestriction = () => {}
+  let clearTextOnlyRetryRestriction = () => {}
   let redteamPolicy = { botId, enabled: false, write: false, sensitive: false, permissionMode: 'ask' }
   const setup = async (agentCtx) => {
     agentCtx.__dsbotToolsMounted = true
+    if (typeof agentCtx.systemPrompt?.context === 'function') {
+      try {
+        agentCtx.systemPrompt.context({
+          name: 'dsbot-ios-text-only-retry-state',
+          order: 199,
+          required: true,
+          interpolate: false,
+          text: () => runtime.activeTurns.get(id)?.retryTextOnly === true
+            ? '本次是模型故障恢复后的文字重试：请求中不包含工具。只根据已有对话和工具回执给出答复；不要要求调用工具或声称完成未验证的操作。如仍需执行操作，请说明需要在新用户消息中明确确认。'
+            : '',
+        })
+      } catch (error) {
+        ctx?.logger?.warn?.(`Text-only retry context unavailable: ${String(error)}`)
+      }
+    }
+    // AgentOptions.maxTokens seeds only an unrecorded request header. Apply the
+    // current turn's output budget at the request waterfall so it also covers
+    // later steps in resumed sessions and each text-only recovery retry.
+    agentCtx.on('agent/request', async (_request, next) => {
+      const config = await next()
+      const maxTokens = runtime.activeTurns.get(id)?.requestPolicy?.maxTokens
+      return Number.isSafeInteger(maxTokens) && maxTokens > 0
+        ? { ...config, maxTokens }
+        : config
+    })
     installModelSelection(agentCtx)
     // v4 Stage B: hydrate this session's preset on demand (single-flight,
     // cached). A hydration failure is logged, not fatal: the preset mount
@@ -1173,6 +1223,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
     let reasoningDisposer
     let redteamPromptDisposer
     let toolRestriction
+    let textOnlyRetryRestriction
     let toolGuard
     let redteamPreExecuteDisposer
     let lastToolsPolicyKey = ''
@@ -1219,19 +1270,19 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         reasoningDisposer = agentCtx.systemPrompt.section({
           name: 'dsbot-ios-reasoning-effort',
           order: 870,
-          text: '推理等级：低（快速模式）。请保持思考精炼，直接给出清晰结论与可执行步骤；完成后必须输出面向用户的最终答复。',
+          text: '推理等级：低（快速模式）。只做回答所需的最少分析，不复述已知信息；证据足够时立即给出清晰结论与可执行步骤，并输出面向用户的最终答复。',
         })
       } else if (normalized === 'medium') {
         reasoningDisposer = agentCtx.systemPrompt.section({
           name: 'dsbot-ios-reasoning-effort',
           order: 870,
-          text: '推理等级：中（均衡模式）。完成必要分析后，必须给出面向用户的最终答复；不要以思考过程代替答复。',
+          text: '推理等级：中（均衡模式）。围绕当前问题完成必要分析，避免重复上下文、工具输出或同一结论；证据足够后停止扩展，并给出面向用户的最终答复。',
         })
       } else if (normalized === 'high') {
         reasoningDisposer = agentCtx.systemPrompt.section({
           name: 'dsbot-ios-reasoning-effort',
           order: 870,
-          text: '推理等级：高（深度模式）。请检查关键边界、依赖与风险，并保持推演相关、适度；分析完成后必须给出面向用户的最终答复。',
+          text: '推理等级：高（深度模式）。检查关键边界、依赖与风险，保持推演与当前问题相关；不要重复已知上下文、工具结果或同一推理链。证据足够后停止扩展，并给出面向用户的最终答复。',
         })
       }
     }
@@ -1256,6 +1307,22 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
     }
     setPersona(systemPrompt, pinnedMemories)
     refreshWorkspaceRules()
+    clearTextOnlyRetryRestriction = () => {
+      const dispose = textOnlyRetryRestriction
+      textOnlyRetryRestriction = undefined
+      try { dispose?.() } catch {}
+    }
+    setTextOnlyRetryRestriction = () => {
+      if (!textOnlyRetryRestriction) {
+        try {
+          textOnlyRetryRestriction = installTextOnlyRetryRestriction(agentCtx.tools, ctx.tools.definitions())
+        } catch (error) {
+          // The guard remains an execution-time backstop if tool definitions
+          // cannot be restricted by the current agent runtime.
+          ctx?.logger?.warn?.(`Text-only retry tool restriction unavailable: ${String(error)}`)
+        }
+      }
+    }
     let groupContextDisposer
     let lastGroupContext = ''
     setToolsEnabled = (enabled, allowSubagent, allowWebSearch, allowRedteam = false,
@@ -1365,7 +1432,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       if (deny.length) toolRestriction = agentCtx.tools.restrict({ deny })
       toolGuard = agentCtx.tools.guard((execution) => {
         if (runtime.activeTurns.get(id)?.retryTextOnly) {
-          return { reason: '故障恢复只生成文字。请在单独的用户回合确认需要执行的操作。' }
+          return { reason: '故障恢复只生成文字：本次工具未执行以防重复副作用。请在单独的新用户回合明确确认需要的操作。' }
         }
         if (execution.name === 'subagent') {
           const activeTurn = runtime.activeTurns.get(id)
@@ -1414,7 +1481,8 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       })
     }
     setToolsEnabled(toolsEnabled, subagentEnabled, webSearchEnabled, redteamMode,
-      redteamWriteEnabled, redteamSensitiveDataEnabled, permissionMode)
+      redteamWriteEnabled, redteamSensitiveDataEnabled, permissionMode,
+      reasoningEffort, disabledTools, isGroupSession, groupContextText)
     const importedContext = renderLegacyHistory(legacyHistory)
     if (importedContext) {
       agentCtx.systemPrompt.section({ name: 'dsbot-ios-imported-history', order: 800, text: importedContext })
@@ -1447,6 +1515,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           if (retry) {
             active.retryTextOnly = true
             active.needsParagraphBreak = true
+            runtime.activeAgents.get(id)?.setTextOnlyRetryRestriction?.()
           }
           resolveDecision(retry ? { kind: 'retry' } : undefined)
         }
@@ -1708,6 +1777,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       toolDrafts.clear()
       liveParentLinks.clear()
       deltaRelay.discard()
+      clearTextOnlyRetryRestriction()
       personaDisposer?.(); redteamPromptDisposer?.(); toolRestriction?.(); toolGuard?.(); redteamPreExecuteDisposer?.()
     }, 'dsbot-ios.persona')
     return undefined
@@ -1717,9 +1787,12 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
     setPersona: (value) => setPersona(value),
     setToolsEnabled: (enabled, allowSubagent, allowWebSearch, allowRedteam = false,
       allowRedteamWrites = false, allowRedteamSensitive = false, redteamPermissionMode = 'ask',
-      reasoningEffort = 'medium', disabledTools = []) =>
+      nextReasoningEffort = 'medium', nextDisabledTools = [], nextIsGroupSession = false, nextGroupContextText = '') =>
       setToolsEnabled(enabled, allowSubagent, allowWebSearch, allowRedteam,
-        allowRedteamWrites, allowRedteamSensitive, redteamPermissionMode, reasoningEffort, disabledTools),
+        allowRedteamWrites, allowRedteamSensitive, redteamPermissionMode, nextReasoningEffort,
+        nextDisabledTools, nextIsGroupSession, nextGroupContextText),
+    setTextOnlyRetryRestriction: () => setTextOnlyRetryRestriction(),
+    clearTextOnlyRetryRestriction: () => clearTextOnlyRetryRestriction(),
     id,
   }
 }
@@ -3553,7 +3626,6 @@ async function startTurn(params, preparation) {
   }
   runtime.apiBaseURL = nextApiBaseURL
   const dshModel = model === 'deepseek-flash-thinking' ? 'deepseek-flash' : model
-  const reasoningEnabled = model === 'deepseek-flash-thinking' || model === 'deepseek-v4-pro'
   const officialDeepSeek = isOfficialDeepSeekBase(runtime.apiBaseURL)
   const toolsEnabled = params.supportsTools !== false && (officialDeepSeek || params.customTools === true)
   // Search always uses the separately configured official DeepSeek Search API;
@@ -3587,10 +3659,15 @@ async function startTurn(params, preparation) {
   const requestedEffort = ['low', 'medium', 'high'].includes(rawEffort) ? rawEffort : 'medium'
   const dshReasoningEffort = requestedEffort
   const disabledTools = Array.isArray(params.disabledTools) ? params.disabledTools.map(String).filter(Boolean) : []
+  const requestPolicy = deepSeekRequestPolicy({
+    officialEndpoint: officialDeepSeek,
+    model,
+    effort: dshReasoningEffort,
+  })
   const options = {
     provider: 'deepseek-official',
     model: dshModel,
-    ...(officialDeepSeek ? { reasoningEffort: reasoningEnabled ? dshReasoningEffort : 'off' } : {}),
+    ...requestPolicy,
   }
   if (!active) {
     try {
@@ -3607,6 +3684,10 @@ async function startTurn(params, preparation) {
       legacyHistory: params.legacyHistory, agentPreset,
       toolsEnabled, subagentEnabled: params.subagentEnabled === true, webSearchEnabled,
       redteamMode, redteamWriteEnabled, redteamSensitiveDataEnabled, permissionMode,
+      reasoningEffort: requestedEffort,
+      disabledTools,
+      isGroupSession: params.isGroup === true,
+      groupContextText: typeof params.groupContext === 'string' ? params.groupContext : '',
     })
     let handle
     try {
@@ -3648,16 +3729,20 @@ async function startTurn(params, preparation) {
       agent: handle.agent,
       setPersona: composition.setPersona,
       setToolsEnabled: composition.setToolsEnabled,
+      setTextOnlyRetryRestriction: composition.setTextOnlyRetryRestriction,
+      clearTextOnlyRetryRestriction: composition.clearTextOnlyRetryRestriction,
       botId,
       agentPreset,
       frozenSystemPrompt: typeof params.systemPrompt === 'string' ? params.systemPrompt : '',
       lastUsedAt: Date.now(),
     }
     guardIOSBackgroundFollowups(active.agent)
+    installTextOnlyRetryRequestFilter(active.agent, id)
     runtime.activeAgents.set(id, active)
     await evictIdleAgentsIfNeeded(id)
   } else {
     active.lastUsedAt = Date.now()
+    installTextOnlyRetryRequestFilter(active.agent, id)
     active.agent.model.select(options)
     // Memory Freeze Semantics: keep the active session's system prompt prefix
     // immutable across turns so DeepSeek Prompt Cache (~29x savings) stays hot.
@@ -3703,7 +3788,8 @@ async function startTurn(params, preparation) {
   // Attachment I/O yields too. Never start a model turn after a stop received there.
   if (preparation.cancelled || runtime.suspended) return abortPreparation(preparation)
   const userMessage = createUserMessage({ content: contentBlocks, source: { kind: 'user' } })
-  const turn = { turnId, botId, isGroup: params.isGroup === true, webSearchEnabled, toolsEnabled, permissionMode, done: false, startedAt: Date.now() }
+  const turn = { turnId, botId, isGroup: params.isGroup === true, webSearchEnabled, toolsEnabled, permissionMode,
+    requestPolicy, done: false, startedAt: Date.now() }
   turn.interactiveRetry = params.interactiveRetry === true && !redteamMode && !turn.isGroup
   runtime.activeTurns.set(id, turn)
   runtime.redteamTurnPolicies.set(id, {
@@ -3811,6 +3897,7 @@ async function startTurn(params, preparation) {
       error = reason instanceof Error ? reason.message : String(reason)
     } finally {
       clearTimeout(turn.durabilityProbe)
+      runtime.activeAgents.get(id)?.clearTextOnlyRetryRestriction?.()
       let deltaThrough = 0
       try { deltaThrough = turn.flushDelta?.(true) ?? 0 } catch {}
       turn.done = true

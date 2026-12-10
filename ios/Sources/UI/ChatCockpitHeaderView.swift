@@ -16,7 +16,7 @@ extension ChatView {
         let isRunning = host.isSessionStreaming(activeSessionId)
         let model = host.turnModel(for: activeSessionId)
         return HStack(spacing: 5) {
-            if isRunning {
+            if isRunning && horizontalSize != .compact {
                 Button {
                     withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
                         showsLiveTelemetry.toggle()
@@ -41,13 +41,19 @@ extension ChatView {
             }
             Button { dispatchSessionAction(.topics) } label: {
                 HStack(spacing: 3) {
+                    if isRunning && horizontalSize == .compact {
+                        Circle()
+                            .fill(DS.Color.statusRunning)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                    }
                     VStack(spacing: 2) {
                         Text(activeThread.isDefault ? liveBot.name : activeThread.title)
                             .font(DS.Font.navTitle)
                             .foregroundStyle(DS.Color.inkPrimary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        if isRunning, let routed = model.routed {
+                        if isRunning, horizontalSize != .compact, let routed = model.routed {
                             Text("本轮 · \(routed)")
                                 .font(.caption2)
                                 .foregroundStyle(DS.Color.inkSecondary)

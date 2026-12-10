@@ -107,7 +107,8 @@ public struct ChatView: View {
     @State var showsInspector = false
     @State var showsTopicSidebar = false
     @State var conversationWidth: CGFloat = 0
-    @Environment(\.horizontalSizeClass) private var horizontalSize
+    // Shared with ChatView extensions split across UI source files.
+    @Environment(\.horizontalSizeClass) var horizontalSize
     @Environment(\.dynamicTypeSize) var dynamicType
     @State var trajectoryFullTool: DSHToolActivity?
     @State var selectedTimelineStepID: String?
@@ -400,7 +401,7 @@ public struct ChatView: View {
                             Image(systemName: "list.bullet.indent")
                                 .font(.system(size: 14, weight: .medium))
                             if stepBadgeCount > 0 {
-                                Text("\(min(stepBadgeCount, 99))")
+                                Text(stepBadgeCount > 99 ? "99+" : "\(stepBadgeCount)")
                                     .font(DS.Font.microBadge)
                                     .foregroundStyle(DS.Color.onAccent)
                                     .padding(.horizontal, 5)
@@ -949,6 +950,7 @@ public struct ChatView: View {
                 isStreaming: host.isSessionStreaming(activeSessionId),
                 hasOutline: hasLongReplyOutline
             )
+            let jumpTitle = jumpToLatestTitle()
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
                     if let activeId = host.activeStreamingSessionIds.first(where: { $0 != activeSessionId }),
@@ -1007,9 +1009,6 @@ public struct ChatView: View {
                     if topPill == .outline { conversationReadingPill(proxy: proxy) }
                     if topPill == .locating { conversationStepNavigator(proxy: proxy, timeline: timeline) }
                     conversationScrollRegion(proxy: proxy, timeline: timeline)
-                    // Reserve space for navigation instead of covering the last
-                    // paragraph or tool receipt while the user reads history.
-                    jumpToLatestRow(proxy: proxy)
 
                     conversationFooterNotices
                     let sessionApprovals = host.pendingApprovals.filter { $0.sessionId == activeSessionId }
@@ -1053,7 +1052,10 @@ public struct ChatView: View {
                     }
                     .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                     chatFlowStatus
-                    composerBar
+                    composerBar(
+                        jumpTitle: jumpTitle,
+                        onJumpToLatest: jumpTitle == nil ? nil : { returnToLatest(using: proxy) }
+                    )
                         .background {
                             GeometryReader { geo in
                                 Color.clear.preference(key: ChatComposerHeightPreferenceKey.self, value: geo.size.height)
@@ -1979,14 +1981,14 @@ public struct ChatView: View {
         } else if let requestId = host.retryRequests[sessionId] {
             let submitting = host.submittingRetryIDs.contains(requestId)
             let retryReason = host.retryErrorReasons[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let retryPrompt: String = submitting ? "正在确认重试…"
-                : feedback == .unconfirmed ? "重试回执未到，可核对同一步"
-                : "模型请求中断，可在两分钟内重试本步"
+            let retryPrompt: String = submitting ? "正在确认文字重试…"
+                : feedback == .unconfirmed ? "文字重试回执未到，可核对同一步"
+                : "模型请求中断；文字重试不会调用工具"
             flowStatusRow(
                 retryPrompt,
                 icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                 detail: retryReason,
-                title: submitting ? nil : "重试本步",
+                title: submitting ? nil : "文字重试",
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
         } else if running {
@@ -2426,7 +2428,7 @@ public struct ChatView: View {
             }
 
             if recovery.showsRetryReceipt {
-                Label("已重试本步", systemImage: "arrow.clockwise")
+                Label("已进行文字重试", systemImage: "arrow.clockwise")
                     .dsFont(.captionRegular)
                     .foregroundStyle(DS.Color.inkTertiary)
                     .padding(.vertical, DS.Space.xs)
@@ -2483,6 +2485,8 @@ public struct ChatView: View {
         let readerSession = activeSessionId
         let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
+            let groupsThoughtAndReply = slices.contains { $0.kind == .thinking }
+                && slices.contains { $0.kind == .text }
             VStack(alignment: .leading, spacing: DS.Space.xxs) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
@@ -2505,6 +2509,20 @@ public struct ChatView: View {
                             .id(part.id)
                         }
                     }
+                }
+            }
+            .padding(.horizontal, groupsThoughtAndReply ? DS.Space.xs : 0)
+            .padding(.vertical, groupsThoughtAndReply ? DS.Space.xs : 0)
+            .background {
+                if groupsThoughtAndReply {
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .fill(DS.Color.surface.opacity(0.34))
+                }
+            }
+            .overlay {
+                if groupsThoughtAndReply {
+                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                        .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                 }
             }
         } else if isUser {

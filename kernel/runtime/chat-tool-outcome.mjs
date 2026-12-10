@@ -1,6 +1,27 @@
 // Keep status projection consistent in live notifications, history and the detail sheet.
 const TEXT_ENVELOPE_TOOLS = new Set(['python_exec', 'node_exec', 'terminal_exec', 'js_eval'])
 
+/// Temporarily removes every registered tool from a model retry and returns
+/// an idempotent disposer so the normal tool set is restored after the turn.
+export function installTextOnlyRetryRestriction(agentTools, definitions) {
+  const deny = [...new Set((Array.isArray(definitions) ? definitions : [])
+    .map((item) => typeof item === 'string' ? item : item?.name)
+    .filter((name) => typeof name === 'string' && name.length > 0))]
+  if (deny.length === 0) return () => {}
+  const dispose = agentTools.restrict({ deny })
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    dispose?.()
+  }
+}
+
+/** The retry loop reuses the admitted assembly, so enforcement must happen at request construction. */
+export function requestToolsForTextOnlyRetry(tools, isTextOnlyRetry) {
+  return isTextOnlyRetry ? [] : tools
+}
+
 export function chatToolOutcome(data = {}, toolName = '') {
   const message = data.message
   const code = String(data.error?.code ?? '')

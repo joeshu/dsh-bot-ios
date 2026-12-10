@@ -184,7 +184,7 @@ public enum ToolIntentPresenter {
         if let purpose { title = purpose }
 
         let outcome = outcomeMetric(for: activity, state: state)
-        let err = (state == .failed) ? extractErrorSnippet(from: activity.result) : nil
+        let err = (state == .failed && !activity.wasBlockedByTextOnlyRetry) ? extractErrorSnippet(from: activity.result) : nil
         let diffCounts: (added: Int, removed: Int)
         if state == .succeeded,
            (lowerTool == "edit" || lowerTool == "workspace_edit" || lowerTool == "apply_patch" || lowerTool == "patch"),
@@ -574,6 +574,7 @@ public enum ToolIntentPresenter {
     }
 
     private static func outcomeMetric(for activity: DSHToolActivity, state: ChatToolExecutionState) -> String? {
+        if activity.wasBlockedByTextOnlyRetry { return "未执行 · 文字重试" }
         var parts: [String] = []
         switch state {
         case .succeeded:

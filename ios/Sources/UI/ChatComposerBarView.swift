@@ -112,7 +112,7 @@ extension ChatView {
     }
 
 
-    var composerBar: some View {
+    func composerBar(jumpTitle: String? = nil, onJumpToLatest: (() -> Void)? = nil) -> some View {
         VStack(spacing: 0) {
             Divider()
             if !liveBot.isPrivate, ChatSessionMenu.spotlightQueryToken(input) == nil, let atRange = input.range(of: "@[^\\s@]*$", options: .regularExpression) {
@@ -609,10 +609,10 @@ extension ChatView {
                 metrics: host.telemetryBySession[activeSessionId],
                 running: host.isSessionStreaming(activeSessionId),
                 awaitingRetry: host.retryRequests[activeSessionId] != nil,
-                onOpen: { activeSheet = .statistics }
+                onOpen: { activeSheet = .statistics },
+                jumpTitle: jumpTitle,
+                onJumpToLatest: onJumpToLatest
             )
-            .padding(.bottom, DS.Space.s4)
-            .background(DS.Color.canvas)
         }
     }
 

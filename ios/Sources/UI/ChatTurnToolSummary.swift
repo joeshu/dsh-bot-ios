@@ -12,8 +12,16 @@ struct ChatTurnToolSummary: View {
         }
     }
 
+    static func failedReceipts(_ receipts: [DSHToolActivity]) -> [DSHToolActivity] {
+        receipts.filter { ChatToolExecutionState(phase: $0.phase) == .failed && !$0.wasBlockedByTextOnlyRetry }
+    }
+
+    static func notExecutedReceipts(_ receipts: [DSHToolActivity]) -> [DSHToolActivity] {
+        receipts.filter(\.wasBlockedByTextOnlyRetry)
+    }
+
     static func laterSuccessfulCall(in receipts: [DSHToolActivity]) -> DSHToolActivity? {
-        let failures = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .failed }
+        let failures = failedReceipts(receipts)
         guard !failures.isEmpty, failures.allSatisfy({ activity in
             guard let call = activity.callSequence, let result = activity.sequence else { return false }
             return result > call
@@ -25,7 +33,8 @@ struct ChatTurnToolSummary: View {
 
     var body: some View {
         let ordered = Self.orderedReceipts(receipts)
-        let failed = ordered.filter { ChatToolExecutionState(phase: $0.phase) == .failed }
+        let failed = Self.failedReceipts(ordered)
+        let notExecuted = Self.notExecutedReceipts(ordered)
         let cancelled = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .cancelled }.count
         let unknown = receipts.filter { ChatToolExecutionState(phase: $0.phase) == .unknown }.count
         let duration = receipts.compactMap(\.durationMs).filter { $0 >= 0 }.reduce(0) { sum, value in
@@ -36,13 +45,21 @@ struct ChatTurnToolSummary: View {
                 HStack(spacing: DS.Space.xs) {
                     summaryButton(duration: duration, cancelled: cancelled, unknown: unknown)
                     failureButton(failed)
+                    notExecutedButton(notExecuted)
                 }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 0) {
                     summaryButton(duration: duration, cancelled: cancelled, unknown: unknown)
                     failureButton(failed)
+                    notExecutedButton(notExecuted)
                 }
             }
             if expanded {
+                if !notExecuted.isEmpty {
+                    Text("文字重试期间，安全保护拦截了工具调用；这些操作没有执行。需要执行时，请在新消息中明确确认。")
+                        .font(.caption)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !failed.isEmpty {
                     Text("请对照失败记录与后续工具结果，确认是否完成复验。")
                         .font(.caption)
@@ -101,6 +118,20 @@ struct ChatTurnToolSummary: View {
                     .contentShape(Rectangle())
             }
             .accessibilityHint("定位第一项失败工具")
+        }
+    }
+
+    @ViewBuilder
+    private func notExecutedButton(_ items: [DSHToolActivity]) -> some View {
+        if let first = items.first {
+            Button { onLocate(first) } label: {
+                Label("\(items.count) 项未执行 · 文字重试", systemImage: "minus.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DS.Color.statusWarning)
+                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("定位一项被安全文字重试拦截、没有执行的工具记录")
         }
     }
 }

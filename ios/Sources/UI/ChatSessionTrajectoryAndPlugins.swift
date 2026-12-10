@@ -60,7 +60,7 @@ struct ChatTrajectoryView: View {
             switch filter {
             case .current: return stepNumbers[step.activity.id] != nil
             case .all: return true
-            case .failed: return step.activity.phase == "failed"
+            case .failed: return step.activity.phase == "failed" && !step.activity.wasBlockedByTextOnlyRetry
             case .files: return !(step.activity.fileSummary ?? "").isEmpty
             case .approvals: return false
             }
@@ -85,7 +85,7 @@ struct ChatTrajectoryView: View {
     }
 
     private var failedCount: Int {
-        activities.filter { $0.phase == "failed" || $0.phase == "error" }.count
+        activities.filter { ($0.phase == "failed" || $0.phase == "error") && !$0.wasBlockedByTextOnlyRetry }.count
     }
 
     private var fileCount: Int {
@@ -247,7 +247,7 @@ struct ChatTrajectoryView: View {
     }
 
     private func retryLabel(_ retry: RetryAction) -> some View {
-        Label(retry.receiptUnconfirmed ? "重试回执未到" : "模型中断 · 可重试本步", systemImage: "exclamationmark.circle")
+        Label(retry.receiptUnconfirmed ? "文字重试回执未到" : "模型中断 · 文字重试不会调用工具", systemImage: "exclamationmark.circle")
             .font(.footnote.weight(.semibold))
             .foregroundStyle(DS.Color.statusWarning)
             .fixedSize(horizontal: false, vertical: true)
@@ -255,13 +255,13 @@ struct ChatTrajectoryView: View {
 
     private func retryButton(_ retry: RetryAction) -> some View {
         Button(action: retry.onRetry) {
-            Text(retry.isSubmitting ? "确认中…" : "重试本步")
+            Text(retry.isSubmitting ? "确认中…" : "文字重试")
                 .frame(minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .tint(DS.Color.accent)
         .disabled(retry.isSubmitting)
-        .accessibilityHint("尝试继续本轮中断的模型步骤")
+        .accessibilityHint("只重试模型文本生成，不调用工具")
     }
 
     private var trajectoryTotals: some View {
@@ -276,9 +276,10 @@ struct ChatTrajectoryView: View {
         let isExpanded = expandedID == item.id
         let intent = ToolIntentPresenter.present(item)
         let badge = ToolIntentPresenter.localizedToolBadge(for: item.toolName)
-        let isFailed = item.phase == "error" || item.phase == "failed"
+        let isFailed = (item.phase == "error" || item.phase == "failed") && !item.wasBlockedByTextOnlyRetry
         let statusColor: Color = switch item.phase {
         case "completed": DS.Color.statusSuccess
+        case "failed" where item.wasBlockedByTextOnlyRetry: DS.Color.statusWarning
         case "failed", "error": DS.Color.statusDanger
         case "started": DS.Color.accent
         default: .secondary
@@ -339,7 +340,7 @@ struct ChatTrajectoryView: View {
                                 }
 
                                 if item.phase != "completed" {
-                                    Text(phaseLabel(item.phase))
+                                    Text(phaseLabel(item))
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(statusColor)
                                 }
@@ -383,7 +384,7 @@ struct ChatTrajectoryView: View {
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(step.map { "第 \($0) 步，\(item.displayLabel)" } ?? item.displayLabel)
-                .accessibilityValue([phaseLabel(item.phase), item.formattedDuration].compactMap { $0 }.joined(separator: "，"))
+                .accessibilityValue([phaseLabel(item), item.formattedDuration].compactMap { $0 }.joined(separator: "，"))
                 .accessibilityHint(isExpanded ? "收起工具详情" : "展开工具详情")
 
                 if isExpanded {
@@ -504,6 +505,7 @@ struct ChatTrajectoryView: View {
     private func stepStatus(item: DSHToolActivity, color: Color) -> some View {
         let glyph: String? = switch item.phase {
         case "completed": "checkmark.circle.fill"
+        case "failed" where item.wasBlockedByTextOnlyRetry: "minus.circle"
         case "failed": "exclamationmark.circle.fill"
         case "cancelled": "minus.circle"
         default: nil
@@ -511,7 +513,7 @@ struct ChatTrajectoryView: View {
         return HStack(spacing: 6) {
             HStack(spacing: 3) {
                 if let glyph { Image(systemName: glyph).accessibilityHidden(true) }
-                Text(phaseLabel(item.phase))
+                Text(phaseLabel(item))
             }
             .font(.caption2.weight(.medium))
             .foregroundStyle(color)
@@ -523,8 +525,9 @@ struct ChatTrajectoryView: View {
         }
     }
 
-    private func phaseLabel(_ phase: String) -> String {
-        switch phase {
+    private func phaseLabel(_ item: DSHToolActivity) -> String {
+        if item.wasBlockedByTextOnlyRetry { return "未执行 · 文字重试" }
+        switch item.phase {
         case "started": return "运行中"
         case "completed": return "已完成"
         case "failed": return "失败"

@@ -160,21 +160,6 @@ struct ChatThinkingDisclosure: View, Equatable {
                 .joined(separator: "，"))
             .accessibilityHint(expanded ? "双击收起思考预览" : "双击展开思考预览，可查看完整内容")
 
-            if !expanded && !content.isEmpty && isComplete && readingMode == "standard" && !isCurrentTurn {
-                let subtitle = ToolIntentPresenter.cleanedThinkingTail(
-                    content, maxChars: 140, knownByteCount: resolvedByteCount
-                )
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .dsFont(.captionRegular)
-                        .foregroundStyle(DS.Color.inkTertiary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.leading, 26)
-                        .padding(.bottom, 2)
-                }
-            }
-
             if expanded {
                 let preview = ChatThinkingPresentation.preview(content, knownByteCount: resolvedByteCount)
                 VStack(alignment: .leading, spacing: DS.Space.xs) {
@@ -354,12 +339,15 @@ struct ChatTimelineProcessTool: View {
     @State private var showRawResult = false
     @State private var copiedPayloadSection: String?
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.chatStepNumber) private var stepNumber
 
     private var execState: ChatToolExecutionState {
         ChatToolExecutionState(phase: activity.phase)
     }
+
+    private var isTextOnlyRetryRefusal: Bool { activity.wasBlockedByTextOnlyRetry }
 
     private var expanded: Bool {
         if let localExpanded {
@@ -379,6 +367,7 @@ struct ChatTimelineProcessTool: View {
     }
 
     private var tint: Color {
+        if isTextOnlyRetryRefusal { return DS.Color.statusWarning }
         switch execState {
         case .preparing: return DS.Color.inkSecondary
         case .awaitingApproval: return DS.Color.statusWarning
@@ -426,7 +415,7 @@ struct ChatTimelineProcessTool: View {
             if showsCardSurface {
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .strokeBorder(
-                        (execState == .running || execState == .failed || execState == .awaitingApproval)
+                        (execState == .running || (execState == .failed && !isTextOnlyRetryRefusal) || execState == .awaitingApproval)
                             ? tint.opacity(0.22)
                             : DS.Color.hairline,
                         lineWidth: DS.Border.hairline
@@ -488,7 +477,16 @@ struct ChatTimelineProcessTool: View {
                 toggleExpanded()
             } label: {
                 Group {
-                    if !dynamicType.isAccessibilitySize {
+                    if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 0) {
+                            intentTextAndPill(intent: intent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            HStack {
+                                Spacer(minLength: 0)
+                                trailingStatus(intent: intent)
+                            }
+                        }
+                    } else if !dynamicType.isAccessibilitySize {
                         HStack(alignment: .center, spacing: DS.Space.xs) {
                             intentTextAndPill(intent: intent)
                                 .frame(maxWidth: isCompactReceipt ? nil : .infinity, alignment: .leading)
@@ -503,7 +501,7 @@ struct ChatTimelineProcessTool: View {
                         }
                     }
                 }
-                .frame(maxWidth: isCompactReceipt && !dynamicType.isAccessibilitySize ? nil : .infinity,
+                .frame(maxWidth: isCompactReceipt && !dynamicType.isAccessibilitySize && horizontalSizeClass != .compact ? nil : .infinity,
                        minHeight: DS.Space.minTap, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -531,7 +529,7 @@ struct ChatTimelineProcessTool: View {
                     .controlSize(.mini)
                     .tint(DS.Color.statusRunning)
             } else {
-                Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
+                Image(systemName: execState == .succeeded ? intent.icon : (isTextOnlyRetryRefusal ? "minus.circle" : execState.icon))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
             }
@@ -575,7 +573,7 @@ struct ChatTimelineProcessTool: View {
             } else if let outcome = settledOutcome(intent: intent) {
                 Text(outcome)
                     .font(.caption2.weight(.medium).monospacedDigit())
-                    .foregroundStyle(execState == .failed ? DS.Color.statusDanger : DS.Color.inkTertiary)
+                    .foregroundStyle(execState == .failed && !isTextOnlyRetryRefusal ? DS.Color.statusDanger : (isTextOnlyRetryRefusal ? DS.Color.statusWarning : DS.Color.inkTertiary))
                     .lineLimit(1)
             }
 
@@ -602,6 +600,7 @@ struct ChatTimelineProcessTool: View {
     private func settledOutcome(intent: ToolIntentPresenter.IntentPresentation) -> String? {
         guard let outcome = intent.outcomeSummary else { return nil }
         guard !expanded else { return outcome }
+        if isTextOnlyRetryRefusal { return "未执行" }
         if execState == .failed { return "失败" }
         if execState == .succeeded, (activity.durationMs ?? 0) >= 1_000 {
             return activity.formattedDuration
@@ -625,7 +624,17 @@ struct ChatTimelineProcessTool: View {
 
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             ToolIntentExplanation(activity: activity, precomputedIntent: intent)
-            if execState == .failed {
+            if isTextOnlyRetryRefusal {
+                Label("安全文字重试不会调用工具，本次操作未执行。需要执行时，请发送新消息并明确确认。",
+                      systemImage: "info.circle")
+                    .dsFont(.captionRegular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, DS.Space.xs)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DS.Color.statusWarning.opacity(0.08), in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+            } else if execState == .failed {
                 let bannerText = isInlineShortFailure ? trimmedResult : (intent.errorSnippet ?? intent.outcomeSummary ?? "")
                 if !bannerText.isEmpty {
                     let isCopied = copiedPayloadSection == "errorBanner"
@@ -660,12 +669,6 @@ struct ChatTimelineProcessTool: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                        }
-                        if trimmedResult.contains("故障恢复只生成文字") {
-                            Text("提示：重试恢复步骤仅生成文字以防重复执行副作用；发送一条新消息即可恢复工具调用。")
-                                .dsFont(.navMeta)
-                                .foregroundStyle(DS.Color.inkSecondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.horizontal, DS.Space.xs)
@@ -899,6 +902,7 @@ struct ChatTimelineCompactTool: View {
     let onOpen: () -> Void
     let onOpenFile: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var execState: ChatToolExecutionState {
         ChatToolExecutionState(phase: activity.phase)
@@ -909,6 +913,7 @@ struct ChatTimelineCompactTool: View {
     }
 
     private var tint: Color {
+        if activity.wasBlockedByTextOnlyRetry { return DS.Color.statusWarning }
         switch execState {
         case .running, .preparing: return DS.Color.statusRunning
         case .succeeded: return DS.Color.statusSuccess
@@ -921,7 +926,15 @@ struct ChatTimelineCompactTool: View {
     var body: some View {
         Button(action: onOpen) {
             Group {
-                if !dynamicType.isAccessibilitySize {
+                if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 0) {
+                        leadingContent.frame(maxWidth: .infinity, alignment: .leading)
+                        HStack {
+                            Spacer(minLength: 0)
+                            trailingStatus
+                        }
+                    }
+                } else if !dynamicType.isAccessibilitySize {
                     HStack(alignment: .center, spacing: DS.Space.xs) {
                         leadingContent
                         trailingStatus
@@ -936,14 +949,14 @@ struct ChatTimelineCompactTool: View {
                     .padding(.vertical, 4)
                 }
             }
-            .frame(maxWidth: dynamicType.isAccessibilitySize ? .infinity : nil,
+            .frame(maxWidth: dynamicType.isAccessibilitySize || horizontalSizeClass == .compact ? .infinity : nil,
                    minHeight: DS.Space.minTap, alignment: .leading)
             .padding(.horizontal, DS.Space.sm)
             .padding(.vertical, 2)
             .background(DS.Color.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                    .strokeBorder(execState == .failed ? DS.Color.statusDanger.opacity(0.22) : DS.Color.hairline,
+                    .strokeBorder(execState == .failed && !activity.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger.opacity(0.22) : DS.Color.hairline,
                                   lineWidth: DS.Border.hairline)
             }
             .contentShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
@@ -970,7 +983,7 @@ struct ChatTimelineCompactTool: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(execState == .succeeded ? DS.Color.surface : tint.opacity(0.12))
-                Image(systemName: execState == .succeeded ? intent.icon : execState.icon)
+                Image(systemName: execState == .succeeded ? intent.icon : (activity.wasBlockedByTextOnlyRetry ? "minus.circle" : execState.icon))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
             }
@@ -991,7 +1004,7 @@ struct ChatTimelineCompactTool: View {
                 // A historical receipt needs its state, not another elapsed-time column.
                 Text(outcome.components(separatedBy: " · ").first ?? outcome)
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(execState == .failed ? DS.Color.statusDanger : DS.Color.inkTertiary)
+                    .foregroundStyle(execState == .failed && !activity.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger : (activity.wasBlockedByTextOnlyRetry ? DS.Color.statusWarning : DS.Color.inkTertiary))
                     .lineLimit(1)
             }
             if execState == .succeeded, (activity.durationMs ?? 0) >= 1_000,
@@ -1053,26 +1066,29 @@ struct ChatParallelToolClusterView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
 
-    private var statusCounts: (running: Int, completed: Int, failed: Int) {
+    private var statusCounts: (running: Int, completed: Int, failed: Int, notExecuted: Int) {
         var running = 0
         var completed = 0
         var failed = 0
+        var notExecuted = 0
         for activity in activities {
             switch ChatToolExecutionState(phase: activity.phase) {
             case .preparing, .awaitingApproval, .running: running += 1
             case .succeeded: completed += 1
-            case .failed: failed += 1
+            case .failed:
+                if activity.wasBlockedByTextOnlyRetry { notExecuted += 1 }
+                else { failed += 1 }
             default: break
             }
         }
-        return (running, completed, failed)
+        return (running, completed, failed, notExecuted)
     }
 
     private var isExpanded: Bool {
         if activeFocusedToolRowID != nil { return true }
         if let localExpanded { return localExpanded }
         let counts = statusCounts
-        return isCurrentTurn && (counts.running > 0 || counts.failed > 0)
+        return isCurrentTurn && (counts.running > 0 || counts.failed > 0 || counts.notExecuted > 0)
     }
 
     private var activeFocusedToolRowID: String? {
@@ -1102,7 +1118,7 @@ struct ChatParallelToolClusterView: View, Equatable {
         return ToolIntentPresenter.formatCompactDuration(ms: ms)
     }
 
-    private func collapsedSummary(counts: (running: Int, completed: Int, failed: Int)) -> String {
+    private func collapsedSummary(counts: (running: Int, completed: Int, failed: Int, notExecuted: Int)) -> String {
         if counts.running > 0 { return "正在处理 \(activities.count) 项工具" }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if !summary.contains("展开查看各步用途") { return summary }
@@ -1141,7 +1157,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("工具操作，共 \(activities.count) 项")
-                .accessibilityValue("\(counts.completed) 项完成，\(counts.failed) 项失败，\(counts.running) 项进行中，\(isExpanded ? "已展开" : "已收起")")
+                .accessibilityValue("\(counts.completed) 项完成，\(counts.failed) 项失败，\(counts.notExecuted) 项未执行，\(counts.running) 项进行中，\(isExpanded ? "已展开" : "已收起")")
                 .accessibilityHint(isExpanded ? "双击收起工具记录" : "双击展开各步用途与结果")
                 if !isExpanded, let breakdown = localizedBreakdown {
                     Text(breakdown)
@@ -1228,17 +1244,17 @@ struct ChatParallelToolClusterView: View, Equatable {
     }
 
     @ViewBuilder
-    private func clusterHeaderLeading(counts: (running: Int, completed: Int, failed: Int)) -> some View {
+    private func clusterHeaderLeading(counts: (running: Int, completed: Int, failed: Int, notExecuted: Int)) -> some View {
         HStack(spacing: DS.Space.xs) {
             ZStack {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(counts.running > 0 ? DS.Color.statusRunning.opacity(0.12) : (counts.failed > 0 ? DS.Color.statusDanger.opacity(0.12) : DS.Color.surface))
+                    .fill(counts.running > 0 ? DS.Color.statusRunning.opacity(0.12) : (counts.failed > 0 ? DS.Color.statusDanger.opacity(0.12) : (counts.notExecuted > 0 ? DS.Color.statusWarning.opacity(0.12) : DS.Color.surface)))
                 if counts.running > 0 && !reduceMotion {
                     ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
                 } else {
-                    Image(systemName: counts.failed > 0 ? "exclamationmark.triangle.fill" : "square.stack.3d.up")
+                    Image(systemName: counts.failed > 0 ? "exclamationmark.triangle.fill" : (counts.notExecuted > 0 ? "minus.circle" : "square.stack.3d.up"))
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(counts.running > 0 ? DS.Color.statusRunning : (counts.failed > 0 ? DS.Color.statusDanger : DS.Color.inkSecondary))
+                        .foregroundStyle(counts.running > 0 ? DS.Color.statusRunning : (counts.failed > 0 ? DS.Color.statusDanger : (counts.notExecuted > 0 ? DS.Color.statusWarning : DS.Color.inkSecondary)))
                 }
             }
             .frame(width: 20, height: 20)
@@ -1251,12 +1267,18 @@ struct ChatParallelToolClusterView: View, Equatable {
         }
     }
 
-    private func clusterHeaderTrailing(counts: (running: Int, completed: Int, failed: Int)) -> some View {
+    private func clusterHeaderTrailing(counts: (running: Int, completed: Int, failed: Int, notExecuted: Int)) -> some View {
         HStack(spacing: 4) {
             if counts.failed > 0 {
                 Text("\(counts.failed) 项失败")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(DS.Color.statusDanger)
+                    .lineLimit(1)
+            }
+            if counts.notExecuted > 0 {
+                Text("\(counts.notExecuted) 项未执行")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(DS.Color.statusWarning)
                     .lineLimit(1)
             }
             if isExpanded, let dur = totalDurationText, counts.running == 0 {

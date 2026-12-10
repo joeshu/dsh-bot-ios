@@ -36,7 +36,7 @@ struct ChatHistoryChange {
         switch kind {
         case .clear: return "删除当前话题的全部会话记录，其他话题不受影响。"
         case .rewind: return "截断上一轮，将原问题放回输入框，不会自动发送。"
-        case .regenerate: return "截断上一轮后重新发送原问题。若只想继续中断的模型步骤，请使用「重试本步」。"
+        case .regenerate: return "截断上一轮后重新发送原问题。若只想继续中断的模型步骤，请使用「文字重试」（不会调用工具）。"
         case .deleteMessage: return "从这条消息起截断会话记录，无法撤销。"
         case .editMessage: return "删除从这条消息开始的历史，把原文放回输入框，不会自动发送。"
         case .privateExport: return "把当前已加载的私密记录交给系统分享表单。取消不会写入文件。"
@@ -151,10 +151,11 @@ extension ChatView {
             .init(id: $0.id, sequence: $0.callSequence ?? $0.sequence, timestamp: $0.timestamp)
         }
         let completedSteps = sessionActs.filter { $0.phase == "completed" }.suffix(8)
-        let failedStep = sessionActs.last { $0.phase == "error" || $0.phase == "failed" }
+        let failedStep = sessionActs.last { ($0.phase == "error" || $0.phase == "failed") && !$0.wasBlockedByTextOnlyRetry }
+        let notExecutedStep = sessionActs.last(where: \.wasBlockedByTextOnlyRetry)
         var checkpointLines: [String] = []
         if !completedSteps.isEmpty {
-            checkpointLines.append("已完成检查点（无需重跑）：")
+            checkpointLines.append("本轮工具回执（仅表示工具返回成功，不能单独证明目标已验证）：")
             for act in completedSteps {
                 let target = act.fileSummary.map { " (\($0))" } ?? ""
                 let dur = act.formattedDuration.map { " · \($0)" } ?? ""
@@ -165,20 +166,23 @@ extension ChatView {
             let target = failedStep.fileSummary.map { " (\($0))" } ?? ""
             checkpointLines.append("本轮曾失败的步骤（请核实是否已恢复）：\(failedStep.displayLabel)\(target)")
         }
+        if let notExecutedStep {
+            let target = notExecutedStep.fileSummary.map { " (\($0))" } ?? ""
+            checkpointLines.append("本轮有工具被安全文字重试拦截、没有执行：\(notExecutedStep.displayLabel)\(target)")
+        }
         let checkpointBlock = checkpointLines.isEmpty ? "" : "\n" + checkpointLines.joined(separator: "\n") + "\n"
+        let checkpointInstruction = "请先按需核对工具回执与实际状态；不要把成功回执等同于目标已验证，也不要重复已确认的副作用。"
 
         if message.role == "assistant" {
-            let tail = String(message.content.trimmingCharacters(in: .whitespacesAndNewlines).suffix(1200))
-            if tail.isEmpty && !message.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                input = "上一轮留下了思考内容，但尚未生成正文。请基于已有上下文和已确认的检查点给出精简答复，不要从头重复长篇思考。如需执行工具，请先核实待完成的操作。\(checkpointBlock)"
+            let hasReasoningOnly = message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !message.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasReasoningOnly {
+                input = "上一轮有思考但未生成正文。请基于当前会话上下文，直接给出精简答复；如需操作，先列明待核实事项。\(checkpointBlock)\(checkpointInstruction)"
             } else {
-                let tailSection = tail.isEmpty ? "（上一轮尚未输出正文，请直接从上方检查点继续）" : tail
-                input = "手动续写（新回合，不恢复原执行）。请从最后已确认的检查点继续，不要重复已完成步骤。\(checkpointBlock)已输出片段：\n" + tailSection
-                    + "\n请接着回答。如需继续执行工具，请先列出待核实的操作。"
+                input = "手动续写（新回合，不恢复原执行）。请根据当前会话上下文，从最近进度继续回答；先核实未确认结果，避免重复副作用。\(checkpointBlock)\(checkpointInstruction)"
             }
         } else {
-            input = "手动续写（新回合，不恢复原执行）。请核对前一轮的进度并从检查点继续文字回答，不要重复已完成步骤。\(checkpointBlock)原问题：\n" + String(message.content.prefix(1600))
-                + "\n如有工具操作，请先说明其已知结果和仍需确认的事项。"
+            input = "手动续写（新回合，不恢复原执行）。请根据当前会话上下文继续处理原问题；先核实未确认结果，避免重复副作用。\(checkpointBlock)\(checkpointInstruction)"
         }
         composerFocused = true
         actionStatus = "请核对续写提示和已执行的操作，再手动发送。"

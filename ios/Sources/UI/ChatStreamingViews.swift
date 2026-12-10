@@ -523,6 +523,11 @@ struct StreamingTurnTelemetry: View {
     }
 }
 
+private struct ChatProvisionalTimelineGroup: Identifiable {
+    let id: String
+    let segments: [StreamingSegment]
+}
+
 public struct StreamingTurnRow: View, Equatable {
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.botName == rhs.botName
@@ -592,6 +597,63 @@ public struct StreamingTurnRow: View, Equatable {
             hasher.combine(item.phase)
         }
         return hasher.finalize()
+    }
+
+    private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
+        var groups: [ChatProvisionalTimelineGroup] = []
+        var pendingModelSegments: [StreamingSegment] = []
+        for segment in liveStream.segments {
+            if case .toolGroup = segment.kind {
+                if let first = pendingModelSegments.first {
+                    groups.append(.init(id: first.id, segments: pendingModelSegments))
+                    pendingModelSegments.removeAll(keepingCapacity: true)
+                }
+                groups.append(.init(id: segment.id, segments: [segment]))
+            } else {
+                pendingModelSegments.append(segment)
+            }
+        }
+        if let first = pendingModelSegments.first {
+            groups.append(.init(id: first.id, segments: pendingModelSegments))
+        }
+        return groups
+    }
+
+    @ViewBuilder
+    private func timelineGroupView(_ group: ChatProvisionalTimelineGroup,
+                                   activitiesByID: [String: DSHToolActivity],
+                                   hasMultipleTextSegments: Bool,
+                                   focusedToolRowID: String?) -> some View {
+        let hasThought = group.segments.contains { segment in
+            if case .thinking = segment.kind { return true }
+            return false
+        }
+        let hasReply = group.segments.contains { segment in
+            if case .text = segment.kind { return true }
+            return false
+        }
+        let combinesThoughtAndReply = hasThought && hasReply
+        VStack(alignment: .leading, spacing: DS.Space.xxs) {
+            ForEach(group.segments) { segment in
+                segmentView(segment, activitiesByID: activitiesByID,
+                            hasMultipleTextSegments: hasMultipleTextSegments,
+                            focusedToolRowID: focusedToolRowID)
+            }
+        }
+        .padding(.horizontal, combinesThoughtAndReply ? DS.Space.xs : 0)
+        .padding(.vertical, combinesThoughtAndReply ? DS.Space.xs : 0)
+        .background {
+            if combinesThoughtAndReply {
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .fill(DS.Color.surface.opacity(0.34))
+            }
+        }
+        .overlay {
+            if combinesThoughtAndReply {
+                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
+                    .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
+            }
+        }
     }
 
     private var phaseAccent: Color {
@@ -727,10 +789,10 @@ public struct StreamingTurnRow: View, Equatable {
 
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
-                ForEach(liveStream.segments) { segment in
-                    segmentView(segment, activitiesByID: activitiesByID,
-                                hasMultipleTextSegments: hasMultipleTextSegments,
-                                focusedToolRowID: focusedToolRowID)
+                ForEach(groupedTimelineSegments) { group in
+                    timelineGroupView(group, activitiesByID: activitiesByID,
+                                      hasMultipleTextSegments: hasMultipleTextSegments,
+                                      focusedToolRowID: focusedToolRowID)
                 }
                 .animation(nil, value: liveStream.contentByteCount)
                 .animation(nil, value: liveStream.reasoningByteCount)
@@ -849,6 +911,8 @@ struct ChatSessionMetricsButton: View {
     let running: Bool
     var awaitingRetry: Bool = false
     let onOpen: () -> Void
+    var jumpTitle: String? = nil
+    var onJumpToLatest: (() -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     private var phaseDotColor: Color {
@@ -863,19 +927,20 @@ struct ChatSessionMetricsButton: View {
     private var rateLabel: String {
         if running && !awaitingRetry {
             if streamMetrics.bytesPerSecond >= 1024 {
-                return String(format: "%.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
+                return String(format: "实时 %.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
             }
-            if streamMetrics.bytesPerSecond >= 16 { return "\(streamMetrics.bytesPerSecond) B/s" }
+            if streamMetrics.bytesPerSecond >= 16 { return "实时 \(streamMetrics.bytesPerSecond) B/s" }
             if let first = streamMetrics.firstTokenMs {
                 return String(format: "首响 %.1fs", Double(first) / 1000)
             }
+            return "等待首字"
         }
-        if let rate = metrics?.tokensPerSecond { return String(format: "均 %.1f tok/s", rate) }
+        if let rate = metrics?.tokensPerSecond { return String(format: "会话均速 %.1f tok/s", rate) }
         return "会话统计"
     }
 
     private var hasRate: Bool {
-        (running && !awaitingRetry && (streamMetrics.bytesPerSecond > 0 || streamMetrics.firstTokenMs != nil))
+        (running && !awaitingRetry)
             || metrics?.tokensPerSecond != nil
     }
 
@@ -910,42 +975,89 @@ struct ChatSessionMetricsButton: View {
         return count.formatted()
     }
 
-    var body: some View {
-        if hasVisibleMetrics {
-            Button(action: onOpen) {
-                let layout = dynamicType.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout(spacing: DS.Space.sm))
-                layout {
-                    if hasRate {
-                        HStack(spacing: DS.Space.xs) {
-                            Circle()
-                                .fill(phaseDotColor)
-                                .frame(width: 5, height: 5)
-                                .accessibilityHidden(true)
-                            Text(rateLabel)
-                                .font(.caption2.weight(.medium).monospacedDigit())
-                        }
-                    }
-                    if let hit = metrics?.cacheHitPercent, hit > 0 {
-                        Text("缓存 \(hit)%")
-                            .font(.caption2.monospacedDigit())
-                    }
-                    if !dynamicType.isAccessibilitySize { Spacer(minLength: 6) }
-                    if contextTokens != nil {
-                        Label(contextLabel, systemImage: "text.alignleft")
+    private var metricsButton: some View {
+        Button(action: onOpen) {
+            let layout = dynamicType.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(spacing: DS.Space.sm))
+            layout {
+                if hasRate {
+                    HStack(spacing: DS.Space.xs) {
+                        Circle()
+                            .fill(phaseDotColor)
+                            .frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                        Text(rateLabel)
                             .font(.caption2.weight(.medium).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
-                .foregroundStyle(DS.Color.inkTertiary)
-                .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
-                .padding(.horizontal, DS.Space.md)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+                if let hit = metrics?.cacheHitPercent, hit > 0 {
+                    Text("缓存 \(hit)%")
+                        .font(.caption2.monospacedDigit())
+                        .lineLimit(1)
+                }
+                if !dynamicType.isAccessibilitySize { Spacer(minLength: 4) }
+                if contextTokens != nil {
+                    Label(contextLabel, systemImage: "text.alignleft")
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                        .lineLimit(1)
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(accessibleSummary)
-            .accessibilityHint("查看上下文用量、缓存命中和速度明细")
+            .foregroundStyle(DS.Color.inkSecondary)
+            .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibleSummary)
+        .accessibilityHint("查看上下文用量、缓存命中和速度明细")
+    }
+
+    @ViewBuilder
+    private var jumpButton: some View {
+        if let onJumpToLatest, let jumpTitle {
+            Button(action: onJumpToLatest) {
+                HStack(spacing: 4) {
+                    if running {
+                        Circle().fill(DS.Color.statusRunning).frame(width: 5, height: 5)
+                    }
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(DS.Color.accent)
+                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                .background(DS.Color.accentSoft, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(DSPressableButtonStyle())
+            .accessibilityLabel(jumpTitle)
+            .accessibilityHint("跳到底部并继续跟随新回复")
+        }
+    }
+
+    var body: some View {
+        if hasVisibleMetrics || (jumpTitle != nil && onJumpToLatest != nil) {
+            Group {
+                if dynamicType.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if hasVisibleMetrics { metricsButton }
+                        HStack {
+                            Spacer(minLength: 0)
+                            jumpButton
+                        }
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        if hasVisibleMetrics { metricsButton }
+                        else { Spacer(minLength: 0) }
+                        jumpButton
+                    }
+                }
+            }
+            .padding(.horizontal, DS.Space.md)
+            .padding(.bottom, DS.Space.s4)
+            .background(DS.Color.canvas)
         }
     }
 }

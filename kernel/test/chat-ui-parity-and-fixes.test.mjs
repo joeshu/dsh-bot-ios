@@ -16,10 +16,10 @@ test('P1 & Message Footers: ChatView avoids corner-clipping non-bubble assistant
   assert.doesNotMatch(chatView, /Text\("你"\)/, 'redundant user header above user bubble should be removed');
   assert.match(chatView, /UserMessageFooterBar\(/, 'user bubbles must render bottom right-aligned UserMessageFooterBar');
   assert.match(chatView, /turnTelemetry:\s*msg\.id == sessionMessages\.last\?\.id/, 'latest assistant footer should pass turnTelemetry');
-  assert.match(chatView, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)[\s\S]*?jumpToLatestRow\(proxy: proxy\)\s*conversationFooterNotices/,
-    'latest navigation must reserve a row between the transcript and composer notices');
-  assert.doesNotMatch(chatView, /\.overlay\(alignment:\s*\.bottom\)\s*\{\s*jumpToLatestRow\(/,
-    'latest navigation must never cover the last paragraph or tool receipt');
+  assert.match(chatView, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*conversationFooterNotices/,
+    'latest navigation must not reserve a separate row in the reading viewport');
+  assert.match(chatView, /composerBar\([\s\S]*?jumpTitle: jumpTitle,[\s\S]*?onJumpToLatest:/,
+    'latest navigation belongs in the existing metrics row below the composer');
 });
 
 test('P2: Top nav bar is constrained to single <=44pt row and trajectory badge does not overlap icon', () => {
@@ -53,9 +53,12 @@ test('P3: Parallel tool burst card uses a concise accessible title and compact C
 test('P4 & P5: Tool header pins trailingStatus without ViewThatFits wrap; thinking header aligns cleanly with live timer', () => {
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
   const headerIdx = timeline.indexOf('private func headerRow(intent:');
-  const headerBlock = timeline.slice(headerIdx, headerIdx + 900);
+  const headerBlock = timeline.slice(headerIdx, headerIdx + 1450);
   assert.doesNotMatch(headerBlock, /ViewThatFits\(in:\s*\.horizontal\)/, 'headerRow must not fall back to left-aligned VStack orphaning chevron');
-  assert.match(headerBlock, /trailingStatus[\s\S]*\.layoutPriority\(1\)/, 'trailingStatus must stay pinned right with layoutPriority(1)');
+  assert.match(headerBlock, /if horizontalSizeClass == \.compact[\s\S]*?intentTextAndPill[\s\S]*?trailingStatus/,
+    'compact screens give the task title a full row and move status below it');
+  assert.match(headerBlock, /trailingStatus[\s\S]*\.layoutPriority\(1\)/,
+    'regular-width rows keep trailing status pinned without compressing the title');
 
   assert.match(timeline, /var startedAt: Date\? = nil/, 'ChatThinkingDisclosure must support live startedAt timer');
   assert.match(timeline, /ToolElapsedLabel\(startedAt:\s*startedAt\)/, 'streaming thinking must render live elapsed seconds');
@@ -79,7 +82,7 @@ test('P6 & Web Composer Parity: compact controls, real model name, collapsible Q
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /streamMetrics\.bytesPerSecond >= 1024/, 'sub-KiB rates (<1024 B/s) must format as B/s instead of 0.x KiB/s');
-  assert.match(streaming, /if hasVisibleMetrics \{\s*Button\(action: onOpen\)/,
+  assert.match(streaming, /if hasVisibleMetrics \{\s*metricsButton/,
     'idle telemetry with no measured data must not reserve an empty dock');
   assert.match(streaming, /if contextTokens != nil \{[\s\S]*?Label\(contextLabel, systemImage: "text.alignleft"\)/,
     'context telemetry must appear only for measured input token usage');
@@ -100,7 +103,7 @@ test('Scroll stability: initialChatAnchor preserves a single structural ScrollVi
 
 test('Latest navigation clears reading restoration and honors an explicit tap during scroll deceleration', () => {
   const scroll = read('ios/Sources/UI/ChatScrollAnchorController.swift');
-  const start = scroll.indexOf('func jumpToLatestRow(');
+  const start = scroll.indexOf('func returnToLatest(');
   const end = scroll.indexOf('func requestTailScroll(', start);
   assert.ok(start > 0 && end > start);
   const jump = scroll.slice(start, end);
@@ -199,9 +202,10 @@ test('Round 2 deep streaming optimization: row inset parity, incremental liveTai
   assert.match(host, /private static func isChronologicallyOrdered\(/, 'upsertChronologicalMessage must use O(1) tail fast path before falling back to sortSessionMessages');
 });
 
-test('IMG_1222/1223 real-device audit: 32K reasoning token budget, chronological continuation badge, smart burst subtitle, compact tool alignment, and auto-dismiss toast', () => {
+test('IMG_1222/1223 real-device audit: bounded reasoning output, chronological continuation badge, smart burst subtitle, compact tool alignment, and auto-dismiss toast', () => {
   const entry = read('kernel/runtime/dsh-ios-entry.mjs');
-  assert.match(entry, /maxTokens:\s*isFlagship \? 32768 : 16384/, 'custom reasoning/flagship models must get 32768 output token budget to avoid 61k-char reasoning cutoffs');
+  assert.match(entry, /deepSeekRequestPolicy\(\{[\s\S]*?officialEndpoint: officialDeepSeek,[\s\S]*?model,[\s\S]*?effort: dshReasoningEffort/,
+    'official and compatible DeepSeek routes must receive the selected effort and bounded output policy');
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
   const thinkingIdx = chatView.indexOf('ChatThinkingDisclosure(content: msg.reasoning');
@@ -216,21 +220,23 @@ test('IMG_1222/1223 real-device audit: 32K reasoning token budget, chronological
   const preview = cards.slice(previewStart, previewEnd);
   assert.match(preview, /guard !allCompleted else \{ return \[\] \}/,
     'successful bursts must collapse to a receipt instead of repeating every step');
-  assert.match(preview, /\$0\.id == failedID \|\| \$0\.id == runningID/,
-    'failed and active purposes must remain available in the collapsed preview');
+  assert.match(preview, /\$0\.id == failedID \|\| \$0\.id == notExecutedID \|\| \$0\.id == runningID/,
+    'failed, not-executed and active purposes must remain available in the collapsed preview');
 
   const statusStart = cards.indexOf('private var statusTint: Color');
   const statusEnd = cards.indexOf('private var compactHeaderLeading:', statusStart);
   const status = cards.slice(statusStart, statusEnd);
   assert.match(status, /stats\.failed > 0 && stats\.completed == 0[\s\S]*?statusDanger/);
-  assert.match(status, /stats\.failed > 0 \|\| stats\.cancelled > 0 \|\| stats\.unknown > 0[\s\S]*?statusWarning/,
+  assert.match(status, /stats\.failed > 0 \|\| stats\.notExecuted > 0 \|\| stats\.cancelled > 0 \|\| stats\.unknown > 0[\s\S]*?statusWarning/,
     'mixed, cancelled and unconfirmed receipts must not appear green');
   assert.match(status, /return allCompleted \? DS\.Color\.statusSuccess : \.secondary/);
 
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
   const compactIdx = timeline.indexOf('struct ChatTimelineCompactTool: View {');
   const compactSlice = timeline.slice(compactIdx, compactIdx + 1200);
-  assert.doesNotMatch(compactSlice, /ViewThatFits\(in:\s*\.horizontal\)/, 'ChatTimelineCompactTool must not break trailing status onto a misaligned second line on standard widths');
+  assert.doesNotMatch(compactSlice, /ViewThatFits\(in:\s*\.horizontal\)/, 'ChatTimelineCompactTool must not use an unstable fit fallback');
+  assert.match(timeline, /if horizontalSizeClass == \.compact && !dynamicType\.isAccessibilitySize[\s\S]*?leadingContent[\s\S]*?trailingStatus/,
+    'compact tool titles receive the full width and status moves onto a second row');
 
   const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
   assert.match(ordering, /case \.tool, \.toolBurst:\s*lastAnswerID = nil/, 'ReplyChrome must not attach final-reply footer to intermediate pre-tool narrations');

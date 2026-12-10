@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import SwiftUI
 
 /// Ephemeral, bounded presentation choices. Never stores message text or grants.
@@ -10,6 +11,8 @@ final class ChatPresentationState {
     private var expansion: [Key: Bool] = [:]
     private var durations: [Key: Int] = [:]
     private var recent: [String] = []
+    private let durationDefaultsKey = "dsbot.timeline.reasoningDurations.v1"
+    private var persistedDurationCache: [String: Int]?
     /// Fires only for programmatic out-of-row expansion (e.g. locate parent tool),
     /// never on user taps, preventing O(N) re-renders across the entire transcript.
     let programmaticExpansion = PassthroughSubject<(Key, Bool), Never>()
@@ -18,7 +21,14 @@ final class ChatPresentationState {
         expansion[Key(session: session, item: item)]
     }
     func duration(session: String, item: String) -> Int? {
-        durations[Key(session: session, item: item)]
+        let key = Key(session: session, item: item)
+        if let value = durations[key] { return value }
+        return storedDuration(session: session, item: item)
+    }
+    func rememberDuration(_ value: Int, session: String, item: String) {
+        guard value > 0, !session.isEmpty, !item.isEmpty else { return }
+        durations[Key(session: session, item: item)] = value
+        persistDuration(value, session: session, item: item)
     }
     func setExpanded(_ value: Bool, session: String, item: String, notify: Bool = false) {
         guard !session.isEmpty, !item.isEmpty else { return }
@@ -110,8 +120,33 @@ final class ChatPresentationState {
             touch(session)
             expansion[target] = value
         }
-        if let duration { durations[target] = duration }
+        if let duration { rememberDuration(duration, session: session, item: item) }
         trim(session)
+    }
+
+    private func durationStorageKey(session: String, item: String) -> String {
+        let data = Data((session + "\u{0}" + item).utf8)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func storedDuration(session: String, item: String) -> Int? {
+        let key = durationStorageKey(session: session, item: item)
+        if persistedDurationCache == nil {
+            persistedDurationCache = UserDefaults.standard.dictionary(forKey: durationDefaultsKey) as? [String: Int] ?? [:]
+        }
+        return persistedDurationCache?[key]
+    }
+
+    private func persistDuration(_ value: Int, session: String, item: String) {
+        let storageKey = durationStorageKey(session: session, item: item)
+        var values = persistedDurationCache
+            ?? (UserDefaults.standard.dictionary(forKey: durationDefaultsKey) as? [String: Int] ?? [:])
+        values[storageKey] = value
+        if values.count > 2_048 {
+            for key in values.keys.sorted().prefix(values.count - 2_048) { values.removeValue(forKey: key) }
+        }
+        persistedDurationCache = values
+        UserDefaults.standard.set(values, forKey: durationDefaultsKey)
     }
 }
 
