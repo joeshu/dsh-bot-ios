@@ -3857,7 +3857,7 @@ public final class LocalAgentHost: ObservableObject {
                                 botId: sId,
                                 turnId: tId,
                                 pythonCanceller: { botId, turnId in
-                                    _ = try? await rpc.request("python.cancel", params: ["botId": botId, "turnId": turnId], timeoutSeconds: 5)
+                                    await EmbeddedPythonRunner.shared.cancel(sessionID: botId, turnID: turnId)
                                 },
                                 terminalCanceller: { botId, turnId in
                                     await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: botId, turnID: turnId)
@@ -5138,6 +5138,8 @@ public final class LocalAgentHost: ObservableObject {
 
     private static func applyAssistantPresentation(_ fields: [String: Any], to item: inout ChatMessageItem) {
         item.retried = fields["retried"] as? Bool
+        item.fullReasoningCount = fields["fullReasoningCount"] as? Int
+        item.contentTruncated = fields["contentTruncated"] as? Bool
         guard let raw = fields["presentationOrder"] as? [[String: Any]],
               raw.count <= 96 else { return }
         let parts = raw.compactMap { field -> ChatAssistantPart? in
@@ -5537,11 +5539,12 @@ public final class LocalAgentHost: ObservableObject {
                 stateful: stateful,
                 resetState: resetState
             )
-            if let err = execution.error, !err.isEmpty {
-                let formatted = execution.output.isEmpty
-                    ? "[Python Error (exit \(execution.exitCode))]\n\(err)"
-                    : "\(execution.output)\n\n[Python Error (exit \(execution.exitCode))]\n\(err)"
-                return ["output": formatted, "error": err, "exitCode": Int(execution.exitCode)]
+            if execution.exitCode != 0 || execution.error?.isEmpty == false {
+                let failure = EmbeddedPythonRunner.ScriptFailure(exitCode: execution.exitCode,
+                    traceback: execution.error ?? "", output: execution.output)
+                let diagnostic = failure.localizedDescription
+                return ["output": diagnostic, "error": execution.error ?? diagnostic,
+                        "exitCode": Int(execution.exitCode)]
             }
             let cleanOutput = execution.output.isEmpty ? "(无输出)" : execution.output
             return ["output": cleanOutput, "exitCode": Int(execution.exitCode)]
@@ -5892,13 +5895,11 @@ public final class LocalAgentHost: ObservableObject {
                 environment: env,
                 maxOutputBytes: ARM64GuestPTYCommandRunner.backgroundOutputBytes,
                 onOutputChunk: { chunk in
-                    Task {
-                        try? await rpc.notify("job.chunk", params: [
-                            "turnId": turnId,
-                            "channel": "stdout",
-                            "chunk": chunk,
-                        ])
-                    }
+                    try? await rpc.notify("job.chunk", params: [
+                        "turnId": turnId,
+                        "channel": "stdout",
+                        "chunk": chunk,
+                    ])
                 }
             )
             let truncation = result.truncated ? "\n[输出已截断，最多显示 128 KiB]" : ""
@@ -5909,9 +5910,17 @@ public final class LocalAgentHost: ObservableObject {
                 "streamed": true,
             ]
         }
-        await rpc.registerHandler(method: "native.terminal.cancel_background") { params in
-            let sessionID = (params["sessionId"] as? String) ?? (params["botId"] as? String) ?? "main"
+        await rpc.registerHandler(method: "native.terminal.cancel_background") { [weak self] params in
+            guard let self else { throw IPCFrameError.channelClosed }
+            let botID = params["botId"] as? String ?? "main"
             let turnId = params["turnId"] as? String ?? ""
+            guard turnId.hasPrefix("termjob_") else { return ["cancelled": false] }
+            let sessionID: String
+            if let webID = params["webSessionId"] as? String, !webID.isEmpty {
+                sessionID = try await MainActor.run { try self.authorizedWebTerminalSessionID(webID) }
+            } else {
+                sessionID = botID
+            }
             await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: sessionID, turnID: turnId)
             return ["cancelled": true]
         }
@@ -6043,7 +6052,8 @@ public final class LocalAgentHost: ObservableObject {
             let requestedTerminalTimeout = (arguments["timeoutSeconds"] as? NSNumber)?.uint64Value ?? 120
             let requestedTerminalCwd = arguments["cwd"] as? String
             let requestedTerminalEnv = arguments["env"] as? [String: String]
-            let requestedPythonTimeoutMs = Int(((arguments["timeoutSeconds"] as? NSNumber)?.doubleValue ?? 45.0) * 1000.0)
+            let pythonSeconds = (arguments["timeoutSeconds"] as? NSNumber)?.doubleValue ?? 45
+            let requestedPythonTimeoutMs = pythonSeconds.isFinite ? Int(max(5, min(90, pythonSeconds)) * 1000) : 45_000
             let requestedPythonStateful = (arguments["stateful"] as? Bool) ?? true
             let requestedPythonReset = (arguments["reset"] as? Bool) ?? false
             return try await self.workspaceCapabilities.executeNativeTool(
@@ -6093,7 +6103,9 @@ public final class LocalAgentHost: ObservableObject {
                         environment: requestedTerminalEnv
                     )
                     let truncation = result.truncated ? "\n[输出已截断，最多显示 64 KiB]" : ""
-                    return "[exit \(result.exitCode)]\n\(result.output)\(truncation)"
+                    let receipt = "[exit \(result.exitCode)]\n\(result.output)\(truncation)"
+                    if result.exitCode != 0 { throw LocalCommandFailure(exitCode: result.exitCode, receipt: receipt) }
+                    return receipt
                 }
             )
         }
@@ -6105,8 +6117,9 @@ public final class LocalAgentHost: ObservableObject {
                 pythonCanceller: { botId, turnId in
                     if EmbeddedPythonRunner.isAvailable {
                         await EmbeddedPythonRunner.shared.cancel(sessionID: botId, turnID: turnId)
+                    } else {
+                        _ = try? await rpc.request("python.cancel", params: ["botId": botId, "turnId": turnId], timeoutSeconds: 5)
                     }
-                    _ = try? await rpc.request("python.cancel", params: ["botId": botId, "turnId": turnId], timeoutSeconds: 5)
                 },
                 terminalCanceller: { botId, turnId in
                     await ARM64GuestPTYCommandRunner.shared.cancel(sessionID: botId, turnID: turnId)

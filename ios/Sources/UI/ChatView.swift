@@ -2272,6 +2272,9 @@ public struct ChatView: View {
                 ChatTimelineRail(number: stepNumbers[msg.id + ":thinking"]) {
                     ChatThinkingDisclosure(content: msg.reasoning, presentationID: msg.id + ":thinking",
                                            isCurrentTurn: stepNumbers[msg.id + ":thinking"] != nil,
+                                           contentCharacterCount: msg.fullReasoningCount,
+                                           isHistoryExcerpt: msg.fullReasoningCount != nil,
+                                           onOpenHistory: { activeSheet = .history(.message(msg)) },
                                            onOpenReader: { snapshot in
                         presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
                                         sessionID: readerSession, generation: readerGeneration)
@@ -2386,7 +2389,7 @@ public struct ChatView: View {
                 )
             }
 
-            if msg.historyPreview == true {
+            if msg.historyPreview == true && (msg.contentTruncated != false || msg.reasoning.isEmpty || isUser) {
                 let reasoningOnlyPreview = msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !msg.reasoning.isEmpty
                 Button {
                     activeSheet = .history(.message(msg))
@@ -2493,6 +2496,9 @@ public struct ChatView: View {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
                             ChatThinkingDisclosure(content: part.value, presentationID: part.id,
                                                    isCurrentTurn: stepNumbers[part.id] != nil,
+                                                   contentCharacterCount: part.value == message.reasoning ? message.fullReasoningCount : nil,
+                                                   isHistoryExcerpt: message.fullReasoningCount != nil,
+                                                   onOpenHistory: { activeSheet = .history(.message(message)) },
                                                    onOpenReader: { snapshot in
                                 presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
                                                 sessionID: readerSession, generation: readerGeneration)

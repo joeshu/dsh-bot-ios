@@ -189,6 +189,27 @@ public enum ARM64GuestPTYCommandPolicy {
     }
 }
 
+/// Cancel can arrive before the corresponding RPC starts, or between sibling
+/// calls. Keep a bounded history per actor without depending on wall-clock time.
+struct RecentTurnCancellations<Key: Hashable> {
+    private var deadlines: [Key: ContinuousClock.Instant] = [:]
+
+    func contains(_ key: Key) -> Bool {
+        guard let expiry = deadlines[key] else { return false }
+        return expiry > ContinuousClock().now
+    }
+
+    mutating func insert(_ key: Key) {
+        let now = ContinuousClock().now
+        deadlines[key] = now.advanced(by: .seconds(600))
+        guard deadlines.count > 1024 else { return }
+        deadlines = deadlines.filter { $0.value > now }
+        if deadlines.count > 1024, let oldest = deadlines.min(by: { $0.value < $1.value }) {
+            deadlines.removeValue(forKey: oldest.key)
+        }
+    }
+}
+
 /// Runs Bot commands through a fresh, owner-scoped Linux PTY and tears down the
 /// entire guest UID process tree on completion, cancellation, or timeout.
 public actor ARM64GuestPTYCommandRunner {
@@ -211,7 +232,7 @@ public actor ARM64GuestPTYCommandRunner {
 
     private let runtime: any LinuxPTYRuntime
     private var activeOwners: [TurnKey: Set<ARM64GuestPTYOwner>] = [:]
-    private var cancelledTurns: Set<TurnKey> = []
+    private var cancelledTurns = RecentTurnCancellations<TurnKey>()
 
     public init(runtime: any LinuxPTYRuntime = LinuxPTYRuntimeRegistry.shared) {
         self.runtime = runtime
@@ -226,7 +247,7 @@ public actor ARM64GuestPTYCommandRunner {
         cwd: String? = nil,
         environment: [String: String]? = nil,
         maxOutputBytes overrideMaxBytes: Int? = nil,
-        onOutputChunk: (@Sendable (String) -> Void)? = nil
+        onOutputChunk: (@Sendable (String) async -> Void)? = nil
     ) async throws -> ARM64GuestPTYCommandResult {
         let cap: UInt64 = allowBackgroundTimeout ? Self.maxBackgroundTimeoutSeconds : Self.maxAllowedTimeoutSeconds
         let effectiveTimeoutSeconds = min(max(5, timeoutSeconds), cap)
@@ -243,11 +264,10 @@ public actor ARM64GuestPTYCommandRunner {
             activeOwners[key]?.remove(owner)
             if activeOwners[key]?.isEmpty == true {
                 activeOwners.removeValue(forKey: key)
-                cancelledTurns.remove(key)
             }
         }
 
-        guard !cancelledTurns.contains(key) else { throw CancellationError() }
+        guard !Task.isCancelled, !cancelledTurns.contains(key) else { throw CancellationError() }
         let ptyOpenTimeout = max(120, effectiveTimeoutSeconds + 15)
         let stream: AsyncThrowingStream<ARM64GuestPTYEvent, Error>
         do {
@@ -259,6 +279,7 @@ public actor ARM64GuestPTYCommandRunner {
             }()
             if isLimitError {
                 await ARM64GuestPTYAgentSessions.shared.pruneIdleSessions(forceAll: false)
+                guard !Task.isCancelled, !cancelledTurns.contains(key) else { throw CancellationError() }
                 do {
                     stream = try await runtime.openPTY(owner: owner, rows: 24, columns: 80, timeoutSeconds: ptyOpenTimeout)
                 } catch {
@@ -268,7 +289,7 @@ public actor ARM64GuestPTYCommandRunner {
                 throw error
             }
         }
-        guard !cancelledTurns.contains(key) else {
+        guard !Task.isCancelled, !cancelledTurns.contains(key) else {
             await runtime.closePTY(owner: owner)
             throw CancellationError()
         }
@@ -319,7 +340,7 @@ public actor ARM64GuestPTYCommandRunner {
                     }
                     let first = try await group.next() ?? .timeout
                     group.cancelAll()
-                    if Task.isCancelled {
+                    if Task.isCancelled || cancelledTurns.contains(key) {
                         try? await runtime.sendInput(Data([0x03, 0x04]), owner: owner)
                         await runtime.closePTY(owner: owner)
                         throw CancellationError()
@@ -347,6 +368,7 @@ public actor ARM64GuestPTYCommandRunner {
     }
 
     public func cancel(sessionID: String, turnID: String) async {
+        guard !sessionID.isEmpty, !turnID.isEmpty else { return }
         let key = TurnKey(sessionID: sessionID, turnID: turnID)
         cancelledTurns.insert(key)
         let owners = activeOwners[key] ?? []
@@ -397,9 +419,16 @@ public actor ARM64GuestPTYCommandRunner {
         maxBytes: Int,
         beginMarker: String,
         endMarkerPrefix: String,
-        onOutputChunk: (@Sendable (String) -> Void)?
+        onOutputChunk: (@Sendable (String) async -> Void)?
     ) async throws -> ARM64GuestPTYCommandResult {
         var bytes = Data()
+        // Only publish command output. Keep the final newline pending because
+        // the wrapper emits one immediately before its exit marker.
+        var streamStart: Int?
+        var streamCursor = 0
+        var scanOffset = 0
+        let startToken = Data(beginMarker.utf8)
+        let endToken = Data(endMarkerPrefix.utf8)
         var truncated = false
         var iterator = stream.makeAsyncIterator()
         while let event = try await iterator.next() {
@@ -410,10 +439,33 @@ public actor ARM64GuestPTYCommandRunner {
                 if chunk.count > remaining { truncated = true }
                 if remaining > 0 {
                     let slice = chunk.prefix(remaining)
+                    let base = bytes.count
                     bytes.append(contentsOf: slice)
-                    if let onOutputChunk, !slice.isEmpty {
-                        let text = String(decoding: slice, as: UTF8.self)
-                        if !text.isEmpty { onOutputChunk(text) }
+                    if let onOutputChunk, let newline = slice.lastIndex(of: 10) {
+                        let lastNewline = base + (newline - slice.startIndex)
+                        if streamStart == nil {
+                            // Match a whole marker line, never the echoed printf command.
+                            while scanOffset <= lastNewline, let lf = bytes[scanOffset...].firstIndex(of: 10) {
+                                let lineEnd = lf > scanOffset && bytes[lf - 1] == 13 ? lf - 1 : lf
+                                let match = bytes[scanOffset..<lineEnd] == startToken
+                                scanOffset = lf + 1
+                                if match {
+                                    streamStart = scanOffset
+                                    streamCursor = scanOffset
+                                    break
+                                }
+                            }
+                        }
+                        if streamStart != nil, lastNewline >= streamCursor {
+                            let lf = lastNewline
+                            let end = lf > streamCursor && bytes[lf - 1] == 13 ? lf - 1 : lf
+                            if end > streamCursor && bytes[streamCursor..<end].range(of: endToken) == nil {
+                                let text = String(decoding: bytes[streamCursor..<end], as: UTF8.self)
+                                    .replacingOccurrences(of: "\r\n", with: "\n")
+                                streamCursor = end
+                                await onOutputChunk(text)
+                            }
+                        }
                     }
                 }
             case .exited(let status):
@@ -424,6 +476,13 @@ public actor ARM64GuestPTYCommandRunner {
                     endMarkerPrefix: endMarkerPrefix,
                     fallbackExitCode: status
                 )
+                if let onOutputChunk, let streamStart, streamCursor > streamStart {
+                    let sent = String(decoding: bytes[streamStart..<streamCursor], as: UTF8.self)
+                        .replacingOccurrences(of: "\r\n", with: "\n")
+                    if cleaned.output.utf8.starts(with: sent.utf8), cleaned.output.utf8.count > sent.utf8.count {
+                        await onOutputChunk(String(decoding: cleaned.output.utf8.dropFirst(sent.utf8.count), as: UTF8.self))
+                    }
+                }
                 return ARM64GuestPTYCommandResult(
                     output: cleaned.output,
                     exitCode: cleaned.exitCode,
@@ -454,7 +513,47 @@ public actor ARM64GuestPTYAgentSessions {
         let owner: ARM64GuestPTYOwner
         let createdAt: Date
         var lastUsedAt: Date
-        var buffer: String = ""
+        // PTY reads may split UTF-8 scalars. Keep bytes until a consumer drains them.
+        var buffer = Data()
+        var revision: UInt64 = 0
+        var clipped = false
+
+        func append(_ bytes: Data) {
+            guard !bytes.isEmpty else { return }
+            buffer.append(bytes)
+            revision &+= 1
+            // Allow a little slack so a busy shell does not copy the entire tail per write.
+            if buffer.count > 272 * 1024 {
+                buffer = Data(buffer.suffix(256 * 1024))
+                while let first = buffer.first, first & 0xC0 == 0x80 { buffer.removeFirst() }
+                clipped = true
+            }
+        }
+
+        func display(_ bytes: Data) -> String {
+            let text = String(decoding: bytes, as: UTF8.self)
+            let limit = 64 * 1024
+            let tail = text.suffix(limit)
+            if clipped || tail.startIndex != text.startIndex {
+                return "[较早的终端输出已截断]\n" + String(tail)
+            }
+            return text
+        }
+
+        func drain() -> String {
+            var end = buffer.endIndex
+            if alive && !buffer.isEmpty {
+                var i = end - 1
+                while i > buffer.startIndex && end - i < 4 && buffer[i] & 0xC0 == 0x80 { i -= 1 }
+                let lead = buffer[i]
+                let width = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC2 ? 2 : 1
+                if end - i < width { end = i }
+            }
+            let output = display(buffer[..<end])
+            buffer = Data(buffer[end...])
+            clipped = false
+            return output
+        }
         var alive: Bool = true
         var exitStatus: Int32?
         var readerTask: Task<Void, Never>?
@@ -473,7 +572,6 @@ public actor ARM64GuestPTYAgentSessions {
 
     private let runtime: any LinuxPTYRuntime
     private let maxSessions = 4
-    private let maxBufferChars = 64 * 1024
     private let idleTimeoutSeconds: TimeInterval = 600
     private var sessions: [String: ManagedSession] = [:]
     private var openingCount = 0
@@ -482,7 +580,7 @@ public actor ARM64GuestPTYAgentSessions {
         let sessionID: String
         let turnID: String
     }
-    private var cancelledTurns: [TurnKey: Date] = [:]
+    private var cancelledTurns = RecentTurnCancellations<TurnKey>()
 
     public init(runtime: any LinuxPTYRuntime = LinuxPTYRuntimeRegistry.shared) {
         self.runtime = runtime
@@ -499,8 +597,7 @@ public actor ARM64GuestPTYAgentSessions {
             throw ARM64GuestPTYProtocolError.invalidOwner
         }
         let key = turnID.isEmpty ? nil : TurnKey(sessionID: sessionID, turnID: turnID)
-        pruneCancelledTurns()
-        if let key, cancelledTurns[key] != nil { throw CancellationError() }
+        if let key, cancelledTurns.contains(key) { throw CancellationError() }
         guard sessions.count + openingCount < maxSessions else {
             throw ARM64GuestPTYProtocolError.sessionLimitReached
         }
@@ -521,7 +618,7 @@ public actor ARM64GuestPTYAgentSessions {
             }
         }
         let stream = try await runtime.openPTY(owner: owner, rows: 24, columns: 100, timeoutSeconds: 60)
-        if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false) {
+        if Task.isCancelled || (key.map { cancelledTurns.contains($0) } ?? false) {
             await runtime.closePTY(owner: owner)
             throw CancellationError()
         }
@@ -553,14 +650,15 @@ public actor ARM64GuestPTYAgentSessions {
             let becameReady = await waitForSentinel(
                 terminalID: terminalID, sentinel: "\n\(readyToken)\n", timeoutSeconds: 15
             )
-            if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false) {
+            if Task.isCancelled || (key.map { cancelledTurns.contains($0) } ?? false) {
                 await closeManaged(terminalID: terminalID)
                 throw CancellationError()
             }
             guard becameReady, managed.alive, sessions[terminalID] === managed else {
                 throw ARM64GuestPTYProtocolError.guestRejected("Terminal failed to become ready.")
             }
-            managed.buffer = ""
+            managed.buffer = Data()
+            managed.clipped = false
             managed.lastUsedAt = Date()
             managed.busy = false
             managed.activeTurnID = nil
@@ -587,8 +685,7 @@ public actor ARM64GuestPTYAgentSessions {
         }
         let command = try ARM64GuestPTYCommandPolicy.validate(rawCommand)
         let key = TurnKey(sessionID: sessionID, turnID: turnID)
-        pruneCancelledTurns()
-        if !turnID.isEmpty, cancelledTurns[key] != nil { throw CancellationError() }
+        if !turnID.isEmpty, cancelledTurns.contains(key) { throw CancellationError() }
         let boundedTimeout = min(max(3, timeoutSeconds), 180)
         session.busy = true
         session.activeTurnID = turnID.isEmpty ? nil : turnID
@@ -598,7 +695,9 @@ public actor ARM64GuestPTYAgentSessions {
         }
         session.lastUsedAt = Date()
         let pendingOutput = session.buffer
-        session.buffer = ""
+        let pendingClipped = session.clipped
+        session.buffer = Data()
+        session.clipped = false
         let marker = "DSBOT_DONE_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let payload = "\u{15}{\n\(command)\n} </dev/null\n__dsbot_rc=$?\nprintf '\\n%s:%d\\n' '\(marker)' \"$__dsbot_rc\"\n"
         do {
@@ -608,28 +707,50 @@ public actor ARM64GuestPTYAgentSessions {
             throw error
         }
 
-        let deadline = Date().addingTimeInterval(TimeInterval(boundedTimeout))
-        while Date() < deadline && !Task.isCancelled {
-            guard sessions[terminalID] === session, session.alive else {
-                if cancelledTurns[key] != nil { throw CancellationError() }
-                throw ARM64GuestPTYProtocolError.guestRejected("Terminal exited before the command completed.")
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(Int64(boundedTimeout)))
+        let markerBytes = Data((marker + ":").utf8)
+        var scanned: UInt64?
+        while clock.now < deadline && !Task.isCancelled {
+            guard sessions[terminalID] === session else {
+                if cancelledTurns.contains(key) { throw CancellationError() }
+                throw ARM64GuestPTYProtocolError.sessionNotOpen
             }
-            let normalized = session.buffer.replacingOccurrences(of: "\r\n", with: "\n")
-            if let markerRange = normalized.range(of: "\(marker):"),
-               let lineEnd = normalized[markerRange.upperBound...].firstIndex(of: "\n") {
-                let code = normalized[markerRange.upperBound..<lineEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+            // The last output and exit event can both arrive between reads.
+            if scanned == session.revision && session.alive {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                continue
+            }
+            scanned = session.revision
+            if let markerRange = session.buffer.range(of: markerBytes, options: .backwards),
+               let lineEnd = session.buffer[markerRange.upperBound...].firstIndex(of: 10) {
+                let code = String(decoding: session.buffer[markerRange.upperBound..<lineEnd], as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let exitCode = Int32(code) else {
                     await closeManaged(terminalID: terminalID)
                     throw ARM64GuestPTYProtocolError.guestRejected("Terminal returned an invalid exit status.")
                 }
-                let output = String(normalized[..<markerRange.lowerBound]).trimmingCharacters(in: .newlines)
-                session.buffer = pendingOutput + String(normalized[normalized.index(after: lineEnd)...])
+                let output = session.display(session.buffer[..<markerRange.lowerBound])
+                    .replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .newlines)
+                let remainder = Data(session.buffer[(lineEnd + 1)...])
+                session.buffer = pendingOutput
+                session.clipped = pendingClipped
+                session.append(remainder)
                 session.lastUsedAt = Date()
                 return (output: output, exitCode: exitCode, timedOut: false)
             }
+            if !session.alive {
+                let status = session.exitStatus.map { String($0) } ?? "未知"
+                let tail = String(session.drain().suffix(1024))
+                throw ARM64GuestPTYProtocolError.guestRejected("终端已退出（状态 \(status)），未收到完整命令结果。\n\(tail)")
+            }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        let output = pendingOutput + session.buffer
+        let current = session.buffer
+        session.buffer = pendingOutput
+        session.clipped = pendingClipped || session.clipped
+        session.append(current)
+        let output = session.display(session.buffer)
         await closeManaged(terminalID: terminalID)
         if Task.isCancelled { throw CancellationError() }
         return (output: output, exitCode: -1, timedOut: true)
@@ -637,23 +758,13 @@ public actor ARM64GuestPTYAgentSessions {
 
     public func cancel(sessionID: String, turnID: String) async {
         guard !sessionID.isEmpty, !turnID.isEmpty else { return }
-        pruneCancelledTurns()
         let key = TurnKey(sessionID: sessionID, turnID: turnID)
-        cancelledTurns[key] = Date()
+        cancelledTurns.insert(key)
         if let owners = openingOwners[key] {
             for owner in owners { await runtime.closePTY(owner: owner) }
         }
         let ids = sessions.values.filter { $0.sessionID == sessionID && $0.activeTurnID == turnID }.map(\.terminalID)
         for id in ids { await closeManaged(terminalID: id) }
-    }
-
-    private func pruneCancelledTurns() {
-        let now = Date()
-        cancelledTurns = cancelledTurns.filter { now.timeIntervalSince($0.value) < 600 }
-        if cancelledTurns.count >= 1024,
-           let oldest = cancelledTurns.min(by: { $0.value < $1.value })?.key {
-            cancelledTurns.removeValue(forKey: oldest)
-        }
     }
 
     public func send(
@@ -668,8 +779,7 @@ public actor ARM64GuestPTYAgentSessions {
             throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is inactive or busy.")
         }
         let key = turnID.isEmpty ? nil : TurnKey(sessionID: sessionID, turnID: turnID)
-        pruneCancelledTurns()
-        if let key, cancelledTurns[key] != nil { throw CancellationError() }
+        if let key, cancelledTurns.contains(key) { throw CancellationError() }
         session.busy = true
         session.activeTurnID = turnID.isEmpty ? nil : turnID
         defer {
@@ -683,13 +793,19 @@ public actor ARM64GuestPTYAgentSessions {
         try await runtime.sendInput(Data(input.utf8), owner: session.owner)
         let clampedWait = max(50, min(waitMilliseconds, 10_000))
         try? await Task.sleep(nanoseconds: UInt64(clampedWait) * 1_000_000)
-        if Task.isCancelled || (key.map { cancelledTurns[$0] != nil } ?? false)
-            || sessions[terminalID] !== session || !session.alive {
+        if Task.isCancelled || (key.map { cancelledTurns.contains($0) } ?? false)
+            || sessions[terminalID] !== session {
             throw CancellationError()
         }
-        let out = session.buffer
-        session.buffer = ""
+        let out = session.drain()
         session.lastUsedAt = Date()
+        if !session.alive {
+            let status = session.exitStatus.map { String($0) } ?? "未知"
+            if session.exitStatus != 0 {
+                throw ARM64GuestPTYProtocolError.guestRejected("终端已退出（状态 \(status)）。\n\(out)")
+            }
+            return out + "\n[终端已退出]"
+        }
         return out
     }
 
@@ -698,8 +814,7 @@ public actor ARM64GuestPTYAgentSessions {
         guard !session.busy else {
             throw ARM64GuestPTYProtocolError.guestRejected("Terminal session is busy.")
         }
-        let out = session.buffer
-        session.buffer = ""
+        let out = session.drain()
         session.lastUsedAt = Date()
         return (out, session.alive)
     }
@@ -751,7 +866,7 @@ public actor ARM64GuestPTYAgentSessions {
     public func pruneIdleSessions(forceAll: Bool) async {
         let now = Date()
         let toClose = sessions.values.filter { session in
-            forceAll || !session.alive || (!session.busy && now.timeIntervalSince(session.lastUsedAt) > idleTimeoutSeconds)
+            forceAll || (!session.busy && (!session.alive || now.timeIntervalSince(session.lastUsedAt) > idleTimeoutSeconds))
         }.map(\.terminalID)
         for id in toClose {
             await closeManaged(terminalID: id)
@@ -769,11 +884,7 @@ public actor ARM64GuestPTYAgentSessions {
         guard let session = sessions[terminalID] else { return }
         switch event {
         case .output(let data):
-            let text = String(decoding: data, as: UTF8.self)
-            session.buffer.append(text)
-            if session.buffer.count > maxBufferChars {
-                session.buffer = String(session.buffer.suffix(maxBufferChars))
-            }
+            session.append(data)
         case .exited(let status):
             session.alive = false
             session.exitStatus = status
@@ -783,15 +894,22 @@ public actor ARM64GuestPTYAgentSessions {
     private func markExited(terminalID: String, status: Int32) {
         guard let session = sessions[terminalID] else { return }
         session.alive = false
-        session.exitStatus = status
+        if session.exitStatus == nil { session.exitStatus = status }
     }
 
     private func waitForSentinel(terminalID: String, sentinel: String, timeoutSeconds: UInt64) async -> Bool {
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
-        while Date() < deadline && !Task.isCancelled {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(Int64(timeoutSeconds)))
+        let token = Data(sentinel.utf8)
+        let crlfToken = Data(sentinel.replacingOccurrences(of: "\n", with: "\r\n").utf8)
+        var scanned: UInt64?
+        while clock.now < deadline && !Task.isCancelled {
             guard let session = sessions[terminalID] else { return false }
-            if session.buffer.replacingOccurrences(of: "\r\n", with: "\n").contains(sentinel) {
-                return true
+            if scanned != session.revision {
+                scanned = session.revision
+                if session.buffer.range(of: token) != nil || session.buffer.range(of: crlfToken) != nil {
+                    return true
+                }
             }
             if !session.alive { return false }
             try? await Task.sleep(nanoseconds: 50_000_000)

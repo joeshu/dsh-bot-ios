@@ -422,6 +422,7 @@ function apply(context) {
       turnId: bridgeCtx.turnId,
       isGroup: bridgeCtx.isGroup,
     }, rpcTimeoutMs, exec.signal)
+    if (result.isError) throw new Error(result.output || 'Native tool execution failed')
     return { output: String(result.output ?? '') }
   }
   const output = { type: 'object', properties: { output: { type: 'string' } }, additionalProperties: false }
@@ -515,7 +516,8 @@ function apply(context) {
         cwd: { type: 'string', description: 'Optional working directory relative to /workspace (e.g. "project/src").' },
         env: { type: 'json', description: 'Optional map of custom environment variables (e.g. {"DEBUG":"1"}).' },
       },
-      timeoutMs: 210_000,
+      // Allow the native approval wait in addition to command execution.
+      timeoutMs: 270_000,
       execute: (args, exec) => bridge('terminal_exec', args, exec),
     }),
     defineTool({
@@ -550,7 +552,10 @@ function apply(context) {
         const mutating = action === 'open' || action === 'exec' || action === 'send' || action === 'apk_install'
         const approvalService = getOptionalService(context, 'approval')
         const needsApproval = mutating && bridgeCtx.permissionMode !== 'autoReview'
-        if (needsApproval && approvalService && typeof approvalService.request === 'function') {
+        if (needsApproval && typeof approvalService?.request !== 'function') {
+          throw new Error('终端审批服务不可用，操作未执行。')
+        }
+        if (needsApproval) {
           const detail = action === 'exec'
             ? String(args?.command ?? '')
             : (action === 'send'
@@ -573,8 +578,10 @@ function apply(context) {
         const executionTurnId = ['open', 'exec', 'send'].includes(action) && bridgeCtx.surface === 'web'
           ? `${bridgeCtx.turnId}_${randomUUID()}`
           : bridgeCtx.turnId
+        let cancellationSent = false
         const cancelExecution = () => {
-          if (!['open', 'exec', 'send'].includes(action)) return
+          if (cancellationSent || !['open', 'exec', 'send'].includes(action)) return
+          cancellationSent = true
           void rpc.request('native.terminal.session.cancel', {
             botId: bridgeCtx.botId,
             webSessionId: bridgeCtx.webSessionId,
@@ -591,10 +598,14 @@ function apply(context) {
             webSessionId: bridgeCtx.webSessionId,
             turnId: executionTurnId,
           }, 190_000, exec.signal)
+        } catch (error) {
+          if (exec.signal?.aborted || error?.message?.startsWith('IPC request timeout')) cancelExecution()
+          throw error
         } finally {
           exec.signal?.removeEventListener('abort', cancelExecution)
         }
         if (action === 'open') {
+          if (!res?.terminalId) throw new Error('iSH 没有返回终端会话 ID。')
           return { output: `已开启持久化 Alpine 终端会话：${res?.terminalId ?? ''}\n提示：后续调用传入 terminalId="${res?.terminalId ?? ''}" 即可在同一会话中执行命令或发送输入。` }
         }
         if (action === 'exec') {
@@ -604,6 +615,9 @@ function apply(context) {
           const receipt = `[exit ${res.exitCode}]\n${output}`
           if (res.exitCode !== 0) throw new Error(receipt)
           return { output: receipt }
+        }
+        if (action === 'read' && res?.alive === false) {
+          return { output: String(res.output ?? '') + '\n[终端已退出，请重新打开会话]' }
         }
         if (action === 'list') {
           return { output: JSON.stringify(res?.sessions ?? [], null, 2) }

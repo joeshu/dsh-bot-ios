@@ -51,9 +51,22 @@ function createTerminalBackgroundJob(job, { command, timeoutSeconds, cwd, env, b
   const jobTurnId = `termjob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   const ac = new AbortController()
   let receivedChunks = false
+  let finished = false
+  let cancellationSent = false
+  const cancelNative = () => {
+    if (finished || cancellationSent) return
+    cancellationSent = true
+    activeChunkSinks.delete(jobTurnId)
+    void rpc.request('native.terminal.cancel_background', {
+      botId: bridgeCtx.botId,
+      sessionId: bridgeCtx.webSessionId ?? bridgeCtx.botId,
+      webSessionId: bridgeCtx.webSessionId,
+      turnId: jobTurnId,
+    }, 5_000).catch(() => {})
+  }
   activeChunkSinks.set(jobTurnId, (chunk, channel) => {
-    receivedChunks = true
     job.append(chunk, { channel })
+    receivedChunks = true
   })
   job.updateProgress(`Alpine ARM64 后台终端执行中（超时上限 ${timeoutSeconds}s）`)
 
@@ -68,11 +81,14 @@ function createTerminalBackgroundJob(job, { command, timeoutSeconds, cwd, env, b
     turnId: jobTurnId,
     timeoutSeconds,
   }, (timeoutSeconds + 20) * 1_000, ac.signal).then((res) => {
-    const exitCode = Number.isInteger(res?.exitCode) ? res.exitCode : 0
+    if (ac.signal.aborted) return { status: 'killed', detail: 'Terminal job cancelled.' }
+    const exitCode = res?.exitCode
     if (!receivedChunks) {
       const text = String(res?.output ?? '')
       if (text) job.append(text, { channel: 'stdout' })
-    } else {
+    }
+    if (!Number.isInteger(exitCode)) throw new Error('iSH 未返回退出码，无法确认后台命令结果。')
+    if (receivedChunks) {
       job.append(`\n[exit ${exitCode}]${res?.truncated ? '\n[输出已截断，最多显示 128 KiB]' : ''}`, { channel: 'stdout' })
     }
     return {
@@ -82,21 +98,19 @@ function createTerminalBackgroundJob(job, { command, timeoutSeconds, cwd, env, b
   }).catch((error) => {
     if (ac.signal.aborted) return { status: 'killed', detail: 'Terminal job cancelled.' }
     const msg = error?.message ?? String(error)
+    if (msg.startsWith('IPC request timeout')) cancelNative()
     job.append(msg, { channel: 'stderr' })
     return { status: 'failed', detail: msg }
   }).finally(() => {
+    finished = true
     activeChunkSinks.delete(jobTurnId)
   })
 
   return {
     cancel() {
+      if (finished || ac.signal.aborted) return
       ac.abort()
-      activeChunkSinks.delete(jobTurnId)
-      void rpc.request('native.terminal.cancel_background', {
-        botId: bridgeCtx.botId,
-        sessionId: bridgeCtx.webSessionId ?? bridgeCtx.botId,
-        turnId: jobTurnId,
-      }, 5_000).catch(() => {})
+      cancelNative()
     },
     done,
   }

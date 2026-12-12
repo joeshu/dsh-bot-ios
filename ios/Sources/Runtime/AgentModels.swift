@@ -625,6 +625,8 @@ public struct ChatMessageItem: Identifiable, Codable, Equatable, Sendable {
     public var sequence: Int?
     var checkpointTurn: Int?
     var historyPreview: Bool?
+    var fullReasoningCount: Int?
+    var contentTruncated: Bool?
     var presentationOrder: [ChatAssistantPart]?
     var retried: Bool?
     var transcript: [ProviderMessage]?

@@ -66,6 +66,14 @@ export function clipChatPresentationOrder(order, textLength, thinkingLength, tex
   return result
 }
 
+export function previewCounts(row, content, reasoning) {
+  if (reasoning === row.reasoning) return {}
+  // Count Unicode scalars without materializing an array of a long thought.
+  let fullReasoningCount = 0
+  for (const _ of row.reasoning) fullReasoningCount++
+  return { fullReasoningCount, contentTruncated: content !== row.content }
+}
+
 export function projectChatCompletion(rows, { includeAggregate = true } = {}) {
   const used = rows.reduce((n, row) => n + row.content.length + row.reasoning.length, 0)
   if (used <= CHAT_DONE_TEXT_LIMIT && rows.length <= CHAT_DONE_ROWS) {
@@ -86,7 +94,7 @@ export function projectChatCompletion(rows, { includeAggregate = true } = {}) {
     const reasoning = safeTextPrefix(row.reasoning, remaining)
     remaining -= reasoning.length
     previews.push({
-      ...row, content, reasoning,
+      ...row, content, reasoning, ...previewCounts(row, content, reasoning),
       ...(row.presentationOrder ? { presentationOrder: clipChatPresentationOrder(row.presentationOrder, content.length, reasoning.length) } : {}),
       truncated: content.length !== row.content.length || reasoning.length !== row.reasoning.length,
     })
@@ -98,35 +106,55 @@ export function projectChatCompletion(rows, { includeAggregate = true } = {}) {
  * Incremental streaming frame decoder resilient to arbitrary TCP/IPC chunk boundaries.
  */
 export class FrameDecoder {
-  #buffer = Buffer.alloc(0)
+  #header = Buffer.alloc(4)
+  #headerBytes = 0
+  #length = 0
+  #payload
+  #received = 0
 
-  /**
-   * Push an incoming byte chunk and return zero or more decoded JSON objects.
-   * @param {Uint8Array | Buffer} chunk
-   * @returns {object[]}
-   */
+  // Decode contiguous frames in place. A fragmented payload is copied once,
+  // without repeatedly concatenating all previously received chunks.
   push(chunk) {
     const incoming = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    this.#buffer = this.#buffer.length === 0 ? incoming : Buffer.concat([this.#buffer, incoming])
     const messages = []
-
-    while (this.#buffer.length >= 4) {
-      const length = this.#buffer.readUInt32BE(0)
-      if (length === 0 || length > MAX_FRAME_BYTES) {
-        this.#buffer = Buffer.alloc(0)
-        throw new RangeError(`Invalid IPC frame length: ${length}`)
+    let offset = 0
+    while (offset < incoming.length) {
+      if (this.#headerBytes < 4) {
+        const count = Math.min(4 - this.#headerBytes, incoming.length - offset)
+        incoming.copy(this.#header, this.#headerBytes, offset, offset + count)
+        offset += count
+        this.#headerBytes += count
+        if (this.#headerBytes < 4) break
+        const length = this.#header.readUInt32BE(0)
+        if (!length || length > MAX_FRAME_BYTES) {
+          this.#headerBytes = 0
+          throw new RangeError(`Invalid IPC frame length: ${length}`)
+        }
+        this.#length = length
       }
-      if (this.#buffer.length < 4 + length) break
-      const slice = this.#buffer.subarray(4, 4 + length)
-      this.#buffer = this.#buffer.subarray(4 + length)
-      messages.push(JSON.parse(slice.toString('utf8')))
+      const count = Math.min(this.#length - this.#received, incoming.length - offset)
+      if (!count) break
+      let payload
+      if (count === this.#length) {
+        payload = incoming.subarray(offset, offset + count)
+        offset += count
+      } else {
+        this.#payload ??= Buffer.allocUnsafe(this.#length)
+        incoming.copy(this.#payload, this.#received, offset, offset + count)
+        offset += count
+        this.#received += count
+        if (this.#received < this.#length) break
+        payload = this.#payload
+      }
+      this.#payload = undefined
+      this.#received = this.#headerBytes = 0
+      messages.push(JSON.parse(payload.toString('utf8')))
     }
-
     return messages
   }
 
   get pendingBytes() {
-    return this.#buffer.length
+    return this.#headerBytes + this.#received
   }
 }
 
@@ -222,6 +250,7 @@ export class IPCRpcEndpoint {
   close(reason = new Error('IPC endpoint closed')) {
     if (this.#closed) return
     this.#closed = true
+    this.#decoder = new FrameDecoder()
     for (const { reject, timer, signal, abort } of this.#pending.values()) {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
@@ -231,10 +260,12 @@ export class IPCRpcEndpoint {
   }
 
   #send(message) {
+    // A shutdown handler may close the endpoint before returning its final reply.
     this.#transport.write(encodeFrame(message))
   }
 
   #onData(chunk) {
+    if (this.#closed) return
     let frames
     try {
       frames = this.#decoder.push(chunk)
@@ -243,7 +274,12 @@ export class IPCRpcEndpoint {
       return
     }
     for (const msg of frames) {
-      void this.#dispatch(msg)
+      if (this.#closed) break
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        this.close(new Error('Invalid IPC message object'))
+        return
+      }
+      void this.#dispatch(msg).catch(error => this.close(error))
     }
   }
 

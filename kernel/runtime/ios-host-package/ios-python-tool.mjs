@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { iosHost } from './index.mjs'
@@ -26,7 +27,7 @@ function resolveFilesDir() {
 export function mountIOSPythonTool(ctx) {
   const remove = ctx.tools.register(defineTool({
     name: 'python_exec',
-    description: 'Run in-process native CPython 3.15 (Route C) on iOS with working directory set to the host `files/` folder (`os.getcwd()` / `os.environ["WORKSPACE"]`; note: `/workspace` is iSH-only, not Python). Pre-installs pure-Python `dsbot_toolkit` (`import dsbot_toolkit as dt` for `dt.http_request` — returns a `dict` with `r["status"]`/`r["body"]`/`r["headers"]`/`r["ok"]`, NOT a Response object — plus `dt.dns_resolve`, `dt.tcp_probe`, `dt.resolve_path`, `dt.local_time`). Supports persistent pure-Python `site-packages` (`python_pkg`), AST final-expression auto-printing, stateful session REPL (`stateful=true` default, `reset=true` to clear), and outbound HTTP/HTTPS with certificate verification enabled in the toolkit. A certificate error is not proof of a proxy or an outage. Note: executes inside the iOS app sandbox (not restricted by DSH file-tool workspace fences).',
+    description: 'Run in-process native CPython 3.15 (Route C) on iOS with working directory set to the host `files/` folder (`os.getcwd()` / `os.environ["WORKSPACE"]`; note: `/workspace` is iSH-only, not Python). Use tempfile.TemporaryDirectory() for scratch space. Never hardcode /tmp on iOS. Use dt.resolve_path(guest_path), dt.ish_path(host_path), and with dt.scratch_dir() as tmp: for disposable files. Pre-installs pure-Python `dsbot_toolkit` (`import dsbot_toolkit as dt` for `dt.http_request` — returns a `dict` with `r["status"]`/`r["body"]`/`r["headers"]`/`r["ok"]`, NOT a Response object — plus `dt.dns_resolve`, `dt.tcp_probe`, `dt.resolve_path`, `dt.local_time`). Supports persistent pure-Python `site-packages` (`python_pkg`), AST final-expression auto-printing, stateful session REPL (`stateful=true` default, `reset=true` to clear), and outbound HTTP/HTTPS with certificate verification enabled in the toolkit. A certificate error is not proof of a proxy or an outage. Note: executes inside the iOS app sandbox (not restricted by DSH file-tool workspace fences).',
     parameters: {
       purpose: { type: 'string', description: 'Briefly describe the concrete task and target in the user language. Put purpose before code. This label is displayed in the conversation; it is not evidence of success.' },
       code: { type: 'string', required: true, description: 'Python source code, up to 16,000 characters.' },
@@ -35,7 +36,8 @@ export function mountIOSPythonTool(ctx) {
       reset: { type: 'boolean', description: 'Reset this session REPL namespace before running (default false).' },
     },
     output: { schema: outputSchema, render: (_args, value) => [{ type: 'text', text: value.output }] },
-    timeoutMs: 115_000,
+    // Allow 60s approval, 30s native queue, 90s execution and RPC overhead.
+    timeoutMs: 200_000,
     async execute(args, exec) {
       const { rpc, runtime } = iosHost()
       const session = exec?.agent?.session
@@ -71,6 +73,9 @@ export function mountIOSPythonTool(ctx) {
           turnId: bridgeCtx.turnId,
           isGroup: bridgeCtx.isGroup,
         }, timeoutMs + 25_000 + 10 * 60 * 1000, exec.signal)
+        if (result.isError || (Number.isInteger(result.exitCode) && result.exitCode !== 0)) {
+          throw new Error(result.output || 'Python execution failed')
+        }
         const changed = diffWorkspaceArtifacts(filesDir, beforeArtifacts)
         return { output: appendArtifactSummary(String(result.output ?? ''), changed) }
       }
@@ -95,7 +100,7 @@ export function mountIOSPythonTool(ctx) {
       const res = await executeIOSPython({
         code,
         botId: bridgeCtx?.botId ?? sessionId,
-        turnId: exec.callId || `web_${Date.now()}`,
+        turnId: randomUUID(),
         timeoutMs,
         stateful,
         reset,

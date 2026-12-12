@@ -144,7 +144,8 @@ test('v2.6.25: Python runner uses executeDetailed for clean tracebacks and pytho
   const pyToolSrc = await readFile(path.join(REPO_ROOT, 'kernel', 'runtime', 'ios-host-package', 'ios-python-tool.mjs'), 'utf8')
   assert.ok(runnerSrc.includes('public func executeDetailed('), 'EmbeddedPythonRunner must expose executeDetailed')
   assert.ok(hostSrc.includes('EmbeddedPythonRunner.shared.executeDetailed('), 'LocalAgentHost must call executeDetailed')
-  assert.ok(hostSrc.includes('[Python Error (exit '), 'LocalAgentHost must format Python tracebacks cleanly without IPC -32000')
+  assert.ok(hostSrc.includes('EmbeddedPythonRunner.ScriptFailure(') && runnerSrc.includes('[Python Error (exit '),
+    'LocalAgentHost must use the shared Python failure receipt without IPC -32000')
   assert.ok(!pyToolSrc.includes('_create_unverified_context'), 'python_exec must not mutate process-wide TLS defaults')
   assert.ok(!pyToolSrc.includes('insecureTls: {'), 'python_exec must not advertise a bypass')
   assert.match(runnerSrc, /verify is not True/)

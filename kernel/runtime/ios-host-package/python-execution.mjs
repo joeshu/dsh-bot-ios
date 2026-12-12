@@ -30,16 +30,24 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
     : EXECUTION_TIMEOUT_MS
 
   const key = executionKey(botId, turnId)
-  const releaseWorkerSlot = await acquireIOSPythonWorker({ timeoutMs: 30_000 })
-  if (!releaseWorkerSlot) throw new Error('The local Python runtime is busy with another isolated execution.')
-  if (signal?.aborted) {
-    releaseWorkerSlot()
+  if (executions.has(key)) throw new Error('This Bot turn already has an active Python execution.')
+  const executionAbort = new AbortController()
+  const abortQueue = () => executionAbort.abort()
+  const waiting = { stop: abortQueue }
+  executions.set(key, waiting)
+  signal?.addEventListener?.('abort', abortQueue, { once: true })
+  let releaseWorkerSlot
+  try {
+    releaseWorkerSlot = await acquireIOSPythonWorker({ signal: executionAbort.signal, timeoutMs: 30_000 })
+  } finally {
+    signal?.removeEventListener?.('abort', abortQueue)
+    executions.delete(key)
+  }
+  if (signal?.aborted || executionAbort.signal.aborted) {
+    releaseWorkerSlot?.()
     throw new Error('Local Python execution was aborted.')
   }
-  if (executions.has(key)) {
-    releaseWorkerSlot()
-    throw new Error('This Bot turn already has an active Python execution.')
-  }
+  if (!releaseWorkerSlot) throw new Error('The local Python runtime is busy with another isolated execution.')
 
   // Route C (Native Embedded CPython via BeeWare Python.xcframework):
   // On iOS host, invoke the native CPython bridge over IPC first (no WASM/JIT
@@ -48,8 +56,12 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
     let rpc
     try { rpc = iosHost()?.rpc } catch {}
     if (rpc && typeof rpc.request === 'function') {
+      let stopped = false
       const job = {
         stop() {
+          if (stopped) return
+          stopped = true
+          executionAbort.abort()
           void rpc.request('native.python.cancel', { botId, turnId }, 5_000).catch(() => {})
         },
       }
@@ -66,15 +78,17 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
             timeoutMs: boundedTimeoutMs,
             stateful: Boolean(stateful),
             reset: Boolean(reset),
-          }, boundedTimeoutMs + 10_000)
+          }, boundedTimeoutMs + 40_000 /* native queue + RPC margin */, executionAbort.signal)
         } catch (error) {
-          job.stop()
+          if (stopped || signal?.aborted) throw new Error('Local Python execution was aborted.')
+          if (error?.message?.startsWith('IPC request timeout')) job.stop()
           throw error
         }
-        if (signal?.aborted) throw new Error('Local Python execution was aborted.')
+        if (stopped || signal?.aborted) throw new Error('Local Python execution was aborted.')
         if (res?.error || (Number.isInteger(res?.exitCode) && res.exitCode !== 0)) {
           throw new Error(String(res?.output || res?.error || `Python exited with code ${res.exitCode}`))
         }
+        if (!Number.isInteger(res?.exitCode)) throw new Error('原生 Python 未返回退出码，无法确认脚本结果。')
         return { output: String(res?.output ?? '').slice(0, MAX_OUTPUT_CHARACTERS) }
       } finally {
         signal?.removeEventListener?.('abort', onAbort)
@@ -130,7 +144,7 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
     worker.once('exit', (code) => {
       if (!settled) settle(new Error(`Local Python worker exited unexpectedly (${code}).`))
     })
-    timeout = setTimeout(() => settle(new Error('Local Python exceeded its 45-second execution limit.')), EXECUTION_TIMEOUT_MS)
+    timeout = setTimeout(() => settle(new Error('Local Python execution timed out.')), boundedTimeoutMs)
     timeout.unref?.()
   })
 }
