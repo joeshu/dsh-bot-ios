@@ -10,17 +10,6 @@ const EXECUTION_TIMEOUT_MS = 45_000
 const PYTHON_RUNTIME_DIRECTORY = fileURLToPath(new URL('../../../python-runtime/', import.meta.url))
 const executions = new Map()
 
-// CPython counts Unicode code points, JS slice counts UTF-16 code units.
-function boundedPythonOutput(value) {
-  const text = String(value ?? '')
-  if (text.length <= MAX_OUTPUT_CHARACTERS) return text
-  let end = 0
-  for (let count = 0; end < text.length && count < MAX_OUTPUT_CHARACTERS; count++) {
-    end += text.codePointAt(end) > 0xffff ? 2 : 1
-  }
-  return text.slice(0, end)
-}
-
 function executionKey(botId, turnId) {
   return `${botId}\u0000${turnId}`
 }
@@ -72,7 +61,7 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
         stop() {
           if (stopped) return
           stopped = true
-          // Keep the execution receipt pending until the interpreter releases its slot.
+          executionAbort.abort()
           void rpc.request('native.python.cancel', { botId, turnId }, 5_000).catch(() => {})
         },
       }
@@ -89,7 +78,7 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
             timeoutMs: boundedTimeoutMs,
             stateful: Boolean(stateful),
             reset: Boolean(reset),
-          }, boundedTimeoutMs + 40_000 /* native queue + RPC margin */)
+          }, boundedTimeoutMs + 40_000 /* native queue + RPC margin */, executionAbort.signal)
         } catch (error) {
           if (stopped || signal?.aborted) throw new Error('Local Python execution was aborted.')
           if (error?.message?.startsWith('IPC request timeout')) job.stop()
@@ -100,7 +89,7 @@ export async function executeIOSPython({ code, botId, turnId, signal, timeoutMs 
           throw new Error(String(res?.output || res?.error || `Python exited with code ${res.exitCode}`))
         }
         if (!Number.isInteger(res?.exitCode)) throw new Error('原生 Python 未返回退出码，无法确认脚本结果。')
-        return { output: boundedPythonOutput(res?.output) }
+        return { output: String(res?.output ?? '').slice(0, MAX_OUTPUT_CHARACTERS) }
       } finally {
         signal?.removeEventListener?.('abort', onAbort)
         releaseWorkerSlot()

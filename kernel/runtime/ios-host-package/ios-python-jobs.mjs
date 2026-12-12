@@ -41,13 +41,12 @@ function createPythonJob(job, code, ownerSessionId = 'main') {
       let released = false
       const release = () => { if (!released) { released = true; releaseSlot() } }
       job.updateProgress('本机原生 CPython 正在后台计算')
-      // Cancel through native.python.cancel. Aborting the RPC would free the slot early.
       const done = rpc.request('native.python.execute', {
         code,
         botId: ownerSessionId,
         turnId: jobTurnId,
         timeoutMs: MAX_EXECUTION_MS,
-      }, MAX_EXECUTION_MS + 40_000 /* native queue + RPC margin */).then((res) => {
+      }, MAX_EXECUTION_MS + 40_000 /* native queue + RPC margin */, ac.signal).then((res) => {
         if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
         const text = String(res?.output ?? '')
         if (text) job.append(text, { channel: 'stdout' })

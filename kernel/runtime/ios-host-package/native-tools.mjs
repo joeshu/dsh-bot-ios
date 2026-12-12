@@ -171,17 +171,6 @@ async function runHardenedQuickJS(rpc, script, timeoutMs = 2_000, signal) {
   return { output: String(res?.output ?? '') }
 }
 
-function terminalFailure(code, output) {
-  const receipt = output || (Number.isInteger(code) ? '[exit ' + code + ']' : 'iSH 执行失败')
-  if (code === 127 && /(?:^|[\s/])(?:python[23]?|plutil): (?:command )?not found/im.test(output)) {
-    return new Error(receipt + '\niSH 未找到该命令。请用 python_exec 执行 Python，读 plist 可用 plistlib。')
-  }
-  if (code === 1 && receipt.trim() === '[exit 1]') {
-    return new Error(receipt + '\n命令未输出错误详情。请检查当前目录和文件路径，保留 stderr，分步核对失败的命令。')
-  }
-  return new Error(receipt)
-}
-
 const WEB_APPROVAL_REQUIRED_TOOLS = new Set([
   'terminal_exec',
   'memory_save',
@@ -433,20 +422,7 @@ function apply(context) {
       turnId: bridgeCtx.turnId,
       isGroup: bridgeCtx.isGroup,
     }, rpcTimeoutMs, exec.signal)
-    if (name === 'terminal_exec') {
-      const output = String(result?.output ?? '')
-      // Older native hosts only supply the leading receipt on success.
-      const marker = /^\[exit (-?\d+)\](?:\r?\n|$)/.exec(output)
-      const code = result?.exitCode ?? (marker ? Number(marker[1]) : undefined)
-      if (result?.isError || (Number.isInteger(code) && code !== 0)) {
-        throw terminalFailure(code, output)
-      }
-      if (!Number.isInteger(code) || (marker && Number(marker[1]) !== code)) {
-        throw new Error('iSH 退出状态缺失或不一致，无法确认执行结果。\n' + output)
-      }
-    } else if (result.isError) {
-      throw new Error(result.output || 'Native tool execution failed')
-    }
+    if (result.isError) throw new Error(result.output || 'Native tool execution failed')
     return { output: String(result.output ?? '') }
   }
   const output = { type: 'object', properties: { output: { type: 'string' } }, additionalProperties: false }
@@ -532,7 +508,7 @@ function apply(context) {
     }),
     defineTool({
       ...common, name: 'terminal_exec',
-      description: 'Run one non-interactive command (`</dev/null`) in an isolated ARM64 Alpine Linux shell (iSH BusyBox, detect via `/proc/ish`; default 120s timeout, configurable 5–180s; up to 64 KiB output). Workspace `files/` is mounted at `/workspace` (the only live host↔guest bridge); verify uploaded paths with ls -la /workspace before changing directories or extracting archives. Do not assume python3 or plutil is installed in iSH. Use python_exec with plistlib for XML/binary plists and zipfile for ZIP/IPA archives. Note: iSH guest has NO working outbound network and blocks `ip`/`ifconfig`/`route`/`arp`/`netstat`/`ss`/`nslookup`/`dig` (which permanently spin-hang in iSH netlink)—use `python_exec`, `web_fetch`, or `web_search` for networking. For interactive stdin or persistent `cd`/env, use `terminal_session`. For >180s tasks, use `terminal_job_start`.',
+      description: 'Run one non-interactive command (`</dev/null`) in an isolated ARM64 Alpine Linux shell (iSH BusyBox, detect via `/proc/ish`; default 120s timeout, configurable 5–180s; up to 64 KiB output). Workspace `files/` is mounted at `/workspace` (the only live host↔guest bridge); guest clock is UTC. Note: iSH guest has NO working outbound network and blocks `ip`/`ifconfig`/`route`/`arp`/`netstat`/`ss`/`nslookup`/`dig` (which permanently spin-hang in iSH netlink)—use `python_exec`, `web_fetch`, or `web_search` for networking. For interactive stdin or persistent `cd`/env, use `terminal_session`. For >180s tasks, use `terminal_job_start`.',
       parameters: {
         purpose: { type: 'string', description: 'Brief concrete task and target, in the user language. Put before command; this is a task label, not evidence of success.' },
         command: { type: 'string', required: true, description: 'A POSIX shell command, up to 8,000 characters / 32 KiB, with each line at most 3.5 KiB.' },
@@ -637,7 +613,7 @@ function apply(context) {
           if (res?.timedOut) throw new Error(`[timedOut]\n${output}`)
           if (!Number.isInteger(res?.exitCode)) throw new Error(`Terminal did not return an exit code.\n${output}`)
           const receipt = `[exit ${res.exitCode}]\n${output}`
-          if (res.exitCode !== 0) throw terminalFailure(res.exitCode, receipt)
+          if (res.exitCode !== 0) throw new Error(receipt)
           return { output: receipt }
         }
         if (action === 'read' && res?.alive === false) {

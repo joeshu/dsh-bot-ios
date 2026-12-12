@@ -30,7 +30,7 @@ struct ToolElapsedLabel: View {
             let effectiveNow = max(now, Date())
             let runningElapsedSeconds = max(1, Int(effectiveNow.timeIntervalSince(startedAt)))
             Text("\(runningElapsedSeconds)s")
-                .conversationFont(.timing)
+                .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .accessibilityLabel("已运行 \(runningElapsedSeconds) 秒")
         }
@@ -199,7 +199,7 @@ struct ToolIntentExplanation: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(DS.Color.inkTertiary)
                     Text(path)
-                        .conversationFont(.timing)
+                        .font(DS.Font.metaMono)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -319,7 +319,7 @@ public struct DSHToolActivityCard: View {
                 ToolElapsedLabel(startedAt: activity.timestamp)
             } else if let duration = activity.formattedDuration {
                 Text(duration)
-                    .conversationFont(.timing)
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
             if let actionSummary = ToolCardPreviewSummary.action(activity) {
@@ -691,7 +691,7 @@ public struct DSHToolBurstCard: View, Equatable {
             .accessibilityHidden(true)
 
             Text(compactBurstTitle)
-                .conversationFont(.toolTitle)
+                .font(DS.Font.intentTitle)
                 .foregroundStyle(runningActivity == nil ? DS.Color.inkSecondary : DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
         }
@@ -748,12 +748,12 @@ public struct DSHToolBurstCard: View, Equatable {
                 HStack(spacing: 3) {
                     if diff.added > 0 {
                         Text("+\(diff.added)")
-                            .conversationFont(.timing)
+                            .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.statusSuccess)
                     }
                     if diff.removed > 0 {
                         Text("−\(diff.removed)")
-                            .conversationFont(.timing)
+                            .font(DS.Font.metaMono)
                             .foregroundStyle(DS.Color.statusDanger)
                     }
                 }
@@ -761,7 +761,7 @@ public struct DSHToolBurstCard: View, Equatable {
             if (isExpanded || (allCompleted && activities.contains { ($0.durationMs ?? 0) >= 1_000 })),
                let duration = totalDurationLabel {
                 Text(duration)
-                    .conversationFont(.timing)
+                    .font(DS.Font.metaMono)
                     .foregroundStyle(DS.Color.inkTertiary)
                     .lineLimit(1)
             }
@@ -823,7 +823,7 @@ public struct DSHToolBurstCard: View, Equatable {
                             VStack(alignment: .leading, spacing: 3) {
                                 if let running = runningActivity {
                                     Text(ToolIntentPresenter.present(running).title)
-                                        .conversationFont(.toolTitle)
+                                        .font(.callout.weight(.medium))
                                         .foregroundStyle(.primary)
                                     HStack(spacing: 6) {
                                         Text("第 \(activities.count) 步")
@@ -833,13 +833,13 @@ public struct DSHToolBurstCard: View, Equatable {
                                     }
                                 } else {
                                     Text("工具调用 · \(activities.count) 项")
-                                        .conversationFont(.toolTitle)
+                                        .font(.callout.weight(.medium))
                                         .foregroundStyle(.primary)
                                     Text(outcomeSummary)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(statusTint)
                                     if let duration = totalDurationLabel {
-                                        Text(duration).conversationFont(.timing).foregroundStyle(.secondary)
+                                        Text(duration).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                     }
                                 }
                             }
@@ -862,7 +862,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                             .frame(width: 11)
                                         if let summary = ToolCardPreviewSummary.action(step) {
                                             Text(summary)
-                                                .conversationFont(.diagnostic)
+                                                .dsFont(.captionRegular)
                                                 .foregroundStyle(.primary.opacity(0.84))
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
@@ -881,7 +881,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                                 .foregroundStyle(step.phase == "failed" && !step.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .padding(.leading, 14)
                                             Text(resSummary)
-                                                .conversationFont(.diagnostic)
+                                                .dsFont(.captionRegular)
                                                 .foregroundStyle(step.phase == "failed" && !step.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
@@ -914,7 +914,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                                 .foregroundStyle(step.isFailed ? DS.Color.statusDanger : (step.isNotExecuted ? DS.Color.statusWarning : DS.Color.statusRunning))
                                                 .frame(width: 12)
                                             Text(step.title)
-                                                .conversationFont(.diagnostic)
+                                                .dsFont(.captionRegular)
                                                 .foregroundStyle(DS.Color.inkSecondary)
                                                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1015,12 +1015,12 @@ public struct DSHToolBurstCard: View, Equatable {
                 .padding(.top, 2)
             }
         }
-        .padding(.horizontal, DS.Space.sm)
+        .padding(.horizontal, compact ? DS.Space.sm : 12)
         .padding(.vertical, compact ? DS.Space.xxs : 10)
-        .background(allCompleted ? DS.Color.surface : DS.Color.surfaceElevated)
+        .background(allCompleted ? DS.Color.surface.opacity(0.45) : DS.Color.surfaceElevated)
         .overlay(
             RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.42) : DS.Color.hairline, lineWidth: DS.Border.hairline)
+                .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.22) : DS.Color.hairline, lineWidth: DS.Border.hairline)
         )
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .onChange(of: focusedToolRowID) { id in

@@ -3,70 +3,6 @@ import XCTest
 @testable import DSBotStandalone
 
 final class AgentTerminalSessionTests: XCTestCase {
-    func testWebTerminalCancelledBeforeOpenDoesNotReserveSlot() async throws {
-        let terminal = ARM64GuestPTYWebTerminal(runtime: AgentTerminalFakeRuntime())
-        let request = UUID().uuidString
-        await terminal.cancelOpen(requestID: request)
-        do {
-            _ = try await terminal.open(requestID: request)
-            XCTFail("Cancelled open reserved a PTY")
-        } catch is CancellationError {}
-        let id = try await terminal.open(requestID: UUID().uuidString)
-        await terminal.close(sessionID: id)
-    }
-
-    func testWebPushWaitsForCreditAndDeliversTailBeforeExit() async throws {
-        let runtime = AgentTerminalFakeRuntime()
-        let terminal = ARM64GuestPTYWebTerminal(runtime: runtime)
-        let events = AsyncStream<String>.makeStream()
-        await terminal.setPushHandler { method, payload in
-            let count = payload["byteLength"] as? Int ?? 0
-            events.continuation.yield("\(method):\(count)")
-            if method == "native.web_terminal.exit" { events.continuation.finish() }
-        }
-        let id = try await terminal.open()
-        let completed = expectation(description: "Ordered push frames")
-        let receiver = Task {
-            var frames: [String] = []
-            for await event in events.stream {
-                frames.append(event)
-                if frames.count == 1 { await terminal.acknowledge(sessionID: id, bytes: 32768) }
-            }
-            completed.fulfill()
-            return frames
-        }
-        await runtime.finishWithOutput(Data(repeating: 65, count: 40000))
-        await terminal.acknowledge(sessionID: id, bytes: 32768)
-        await fulfillment(of: [completed], timeout: 3)
-        events.continuation.finish()
-        let frames = await receiver.value
-        XCTAssertEqual(frames, ["native.web_terminal.data:32768", "native.web_terminal.data:7232",
-                                "native.web_terminal.exit:0"])
-        await terminal.close(sessionID: id)
-    }
-
-    func testWebTerminalDrainsEveryPageBeforeExit() async throws {
-        let runtime = AgentTerminalFakeRuntime()
-        let terminal = ARM64GuestPTYWebTerminal(runtime: runtime)
-        let id = try await terminal.open()
-        let expected = Data(repeating: 65, count: 80_000)
-        await runtime.finishWithOutput(expected)
-        var received = Data()
-        var status: Int?
-        for _ in 0..<4 {
-            let page = try await terminal.read(sessionID: id)
-            let encoded = try XCTUnwrap(page["output"] as? String)
-            received.append(try XCTUnwrap(Data(base64Encoded: encoded)))
-            if page["done"] as? Bool == true {
-                status = page["exitCode"] as? Int
-                break
-            }
-        }
-        XCTAssertEqual(received, expected)
-        XCTAssertEqual(status, 17)
-        await terminal.close(sessionID: id)
-    }
-
     func testFailedInitializationClosesOpenedPTY() async throws {
         let runtime = AgentTerminalFakeRuntime(failInitialization: true)
         let sessions = ARM64GuestPTYAgentSessions(runtime: runtime)
@@ -205,14 +141,6 @@ private actor AgentTerminalFakeRuntime: LinuxPTYRuntime {
     init(failInitialization: Bool = false, exitDuringInitialization: Bool = false) {
         self.failInitialization = failInitialization
         self.exitDuringInitialization = exitDuringInitialization
-    }
-
-    func finishWithOutput(_ bytes: Data) {
-        for continuation in continuations.values {
-            continuation.yield(.output(bytes))
-            continuation.yield(.exited(17))
-            continuation.finish()
-        }
     }
 
     func validateBundledResources() async throws {}

@@ -26,20 +26,6 @@ final class NativePythonTrustTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    func testCaughtInterruptCannotTurnTimeoutIntoSuccess() async throws {
-        #if DSBOT_PYTHON_NATIVE_ENABLED
-        let report = try await EmbeddedPythonRunner.shared.executeDetailed(
-            code: "import time\nprint('started')\ntry:\n    time.sleep(1.4)\nexcept KeyboardInterrupt:\n    pass",
-            sessionID: "timeout-receipt", turnID: UUID().uuidString, timeoutMilliseconds: 1000
-        )
-        XCTAssertNotEqual(report.exitCode, 0)
-        XCTAssertTrue(report.output.contains("started"))
-        XCTAssertTrue(report.error?.contains("timed out") == true)
-        #else
-        throw XCTSkip("Requires embedded CPython")
-        #endif
-    }
-
     func testNativePythonLimitsOutputWhileWriting() async throws {
         #if DSBOT_PYTHON_NATIVE_ENABLED
         let report = try await EmbeddedPythonRunner.shared.executeDetailed(

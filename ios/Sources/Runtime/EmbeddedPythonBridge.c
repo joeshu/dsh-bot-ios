@@ -59,11 +59,6 @@ static const char *SANDBOX_RUNNER_PY =
     "        self.parts = []\n"
     "        self.size = 0\n"
     "        self.truncated = False\n"
-    "    @property\n"
-    "    def encoding(self):\n"
-    "        return 'utf-8'\n"
-    "    def writable(self):\n"
-    "        return True\n"
     "    def write(self, text):\n"
     "        if not isinstance(text, str):\n"
     "            raise TypeError('write() argument must be str')\n"
@@ -81,41 +76,7 @@ static const char *SANDBOX_RUNNER_PY =
     "            marker = '\\n[输出已截断至 32,000 字符]'\n"
     "            text = text[:self.limit - len(marker)] + marker\n"
     "        return text\n"
-    "def __dsbot_text(text, limit):\n"
-    "    # Swift consumes NUL-terminated UTF-8. Preserve the rest of binary-like logs.\n"
-    "    text = text.replace('\\x00', '\\\\x00')\n"
-    "    if not text.isascii():\n"
-    "        text = text.encode('utf-8', 'backslashreplace').decode('utf-8')\n"
-    "    if len(text) > limit:\n"
-    "        marker = '\\n[转义输出已截断]\\n'\n"
-    "        tail = min(limit // 4, 4096)\n"
-    "        text = text[:limit - tail - len(marker)] + marker + text[-tail:]\n"
-    "    return text\n"
     "def __dsbot_run(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000):\n"
-    "    # Keep REPL variables, but do not leave the host process in the script's cwd.\n"
-    "    try:\n"
-    "        old_cwd = os.getcwd()\n"
-    "    except OSError:\n"
-    "        old_cwd = None\n"
-    "    old_env = {k: os.environ.get(k) for k in ('WORKSPACE', 'DSH_WORKSPACE')}\n"
-    "    added_path = workspace_dir and workspace_dir not in sys.path\n"
-    "    try:\n"
-    "        out, err = __dsbot_eval(code_str, workspace_dir, site_packages_dir, session_id, stateful, reset_state, max_chars)\n"
-    "        return (__dsbot_text(out, max_chars), __dsbot_text(err, max_chars))\n"
-    "    finally:\n"
-    "        if old_cwd is not None:\n"
-    "            try:\n"
-    "                os.chdir(old_cwd)\n"
-    "            except OSError:\n"
-    "                pass  # The host may have removed the original directory.\n"
-    "        for key, value in old_env.items():\n"
-    "            if value is None:\n"
-    "                os.environ.pop(key, None)\n"
-    "            else:\n"
-    "                os.environ[key] = value\n"
-    "        if added_path and workspace_dir in sys.path:\n"
-    "            sys.path.remove(workspace_dir)\n"
-    "def __dsbot_eval(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000):\n"
     "    if site_packages_dir and os.path.isdir(site_packages_dir):\n"
     "        if site_packages_dir not in sys.path:\n"
     "            sys.path.insert(0, site_packages_dir)\n"
@@ -169,9 +130,6 @@ static const char *SANDBOX_RUNNER_PY =
     "            val = eval(compile(last_expr, '<dsbot-python>', 'eval'), ns, ns)\n"
     "            if val is not None:\n"
     "                print(repr(val))\n"
-    "    except SystemExit as exc:\n"
-    "        if exc.code is not None and exc.code != 0:\n"
-    "            err_text = traceback.format_exc()\n"
     "    except KeyboardInterrupt:\n"
     "        err_text = 'Local Python execution was cancelled or timed out.'\n"
     "    except BaseException:\n"
@@ -439,16 +397,10 @@ static DSBotPythonResult execute_python_session(
             } else if (PyTuple_Check(ret) && PyTuple_Size(ret) == 2) {
                 const char *out_s = PyUnicode_AsUTF8(PyTuple_GetItem(ret, 0));
                 const char *err_s = PyUnicode_AsUTF8(PyTuple_GetItem(ret, 1));
-                if (!out_s || !err_s) {
-                    PyErr_Clear();
-                    result.error = strdup("Unable to encode Python execution result as UTF-8.");
-                    result.exit_code = 2;
-                } else {
-                    if (out_s[0] != '\0') result.output = strdup(out_s);
-                    if (err_s[0] != '\0') {
-                        result.error = strdup(err_s);
-                        result.exit_code = 1;
-                    }
+                if (out_s && out_s[0] != '\0') result.output = strdup(out_s);
+                if (err_s && err_s[0] != '\0') {
+                    result.error = strdup(err_s);
+                    result.exit_code = 1;
                 }
                 Py_DECREF(ret);
             } else {
@@ -461,27 +413,11 @@ static DSBotPythonResult execute_python_session(
 
     atomic_store(&g_active_worker_tid, 0);
     pthread_mutex_lock(&watchdog_lock);
-    // A C extension may hold the GIL beyond the deadline, or user code may
-    // catch KeyboardInterrupt. The host owns the final outcome in both cases.
-    struct timespec finished;
-    clock_gettime(CLOCK_MONOTONIC, &finished);
-    int cancelled = atomic_load(&g_py_cancel_requested);
-    int expired = finished.tv_sec > watchdog.deadline.tv_sec ||
-        (finished.tv_sec == watchdog.deadline.tv_sec && finished.tv_nsec >= watchdog.deadline.tv_nsec);
     atomic_store(&watchdog.done, 1);
     pthread_cond_signal(&watchdog_changed);
     pthread_mutex_unlock(&watchdog_lock);
     PyGILState_Release(gstate);
     pthread_join(watchdog_tid, NULL);
-
-    if ((cancelled || expired) && (result.exit_code == 0 ||
-        (result.error && (strcmp(result.error, "Local Python execution was cancelled or timed out.") == 0 ||
-                          strcmp(result.error, "Embedded Python execution aborted unexpectedly.") == 0)))) {
-        free(result.error);
-        result.error = strdup(cancelled ? "Local Python execution was cancelled." :
-                                         "Local Python execution timed out.");
-        result.exit_code = 1;
-    }
 
     pthread_mutex_unlock(&g_py_mutex);
     return result;

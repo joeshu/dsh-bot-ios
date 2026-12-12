@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
 import { configureIOSHost } from '../runtime/ios-host-package/index.mjs'
-import { mountIOSPythonPkgTool, extractPurePythonWheel, registerWorkbenchPackages } from '../runtime/ios-host-package/ios-python-pkg-tool.mjs'
+import { mountIOSPythonPkgTool, extractPurePythonWheel } from '../runtime/ios-host-package/ios-python-pkg-tool.mjs'
 
 function makeTestZip(entries) {
   const localParts = []
@@ -168,43 +168,4 @@ test('a fresh process recovers real package files after SIGKILL during rotation 
       assert.equal(fs.existsSync(site + '.dsbot-staging'), false)
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   }
-})
-
-test('workbench installs only the selected, confirmed artifact once', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workbench-python-'))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const site = path.join(root, 'site-packages')
-  configureIOSHost({ workspace: root, runtime: {}, rpc: { request: async method =>
-    method === 'native.python.site_packages' ? { path: site } : { acquired: true } } })
-  const wheel = makeTestZip([{ name: 'tabulate/__init__.py', content: 'ok' }])
-  const sha256 = crypto.createHash('sha256').update(wheel).digest('hex')
-  let body = wheel
-  t.mock.method(globalThis, 'fetch', async url => String(url).startsWith('https://pypi.org/')
-    ? Response.json({ info: { version: '1.0' }, urls: [{ packagetype: 'bdist_wheel',
-      filename: 'tabulate-1.0-py3-none-any.whl', url: 'https://files.pythonhosted.org/test.whl',
-      size: wheel.length, digests: { sha256 } }] }) : new Response(body))
-  const handlers = {}
-  registerWorkbenchPackages({ handle(key, fn) { handlers[key] = fn } })
-  const prepare = handlers['workbench.python.prepare']
-  const install = handlers['workbench.python.install']
-  const name = 'tabulate'
-  await assert.rejects(prepare({ name: '../other' }), /Unsupported/)
-  const first = await prepare({ name })
-  assert.equal(first.sha256, sha256)
-  await assert.rejects(install({ ...first, name: 'qrcode' }), /过期/)
-  await assert.rejects(install(first), /过期/)
-  const expired = await prepare({ name })
-  const now = Date.now()
-  const clock = t.mock.method(Date, 'now', () => now + 301000)
-  await assert.rejects(install(expired), /过期/)
-  clock.mock.restore()
-  const plan = await prepare({ name })
-  body = Buffer.alloc(wheel.length)
-  await assert.rejects(install(plan), /SHA-256/)
-  assert.equal(fs.existsSync(path.join(site, name, '__init__.py')), false)
-  body = wheel
-  const accepted = await prepare({ name })
-  assert.deepEqual(await install(accepted), { name, version: '1.0' })
-  await assert.rejects(install(accepted), /过期/)
-  assert.equal(fs.readFileSync(path.join(site, name, '__init__.py'), 'utf8'), 'ok')
 })

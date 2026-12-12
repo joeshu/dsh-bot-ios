@@ -90,7 +90,6 @@ private struct StableMarkdownBlocksView: View, Equatable {
 }
 
 private struct StreamingTextSegmentCard: View, Equatable {
-    @ObservedObject private var typography = DSTypographySettings.shared
     static func == (lhs: Self, rhs: Self) -> Bool {
         if lhs.segmentRevision > 0 && rhs.segmentRevision > 0 {
             return lhs.segmentID == rhs.segmentID
@@ -235,14 +234,14 @@ private struct StreamingTextSegmentCard: View, Equatable {
     private func liveCodeSelectableText(_ text: Text, wrap: Bool) -> some View {
         if isComplete {
             text
-                .font(typography.codeBlockFont)
+                .font(DSTypographySettings.shared.codeBlockFont)
                 .lineSpacing(1)
                 .fixedSize(horizontal: !wrap, vertical: true)
                 .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
                 .textSelection(.enabled)
         } else {
             text
-                .font(typography.codeBlockFont)
+                .font(DSTypographySettings.shared.codeBlockFont)
                 .lineSpacing(1)
                 .fixedSize(horizontal: !wrap, vertical: true)
                 .frame(maxWidth: wrap ? .infinity : nil, alignment: .leading)
@@ -273,24 +272,24 @@ private struct StreamingTextSegmentCard: View, Equatable {
         case .inline(let text):
             if isComplete {
                 inlineMarkdownText(text)
-                    .font(typography.chatBodyFont)
-                    .lineSpacing(typography.lineSpacing)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
                     .textSelection(.enabled)
             } else {
                 inlineMarkdownText(text)
-                    .font(typography.chatBodyFont)
-                    .lineSpacing(typography.lineSpacing)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
             }
         case .plain(let text):
             if isComplete {
                 Text(verbatim: text)
-                    .font(typography.chatBodyFont)
-                    .lineSpacing(typography.lineSpacing)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
                     .textSelection(.enabled)
             } else {
                 Text(verbatim: text)
-                    .font(typography.chatBodyFont)
-                    .lineSpacing(typography.lineSpacing)
+                    .font(DSTypographySettings.shared.chatBodyFont)
+                    .lineSpacing(DSTypographySettings.shared.lineSpacing)
             }
         case .code(let code):
             // Keep the code shell and actions stable while the bounded preview grows.
@@ -379,7 +378,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                             HStack(alignment: .top, spacing: 8) {
                                 if code.hasExactLineNumbers {
                                 Text(verbatim: gutterNumbers)
-                                    .font(typography.codeBlockFont)
+                                    .font(DSTypographySettings.shared.codeBlockFont)
                                     .lineSpacing(1)
                                     .foregroundStyle(.tertiary)
                                     .multilineTextAlignment(.trailing)
@@ -641,6 +640,7 @@ public struct StreamingTurnRow: View, Equatable {
                             focusedToolRowID: focusedToolRowID)
             }
         }
+        .padding(.horizontal, combinesThoughtAndReply ? DS.Space.xs : 0)
         .padding(.vertical, combinesThoughtAndReply ? DS.Space.xs : 0)
         .background {
             if combinesThoughtAndReply {
@@ -724,7 +724,6 @@ public struct StreamingTurnRow: View, Equatable {
                     onSelectGeneratedText: onSelectGeneratedText
                 )
                 .equatable()
-                .padding(.horizontal, DS.Space.sm)
             }
         case .toolGroup(let callIds):
             let items = callIds.compactMap { activitiesByID[$0] }
@@ -827,6 +826,7 @@ public struct StreamingTurnRow: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
         .padding(.vertical, 2)
         .onChange(of: liveStream.contentByteCount) { _ in
             onStreamGrowth()

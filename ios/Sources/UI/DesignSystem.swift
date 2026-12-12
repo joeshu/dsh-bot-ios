@@ -615,22 +615,13 @@ extension EnvironmentValues {
 }
 
 private struct ReportTableCell: ViewModifier {
-    let column: Int
-    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 90
-    @ScaledMetric(relativeTo: .body) private var valueWidth: CGFloat = 224
     let compact: Bool
-
-    init(column: Int, compact: Bool) {
-        self.column = column
-        self.compact = compact
-    }
 
     func body(content: Content) -> some View {
         content
-            .lineLimit(nil)
+            .frame(minWidth: 76, maxWidth: 240, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(width: column == 0 ? labelWidth : valueWidth, alignment: .topLeading)
-            .padding(.horizontal, DS.Space.sm)
+            .padding(.horizontal, DS.Space.s12)
             .padding(.vertical, compact ? DS.Space.xs : DS.Space.sm)
     }
 }
@@ -774,13 +765,13 @@ public struct DSMarkdownText: View, Equatable {
             }
         case .table(_, let headers, let rows):
             ScrollView(.horizontal) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 0) {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { column, cell in
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    GridRow {
+                        ForEach(Array(headers.enumerated()), id: \.offset) { _, cell in
                             Text(cell)
                                 .font(.caption.weight(.semibold))
                                 .accessibilityAddTraits(.isHeader)
-                                .modifier(ReportTableCell(column: column, compact: compactSpacing))
+                                .modifier(ReportTableCell(compact: compactSpacing))
                         }
                     }
                     .background(DS.Color.surface)
@@ -788,11 +779,12 @@ public struct DSMarkdownText: View, Equatable {
                         Rectangle()
                             .fill(DS.Color.hairline)
                             .frame(height: DS.Border.hairline)
+                            .gridCellUnsizedAxes(.horizontal)
                             .accessibilityHidden(true)
-                        HStack(alignment: .top, spacing: 0) {
+                        GridRow {
                             ForEach(headers.indices, id: \.self) { column in
                                 inlineMarkdownText(column < row.count ? row[column] : "")
-                                    .modifier(ReportTableCell(column: column, compact: compactSpacing))
+                                    .modifier(ReportTableCell(compact: compactSpacing))
                             }
                         }
                         .background(rowIndex.isMultiple(of: 2) ? DS.Color.canvas : DS.Color.surface.opacity(0.46))

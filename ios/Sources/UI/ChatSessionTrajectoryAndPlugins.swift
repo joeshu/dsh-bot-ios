@@ -312,7 +312,7 @@ struct ChatTrajectoryView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text(intent.title)
-                                .conversationFont(.toolTitle)
+                                .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -363,7 +363,7 @@ struct ChatTrajectoryView: View {
 
                             if isFailed, let reason = intent.errorSnippet ?? intent.outcomeSummary, !reason.isEmpty {
                                 Text(reason)
-                                    .conversationFont(.diagnostic)
+                                    .dsFont(.captionRegular)
                                     .foregroundStyle(DS.Color.statusDanger)
                                     .lineLimit(2)
                                     .fixedSize(horizontal: false, vertical: true)

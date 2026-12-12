@@ -5741,7 +5741,7 @@ public final class LocalAgentHost: ObservableObject {
                 rows: UInt16(rows),
                 columns: UInt16(columns)
             )
-            return ["sessionId": sessionID, "pushOutput": true]
+            return ["sessionId": sessionID]
         }
         await rpc.registerHandler(method: "native.web_terminal.cancel_open") { params in
             guard let requestID = params["requestId"] as? String else { throw IPCFrameError.invalidJSON }
@@ -5778,7 +5778,9 @@ public final class LocalAgentHost: ObservableObject {
         }
         await ARM64GuestPTYWebTerminal.shared.setPushHandler { [weak rpc] method, params in
             guard let rpc else { return }
-            try? await rpc.notify(method, params: params)
+            Task {
+                try? await rpc.notify(method, params: params)
+            }
         }
         await rpc.registerHandler(method: "native.web_terminal.close") { params in
             guard let sessionID = params["sessionId"] as? String else { throw IPCFrameError.invalidJSON }

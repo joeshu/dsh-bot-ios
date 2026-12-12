@@ -172,10 +172,7 @@ test('End-to-end streaming audit: 30Hz host isolation, zero-jump markdown parity
 test('Round 2 deep streaming optimization: row inset parity, incremental liveTail, live syntax highlighting, 3-zone scroll quantizer, and O(1) projection', () => {
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /\(lhs\.isComplete \|\| lhs\.phaseAccent == rhs\.phaseAccent\)/, 'sealed StreamingTextSegmentCard must not re-render when phaseAccent changes');
-  assert.match(streaming, /\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.padding\(\.vertical, 2\)\s*\.onChange\(of: liveStream\.contentByteCount\)/, 'StreamingTurnRow outer insets must match settled messageRow pixel-for-pixel');
-  const chatRows = read('ios/Sources/UI/ChatView.swift')
-  assert.match(chatRows, /\.padding\(\.horizontal, isUser \? 8 : 0\)\s*\.padding\(\.vertical, 2\)/, 'settled assistant rows match live cards')
-  assert.doesNotMatch(streaming + chatRows, /\.padding\(\.horizontal, (combines|groups)ThoughtAndReply/, 'no double inset on mixed groups')
+  assert.match(streaming, /\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.padding\(\.horizontal, 8\)\s*\.padding\(\.vertical, 2\)\s*\.onChange\(of: liveStream\.contentByteCount\)/, 'StreamingTurnRow outer insets must match settled messageRow pixel-for-pixel');
   assert.match(streaming, /DSMarkdownText\.highlightedLiveCode\(/, 'live code card must reuse DSMarkdownText shared syntax highlighting');
   assert.match(streaming, /Text\(verbatim: code\.body\)/, 'private and ultra-long live code blocks must retain verbatim fallback');
   assert.match(streaming, /stabilizeUnclosedInlineMarkdown\(/, 'live inline markdown must close trailing unclosed markers to avoid flicker');

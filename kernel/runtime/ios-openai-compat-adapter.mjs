@@ -363,11 +363,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
     let nextBlockIndex = 0
     let activeThinkingIndex = null
     let activeTextIndex = null
-    const activeTools = new Map()
-    const toolsById = new Map()
-    const toolOrder = []
-    let nextToolStart = 0
-    let bufferedToolChars = 0
+    const activeTools = new Map() // openAi tool index -> { blockIndex, id, name, started, closed, pendingArgs }
     let finishReason = null
     let inputTokens = 0
     let cacheReadTokens = 0
@@ -408,39 +404,41 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
       }
     }
 
-    // A later call may receive arguments while an earlier name is still split
-    // across deltas. Advance once per call instead of recursively rescanning.
-    const flushToolStarts = (force = false) => {
-      while (nextToolStart < toolOrder.length) {
-        const state = toolOrder[nextToolStart]
-        if (!force && (!state.id || !state.name || !state.pendingArgs.length)) break
-        if (!state.name) throw new Error('Incomplete tool call: missing function name')
-        nextToolStart++
-        state.started = true
-        if (!state.id) state.id = 'toolu_' + state.blockIndex + '_' + Date.now().toString(36)
-        emit('content_block_start', {
-          type: 'content_block_start',
-          index: state.blockIndex,
-          content_block: { type: 'tool_use', id: state.id, name: state.name, input: {} },
-        })
-        if (state.pendingArgs.length) {
-          const partial_json = state.pendingArgs.join('')
-          emit('content_block_delta', {
-            type: 'content_block_delta', index: state.blockIndex,
-            delta: { type: 'input_json_delta', partial_json },
-          })
-          bufferedToolChars -= partial_json.length
-          state.pendingArgs = []
+    const ensureToolStarted = (state, force = false) => {
+      if (state.started) return true
+      if (!state.name && !force) return false
+      for (const other of activeTools.values()) {
+        if (!other.started && other.blockIndex < state.blockIndex && (other.name || force)) {
+          ensureToolStarted(other, force)
         }
       }
+      state.started = true
+      if (!state.id) state.id = `toolu_${state.blockIndex}_${Date.now().toString(36)}`
+      emit('content_block_start', {
+        type: 'content_block_start',
+        index: state.blockIndex,
+        content_block: { type: 'tool_use', id: state.id, name: state.name || 'unknown_tool', input: {} },
+      })
+      if (state.pendingArgs) {
+        emit('content_block_delta', {
+          type: 'content_block_delta',
+          index: state.blockIndex,
+          delta: { type: 'input_json_delta', partial_json: state.pendingArgs },
+        })
+        state.pendingArgs = ''
+      }
+      return true
     }
 
     const closeAllBlocks = () => {
       closeThinking()
       closeText()
-      flushToolStarts(true)
-      for (const t of toolOrder) {
-        emit('content_block_stop', { type: 'content_block_stop', index: t.blockIndex })
+      for (const t of activeTools.values()) {
+        if (!t.closed) {
+          ensureToolStarted(t, true)
+          emit('content_block_stop', { type: 'content_block_stop', index: t.blockIndex })
+          t.closed = true
+        }
       }
     }
 
@@ -518,58 +516,36 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
         closeText()
         for (let i = 0; i < delta.tool_calls.length; i += 1) {
           const tc = delta.tool_calls[i]
-          if (!tc || typeof tc !== 'object') throw new Error('Invalid tool call')
-          const id = typeof tc.id === 'string' ? tc.id : ''
-          const indexed = Number.isSafeInteger(tc.index) && tc.index >= 0
-          if (tc.index != null && !indexed) throw new Error('Invalid tool call index')
-          const existing = id ? toolsById.get(id) : undefined
-          let key = indexed ? tc.index : (existing ? existing.key : i)
-          if (!indexed && !id && toolOrder.length > 1 && delta.tool_calls.length !== toolOrder.length) {
-            throw new Error('Ambiguous parallel tool delta without index or ID')
-          }
-          if (!indexed && !existing && delta.tool_calls.length === 1) {
-            if (toolOrder.length === 1) key = toolOrder[0].key
-          }
+          const key = typeof tc.index === 'number' ? tc.index : i
           let state = activeTools.get(key)
-          if (!indexed && id && !existing && state?.id && state.id !== id) {
-            // Some providers stream one ID per event without an index.
-            key = toolOrder.length
-            while (activeTools.has(key)) key++
-            state = undefined
-          }
-          if ((existing && existing !== state) || (id && state?.id && state.id !== id)) {
-            throw new Error('Conflicting tool call index and ID')
-          }
           if (!state) {
-            if (toolOrder.length >= 256) throw new Error('Too many parallel tool calls')
-            state = { key, blockIndex: nextBlockIndex++, id: '', name: '', started: false, pendingArgs: [] }
+            const blockIndex = nextBlockIndex++
+            state = {
+              blockIndex,
+              id: typeof tc.id === 'string' ? tc.id : '',
+              name: typeof tc.function?.name === 'string' ? tc.function.name : '',
+              started: false,
+              closed: false,
+              pendingArgs: '',
+            }
             activeTools.set(key, state)
-            toolOrder.push(state)
+          } else {
+            if (!state.id && typeof tc.id === 'string' && tc.id) state.id = tc.id
+            if (!state.started && typeof tc.function?.name === 'string' && tc.function.name) {
+              state.name += tc.function.name
+            }
           }
-          if (id && !state.id) {
-            state.id = id
-            toolsById.set(id, state)
-          }
-          const name = tc.function?.name
-          if (!state.started && typeof name === 'string' && name && name !== state.name) {
-            state.name += name
-          }
-          const rawArgs = tc.function?.arguments
-          if (rawArgs != null && typeof rawArgs !== 'string' && (typeof rawArgs !== 'object' || Array.isArray(rawArgs))) {
-            throw new Error('Invalid tool arguments: expected a JSON object or string')
-          }
-          const argsChunk = rawArgs && typeof rawArgs === 'object' ? JSON.stringify(rawArgs) : rawArgs
-          if (typeof argsChunk === 'string' && argsChunk.length > 0) {
-            if (state.started) {
+          const argsChunk = tc.function?.arguments
+          const hasArgs = typeof argsChunk === 'string' && argsChunk.length > 0
+          if (hasArgs) {
+            if (ensureToolStarted(state)) {
               emit('content_block_delta', {
-                type: 'content_block_delta', index: state.blockIndex,
+                type: 'content_block_delta',
+                index: state.blockIndex,
                 delta: { type: 'input_json_delta', partial_json: argsChunk },
               })
             } else {
-              bufferedToolChars += argsChunk.length
-              if (bufferedToolChars > MAX_COMPAT_JSON_BYTES) throw new Error('Pending tool arguments exceed buffer limit')
-              state.pendingArgs.push(argsChunk)
-              flushToolStarts()
+              state.pendingArgs += argsChunk
             }
           }
         }
@@ -625,9 +601,9 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
               break
             }
             if (!payload) continue
-            let parsed
-            try { parsed = JSON.parse(payload) } catch { continue }
-            handleChunk(parsed)
+            try {
+              handleChunk(JSON.parse(payload))
+            } catch {}
           }
           if (receivedDone) {
             // A valid completion must not wait for a provider to close its socket.
@@ -645,7 +621,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
           if (payload === '[DONE]') {
             receivedDone = true
           } else if (payload) {
-            handleChunk(JSON.parse(payload))
+            try { handleChunk(JSON.parse(payload)) } catch {}
           }
         }
         if (!receivedDone && !finishReason) {

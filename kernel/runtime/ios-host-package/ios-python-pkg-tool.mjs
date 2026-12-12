@@ -311,32 +311,6 @@ export function installPreparedWheel(distribution, sitePackagesDir, whlBuf, sign
   }
 }
 
-// Native Workbench only. The Swift confirmation sheet displays the exact
-// artifact. Never accept a wheel URL, filesystem path or script from the UI.
-export function registerWorkbenchPackages(rpc) {
-  const supported = new Set(['pypdf', 'tabulate', 'et-xmlfile', 'openpyxl', 'qrcode', 'altgraph', 'macholib'])
-  const plans = new Map()
-  rpc.handle('workbench.python.prepare', async ({ name } = {}) => {
-    if (!supported.has(name)) throw new Error('Unsupported workbench package')
-    const { wheel, version } = await resolveWheel(name, undefined, AbortSignal.timeout(20000))
-    for (const [id, plan] of plans) if (plan.expires <= Date.now()) plans.delete(id)
-    if (plans.size >= 32) plans.delete(plans.keys().next().value)
-    const token = crypto.randomUUID()
-    plans.set(token, { distribution: { name, version, wheel }, expires: Date.now() + 300000 })
-    return { token, name, version, filename: wheel.filename, sha256: wheel.digests.sha256, size: wheel.size ?? null }
-  })
-  rpc.handle('workbench.python.install', async ({ token, name } = {}) => {
-    const plan = plans.get(token)
-    plans.delete(token)
-    if (!plan || plan.expires <= Date.now() || plan.distribution.name !== name) {
-      throw new Error('安装清单已过期，请重新确认。')
-    }
-    const dir = await resolveSitePackagesDir()
-    const result = await installPurePythonFromPyPI(plan.distribution, dir, AbortSignal.timeout(230000))
-    return { name: result.name, version: result.version }
-  })
-}
-
 export function mountIOSPythonPkgTool(ctx) {
   const remove = ctx.tools.register(defineTool({
     name: 'python_pkg',

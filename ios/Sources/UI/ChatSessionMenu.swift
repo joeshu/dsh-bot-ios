@@ -159,7 +159,7 @@ enum ChatSessionMenu {
         switch action {
         case .search: spec = ("查找本话题", "magnifyingglass", "公开话题检索完整历史；私密话题仅查已加载记录", nil,
                               context.isPrivate ? context.hasHistory : true)
-        case .capabilities: spec = ("能力中心", "square.grid.2x2", "会话工具链、工具登记与授权方式", nil, true)
+        case .capabilities: spec = ("能力中心", "square.grid.2x2", "按类别查看工具登记、配置与授权方式", nil, true)
         case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
         case .model: spec = ("切换模型", "cpu", "更改当前话题后续请求使用的模型与厂商", nil, true)
         case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)
