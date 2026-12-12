@@ -260,7 +260,7 @@ export class IPCRpcEndpoint {
   }
 
   #send(message) {
-    if (this.#closed) return
+    // A shutdown handler may close the endpoint before returning its final reply.
     this.#transport.write(encodeFrame(message))
   }
 
