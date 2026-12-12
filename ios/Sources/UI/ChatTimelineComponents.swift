@@ -104,8 +104,8 @@ struct ChatThinkingDisclosure: View, Equatable {
 
     private var disclosureTitle: some View {
         Text(isComplete ? "深度思考" : "正在思考")
-            .dsFont(.captionSemibold)
-            .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
+            .conversationFont(.reasoningTitle)
+            .foregroundStyle(DS.Color.statusThinking)
     }
 
     private var disclosureChevron: some View {
@@ -128,8 +128,8 @@ struct ChatThinkingDisclosure: View, Equatable {
                 Text((isComplete && !isHistoryExcerpt ? "" : "约 ") + ChatThinkingPresentation.compactCount(resolvedCharacterCount))
             }
         }
-        .font(DS.Font.metaMono)
-        .foregroundStyle(DS.Color.inkTertiary)
+        .conversationFont(.timing)
+        .foregroundStyle(DS.Color.inkSecondary)
     }
 
     var body: some View {
@@ -137,8 +137,8 @@ struct ChatThinkingDisclosure: View, Equatable {
             Button(action: toggleExpanded) {
                 HStack(spacing: DS.Space.xs) {
                     Image(systemName: "brain.head.profile")
-                        .dsFont(.captionSemibold)
-                        .foregroundStyle(isComplete ? DS.Color.inkTertiary : DS.Color.statusThinking)
+                        .conversationFont(.reasoningTitle)
+                        .foregroundStyle(DS.Color.statusThinking)
                         .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                     if dynamicType.isAccessibilitySize {
@@ -159,7 +159,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                 }
                 .padding(.horizontal, DS.Space.sm)
                 .frame(minHeight: DS.Space.minTap)
-                .background(DS.Color.statusThinking.opacity(isComplete ? 0.09 : 0.13),
+                .background(DS.Color.statusThinking.opacity(isComplete ? 0.16 : 0.23),
                             in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .contentShape(Rectangle())
             }
@@ -187,7 +187,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                             Text(preview.text)
                         }
                     }
-                    .font(DS.Font.thinkingBody)
+                    .conversationFont(.reasoningBody)
                     .lineSpacing(3)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .lineLimit(6)
@@ -280,6 +280,7 @@ struct ChatThinkingReaderSheet: View {
                 #else
                 ScrollView {
                     Text(snapshot.content)
+                        .conversationFont(.reasoningBody)
                         .textSelection(.enabled)
                         .padding(16)
                 }
@@ -310,6 +311,7 @@ struct ChatThinkingReaderSheet: View {
 
 #if canImport(UIKit)
 private struct ChatThinkingSelectableText: UIViewRepresentable {
+    @ObservedObject private var typography = DSTypographySettings.shared
     let content: String
 
     func makeUIView(context: Context) -> UITextView {
@@ -318,8 +320,8 @@ private struct ChatThinkingSelectableText: UIViewRepresentable {
         view.isSelectable = true
         view.alwaysBounceVertical = true
         view.backgroundColor = .clear
-        view.font = .preferredFont(forTextStyle: .body)
-        view.adjustsFontForContentSizeCategory = true
+        view.font = typography.reasoningReaderFont
+        view.adjustsFontForContentSizeCategory = false
         view.textColor = .label
         view.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
         view.text = content
@@ -327,6 +329,8 @@ private struct ChatThinkingSelectableText: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UITextView, context: Context) {
+        let font = typography.reasoningReaderFont
+        if uiView.font != font { uiView.font = font }
         if uiView.text != content { uiView.text = content }
     }
 }
@@ -350,8 +354,8 @@ struct ChatTimelineProcessTool: View {
     @State private var showRawResult = false
     @State private var copiedPayloadSection: String?
     @Environment(\.dynamicTypeSize) private var dynamicType
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.chatStepNumber) private var stepNumber
 
     private var execState: ChatToolExecutionState {
@@ -419,7 +423,7 @@ struct ChatTimelineProcessTool: View {
             }
         }
         .background(
-            isCompactReceipt ? DS.Color.surface.opacity(0.8) : (showsCardSurface ? DS.Color.surfaceElevated : Color.clear),
+            isCompactReceipt ? DS.Color.surface : (showsCardSurface ? DS.Color.surfaceElevated : Color.clear),
             in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
         )
         .overlay {
@@ -427,7 +431,7 @@ struct ChatTimelineProcessTool: View {
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .strokeBorder(
                         (execState == .running || (execState == .failed && !isTextOnlyRetryRefusal) || execState == .awaitingApproval)
-                            ? tint.opacity(0.22)
+                            ? tint.opacity(0.45)
                             : DS.Color.hairline,
                         lineWidth: DS.Border.hairline
                     )
@@ -488,8 +492,8 @@ struct ChatTimelineProcessTool: View {
                 toggleExpanded()
             } label: {
                 Group {
-                    if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 0) {
+                    if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize, execState != .succeeded {
+                        VStack(alignment: .leading, spacing: 3) {
                             intentTextAndPill(intent: intent)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             HStack {
@@ -500,7 +504,7 @@ struct ChatTimelineProcessTool: View {
                     } else if !dynamicType.isAccessibilitySize {
                         HStack(alignment: .center, spacing: DS.Space.xs) {
                             intentTextAndPill(intent: intent)
-                                .frame(maxWidth: isCompactReceipt ? nil : .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             trailingStatus(intent: intent)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .layoutPriority(1)
@@ -512,7 +516,7 @@ struct ChatTimelineProcessTool: View {
                         }
                     }
                 }
-                .frame(maxWidth: isCompactReceipt && !dynamicType.isAccessibilitySize && horizontalSizeClass != .compact ? nil : .infinity,
+                .frame(maxWidth: .infinity,
                        minHeight: DS.Space.minTap, alignment: .leading)
                 .contentShape(Rectangle())
             }
@@ -542,7 +546,7 @@ struct ChatTimelineProcessTool: View {
             } else {
                 Image(systemName: execState == .succeeded ? intent.icon : (isTextOnlyRetryRefusal ? "minus.circle" : execState.icon))
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
+                    .foregroundStyle(execState == .succeeded ? DS.Color.statusSuccess : tint)
             }
         }
         .frame(width: 20, height: 20)
@@ -552,9 +556,9 @@ struct ChatTimelineProcessTool: View {
     @ViewBuilder
     private func intentTextAndPill(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         Text(intent.title)
-            .font(DS.Font.intentTitle)
+            .conversationFont(.toolTitle)
             .foregroundStyle(DS.Color.inkPrimary)
-            .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
+            .lineLimit(dynamicType.isAccessibilitySize || expanded ? nil : 2)
             .lineSpacing(1.5)
     }
 
@@ -566,12 +570,12 @@ struct ChatTimelineProcessTool: View {
                 HStack(spacing: 3) {
                     if intent.addedLines > 0 {
                         Text("+\(intent.addedLines)")
-                            .font(DS.Font.metaMono)
+                            .conversationFont(.timing)
                             .foregroundStyle(DS.Color.statusSuccess)
                     }
                     if intent.removedLines > 0 {
                         Text("-\(intent.removedLines)")
-                            .font(DS.Font.metaMono)
+                            .conversationFont(.timing)
                             .foregroundStyle(DS.Color.statusDanger)
                     }
                 }
@@ -579,7 +583,7 @@ struct ChatTimelineProcessTool: View {
 
             if execState == .running {
                 ToolElapsedLabel(startedAt: activity.startedAt ?? activity.timestamp)
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.statusRunning)
             } else if let outcome = settledOutcome(intent: intent) {
                 Text(outcome)
@@ -627,6 +631,7 @@ struct ChatTimelineProcessTool: View {
         let resultHead = Self.utf8Prefix(activity.result, maxBytes: 1_280)
         let trimmedResult = resultHead.trimmingCharacters(in: .whitespacesAndNewlines)
         let isInlineShortFailure = execState == .failed
+            && !trimmedResult.contains("[exit ")
             && !trimmedResult.hasPrefix("Tool failed: IPC error")
             && !trimmedResult.contains("[Python Error (exit ")
             && !trimmedResult.isEmpty
@@ -640,7 +645,7 @@ struct ChatTimelineProcessTool: View {
             if isTextOnlyRetryRefusal {
                 Label("安全文字重试不会调用工具，本次操作未执行。需要执行时，请发送新消息并明确确认。",
                       systemImage: "info.circle")
-                    .dsFont(.captionRegular)
+                    .conversationFont(.diagnostic)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, DS.Space.xs)
@@ -657,8 +662,8 @@ struct ChatTimelineProcessTool: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(DS.Color.statusDanger)
                             Text(bannerText)
-                                .dsFont(.captionRegular)
-                                .foregroundStyle(DS.Color.inkSecondary)
+                                .conversationFont(.diagnostic)
+                                .foregroundStyle(DS.Color.inkPrimary)
                                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 4)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -716,11 +721,11 @@ struct ChatTimelineProcessTool: View {
                 }
             } else if execState == .running {
                 Label("等待工具结果…", systemImage: "ellipsis")
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
             } else if execState == .unknown {
                 Label("结果回执未知", systemImage: "questionmark.circle")
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
             }
             if !activity.arguments.isEmpty && showRawArguments {
@@ -769,7 +774,7 @@ struct ChatTimelineProcessTool: View {
                     Image(systemName: "doc.text")
                         .font(.system(size: 10, weight: .semibold))
                     Text("打开文件")
-                        .dsFont(.captionRegular)
+                        .conversationFont(.diagnostic)
                 }
                 .foregroundStyle(DS.Color.accent)
                 .padding(.horizontal, DS.Space.xs)
@@ -785,7 +790,7 @@ struct ChatTimelineProcessTool: View {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 10, weight: .semibold))
                 Text(isLongPayload ? "分页记录" : "记录详情")
-                    .dsFont(.captionRegular)
+                    .conversationFont(.diagnostic)
             }
             .foregroundStyle(DS.Color.accent)
             .padding(.horizontal, DS.Space.xs)
@@ -914,8 +919,8 @@ struct ChatTimelineCompactTool: View {
     let approval: String?
     let onOpen: () -> Void
     let onOpenFile: (() -> Void)?
-    @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     private var execState: ChatToolExecutionState {
         ChatToolExecutionState(phase: activity.phase)
@@ -939,8 +944,8 @@ struct ChatTimelineCompactTool: View {
     var body: some View {
         Button(action: onOpen) {
             Group {
-                if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 0) {
+                if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize, execState != .succeeded {
+                    VStack(alignment: .leading, spacing: 3) {
                         leadingContent.frame(maxWidth: .infinity, alignment: .leading)
                         HStack {
                             Spacer(minLength: 0)
@@ -949,7 +954,7 @@ struct ChatTimelineCompactTool: View {
                     }
                 } else if !dynamicType.isAccessibilitySize {
                     HStack(alignment: .center, spacing: DS.Space.xs) {
-                        leadingContent
+                        leadingContent.frame(maxWidth: .infinity, alignment: .leading)
                         trailingStatus
                             .fixedSize(horizontal: true, vertical: false)
                             .layoutPriority(1)
@@ -962,11 +967,11 @@ struct ChatTimelineCompactTool: View {
                     .padding(.vertical, 4)
                 }
             }
-            .frame(maxWidth: dynamicType.isAccessibilitySize || horizontalSizeClass == .compact ? .infinity : nil,
+            .frame(maxWidth: .infinity,
                    minHeight: DS.Space.minTap, alignment: .leading)
             .padding(.horizontal, DS.Space.sm)
             .padding(.vertical, 2)
-            .background(DS.Color.surface.opacity(0.8), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+            .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
                     .strokeBorder(execState == .failed && !activity.wasBlockedByTextOnlyRetry ? DS.Color.statusDanger.opacity(0.22) : DS.Color.hairline,
@@ -998,13 +1003,13 @@ struct ChatTimelineCompactTool: View {
                     .fill(execState == .succeeded ? DS.Color.surface : tint.opacity(0.12))
                 Image(systemName: execState == .succeeded ? intent.icon : (activity.wasBlockedByTextOnlyRetry ? "minus.circle" : execState.icon))
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(execState == .succeeded ? DS.Color.inkSecondary : tint)
+                    .foregroundStyle(execState == .succeeded ? DS.Color.statusSuccess : tint)
             }
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
 
             Text(intent.title)
-                .font(DS.Font.intentTitle)
+                .conversationFont(.toolTitle)
                 .foregroundStyle(DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                 .lineSpacing(1.5)
@@ -1023,7 +1028,7 @@ struct ChatTimelineCompactTool: View {
             if execState == .succeeded, (activity.durationMs ?? 0) >= 1_000,
                let duration = activity.formattedDuration {
                 Text(duration)
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
                     .lineLimit(1)
             }
@@ -1274,7 +1279,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             .accessibilityHidden(true)
 
             Text(collapsedSummary(counts: counts))
-                .font(DS.Font.intentTitle)
+                .conversationFont(.toolTitle)
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
         }
@@ -1296,7 +1301,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             }
             if isExpanded, let dur = totalDurationText, counts.running == 0 {
                 Text(dur)
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
             }
             if counts.completed == activities.count {
@@ -1379,7 +1384,7 @@ private struct AggregatedSameFileReadRow: View {
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
             Text(title)
-                .font(DS.Font.intentTitle)
+                .conversationFont(.toolTitle)
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
         }
@@ -1389,7 +1394,7 @@ private struct AggregatedSameFileReadRow: View {
         HStack(spacing: 4) {
             if expanded, let ms = cluster.totalDurationMs {
                 Text(ToolIntentPresenter.formatCompactDuration(ms: ms))
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
             }
             Image(systemName: "checkmark")
@@ -1490,7 +1495,7 @@ struct ChatAssistantIdentity: View {
                 .foregroundStyle(DS.Color.inkSecondary)
             if let timestamp {
                 Text(timestamp.formatted(date: .omitted, time: .shortened))
-                    .font(DS.Font.metaMono)
+                    .conversationFont(.timing)
                     .foregroundStyle(DS.Color.inkTertiary)
             }
         }

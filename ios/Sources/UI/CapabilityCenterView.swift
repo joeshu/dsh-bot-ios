@@ -73,6 +73,7 @@ struct CapabilityCenterView: View {
     @ObservedObject var host: LocalAgentHost
     var sessionID: String? = nil
     var bot: BotProfile? = nil
+    var onOpenToolchain: (() -> Void)? = nil
     @State private var tools: [CapabilityCatalogItem] = []
     @State private var nextCursor: String?
     @State private var totalCount = 0
@@ -99,6 +100,13 @@ struct CapabilityCenterView: View {
     }
     var body: some View {
         List {
+            if !privateScope && liveBot?.isGroup != true {
+                if let onOpenToolchain {
+                    Button("会话工具链 · 安装和试用", action: onOpenToolchain)
+                } else if sessionID == nil {
+                    NavigationLink("会话工具链") { ConversationToolchainView(host: host) }
+                }
+            }
             Section("作用范围") {
                 Label(sessionID == nil ? "应用能力与配置" : "当前话题的工具登记", systemImage: "scope")
                 if let liveBot { LabeledContent("Bot 默认审批", value: liveBot.permissionModeLabel) }

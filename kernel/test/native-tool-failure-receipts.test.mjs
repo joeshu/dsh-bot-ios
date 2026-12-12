@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events'
+import { IPCRpcEndpoint } from '../runtime/ipc-protocol.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { configureIOSHost } from '../runtime/ios-host-package/index.mjs'
@@ -39,6 +41,11 @@ test('native Python failures retain partial output and report a failed job', asy
 
     receipt = { output: 'stopped', exitCode: 2 }
     await assert.rejects(executeIOSPython({ code: 'print(1)', botId: 'main', turnId: 'turn' }), /stopped/)
+    const unicode = '中' + '😀'.repeat(31_998) + '尾'
+    receipt = { output: unicode, exitCode: 0 }
+    const value = await executeIOSPython({ code: 'print(1)', botId: 'main', turnId: 'unicode' })
+    assert.equal(value.output.endsWith('尾'), true)
+    assert.equal(value.output.length, unicode.length)
     receipt = { output: 'success', exitCode: 0 }
     assert.deepEqual(await executeIOSPython({ code: 'print(1)', botId: 'main', turnId: 'turn' }), { output: 'success' })
   } finally {
@@ -46,6 +53,22 @@ test('native Python failures retain partial output and report a failed job', asy
     else process.env.DS_BOT_IOS_HOST = previousHostFlag
   }
 })
+
+// Use the real endpoint so an AbortSignal actually removes a pending request.
+function nativePythonPeer(calls, execute) {
+  const local = new EventEmitter()
+  const remote = new EventEmitter()
+  local.write = data => remote.emit('data', data)
+  remote.write = data => local.emit('data', data)
+  const peer = new IPCRpcEndpoint(remote)
+  for (const method of ['native.python.execute', 'native.python.cancel']) {
+    peer.handle(method, params => {
+      calls.push({ method, params })
+      return method === 'native.python.cancel' ? { cancelled: true } : execute()
+    })
+  }
+  return new IPCRpcEndpoint(local)
+}
 
 test('aborting native Python requests cancellation and keeps the worker slot until execution ends', async () => {
   const previousHostFlag = process.env.DS_BOT_IOS_HOST
@@ -55,12 +78,10 @@ test('aborting native Python requests cancellation and keeps the worker slot unt
   const started = new Promise(resolve => { startedExecution = resolve })
   const calls = []
   configureIOSHost({
-    rpc: { request: (method, params) => {
-      calls.push({ method, params })
-      if (method === 'native.python.cancel') return Promise.resolve({ cancelled: true })
+    rpc: nativePythonPeer(calls, () => {
       startedExecution()
       return new Promise(resolve => { finishExecution = resolve })
-    } },
+    }),
     runtime: {},
     workspace: '/tmp',
   })
@@ -70,6 +91,7 @@ test('aborting native Python requests cancellation and keeps the worker slot unt
     await started
     controller.abort()
     assert.deepEqual(calls.at(-1), { method: 'native.python.cancel', params: { botId: 'main', turnId: 'turn' } })
+    await new Promise(resolve => setImmediate(resolve))
     assert.equal(claimIOSPythonWorker(), undefined)
     finishExecution({ output: 'cancelled', exitCode: 1 })
     await assert.rejects(execution, /aborted/)
@@ -88,11 +110,9 @@ test('cancelling a native Python background job waits for the execution receipt'
   let finishExecution
   const calls = []
   configureIOSHost({
-    rpc: { request: (method, params) => {
-      calls.push({ method, params })
-      if (method === 'native.python.cancel') return Promise.resolve({ cancelled: true })
+    rpc: nativePythonPeer(calls, () => {
       return new Promise(resolve => { finishExecution = resolve })
-    } },
+    }),
     runtime: {},
     workspace: '/tmp',
   })
@@ -114,6 +134,7 @@ test('cancelling a native Python background job waits for the execution receipt'
     })
     runningJob.cancel()
     assert.equal(calls.at(-1).method, 'native.python.cancel')
+    await new Promise(resolve => setImmediate(resolve))
     assert.equal(claimIOSPythonWorker(), undefined)
     finishExecution({ output: 'cancelled', exitCode: 1 })
     assert.equal((await runningJob.done).status, 'killed')
@@ -148,6 +169,39 @@ test('native Python bridge failure requests cancellation of the execution', asyn
   }
 })
 
+test('one-shot iSH failures preserve stderr and guide the next tool choice', async () => {
+  let receipt
+  configureIOSHost({
+    rpc: { request: async () => receipt },
+    runtime: { botPolicies: new Map([['main', { permissionMode: 'autoReview' }]]) },
+    workspace: '/tmp',
+  })
+  const tools = new Map()
+  const context = {
+    web: { registerFetchProvider: () => () => {} },
+    tools: { register: tool => { tools.set(tool.name, tool); return () => {} } },
+    effect() {},
+  }
+  nativeTools.apply(context)
+  const execute = () => tools.get('terminal_exec').execute({ command: 'false' }, {
+    agent: { session: { id: 'session-test' } },
+  })
+  receipt = { isError: true, exitCode: 127, output: '[exit 127]\n/bin/ash: python3: not found' }
+  await assert.rejects(execute(), /python3: not found\n.*python_exec.*plistlib/)
+  receipt = { isError: true, exitCode: 1, output: '[exit 1]\n' }
+  await assert.rejects(execute(), /未输出错误详情/)
+  receipt = { isError: true, exitCode: 1, output: '[exit 1]\nactual stderr' }
+  await assert.rejects(execute(), { message: receipt.output })
+  receipt = { output: '[exit 0]\nok' }
+  assert.deepEqual(await execute(), receipt)
+  receipt = { output: '[exit 2]\nfailed without flag' }
+  await assert.rejects(execute(), /failed without flag/)
+  receipt = { output: '[exit 1]\nconflict', exitCode: 0 }
+  await assert.rejects(execute(), /不一致/)
+  receipt = {}
+  await assert.rejects(execute(), /退出状态缺失/)
+})
+
 test('persistent terminal reports failed, timed out and incomplete receipts as failures', async () => {
   let receipt
   configureIOSHost({
@@ -167,6 +221,8 @@ test('persistent terminal reports failed, timed out and incomplete receipts as f
   })
   receipt = { exitCode: 1, output: 'partial' }
   await assert.rejects(execute(), /\[exit 1\]\npartial/)
+  receipt = { exitCode: 127, output: '/bin/ash: python3: not found' }
+  await assert.rejects(execute(), /python_exec/)
   receipt = { timedOut: true, exitCode: -1, output: 'working' }
   await assert.rejects(execute(), /\[timedOut\]\nworking/)
   receipt = { output: 'partial' }

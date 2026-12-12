@@ -153,7 +153,8 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
       }, 120_000, spec.signal)
       spec.signal?.throwIfAborted()
     } catch (error) {
-      if (spec.signal?.aborted) cancelOpen()
+      spec.signal?.removeEventListener('abort', abortHandler)
+      if (spec.signal?.aborted || error?.message?.startsWith('IPC request timeout')) cancelOpen()
       throw error
     }
     const sessionId = opened?.sessionId
@@ -164,6 +165,9 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
     openedSessionId = sessionId
 
     const output = new PassThrough({ highWaterMark: 64 * 1024 })
+    // A terminal may fail before the caller attaches a stream reader. The
+    // done promise also reports the same failure to non-streaming callers.
+    output.on('error', () => {})
     let resolveDone
     let rejectDone
     let ended = false
@@ -174,10 +178,17 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
       resolveDone = resolve
       rejectDone = reject
     })
+    let unsubscribe
+    let unsubscribeClose
+    const cleanup = () => {
+      spec.signal?.removeEventListener('abort', abortHandler)
+      unsubscribe?.()
+      unsubscribeClose?.()
+    }
     const finish = (outcome) => {
       if (ended) return
       ended = true
-      spec.signal?.removeEventListener('abort', abortHandler)
+      cleanup()
       output.end()
       resolveDone(outcome)
       void closeNative().catch(() => {})
@@ -185,7 +196,7 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
     const fail = (error) => {
       if (ended) return
       ended = true
-      spec.signal?.removeEventListener('abort', abortHandler)
+      cleanup()
       output.destroy(error)
       rejectDone(error)
       void closeNative().catch(() => {})
@@ -196,43 +207,56 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
       }
       return nativeCloseTask
     }
-    const usePush = process.env.DSBOT_PTY_TRANSPORT !== 'poll' && typeof rpc.onNotification === 'function'
-    let unsubData
-    let unsubExit
+    const usePush = opened.pushOutput === true && process.env.DSBOT_PTY_TRANSPORT !== 'poll'
+      && typeof rpc.onNotification === 'function'
     if (usePush) {
-      unsubData = rpc.onNotification('native.web_terminal.data', (params) => {
+      let expectedSeq = 1
+      let pendingCredit = 0
+      let awaitingDrain = false
+      const grant = bytes => {
+        if (!ended && bytes > 0) {
+          void rpc.request('native.web_terminal.ack', { sessionId, bytes }, 5_000).catch(fail)
+        }
+      }
+      unsubscribe = rpc.onNotification((method, params) => {
         if (ended || params?.sessionId !== sessionId) return
-        revision += 1
-        if (params.truncated === true) {
-          output.write(Buffer.from('\r\n[terminal output truncated]\r\n'))
-        }
-        const bytes = typeof params.output === 'string' && params.output.length > 0
-          ? Buffer.from(params.output, 'base64')
-          : Buffer.alloc(0)
-        const byteLength = Number.isInteger(params.byteLength) ? params.byteLength : bytes.length
-        const ack = () => {
-          if (!ended && byteLength > 0) {
-            void rpc.request('native.web_terminal.ack', { sessionId, bytes: byteLength }, 5_000).catch(() => {})
-          }
-        }
-        if (bytes.length > 0) {
-          if (output.write(bytes)) ack()
-          else output.once('drain', ack)
-        } else {
-          ack()
-        }
-      })
-      unsubExit = rpc.onNotification('native.web_terminal.exit', (params) => {
-        if (ended || params?.sessionId !== sessionId) return
-        unsubData?.()
-        unsubExit?.()
-        if (typeof params.error === 'string' && params.error.length > 0) {
-          fail(new SubprocessError(`The iOS guest PTY ended with a transport error: ${params.error}`, 'SUBPROCESS_PTY_UNAVAILABLE'))
+        if (method !== 'native.web_terminal.data' && method !== 'native.web_terminal.exit') return
+        if (params.seq !== expectedSeq++) {
+          fail(new SubprocessError('Missing or out-of-order PTY output.', 'SUBPROCESS_PTY_UNAVAILABLE'))
           return
         }
-        const exitCode = Number.isInteger(params.exitCode) ? params.exitCode : null
-        finish({ exitCode, signal: null })
+        if (method === 'native.web_terminal.exit') {
+          if (params.error) {
+            fail(new SubprocessError('The iOS guest PTY ended with a transport error: ' + params.error, 'SUBPROCESS_PTY_UNAVAILABLE'))
+          } else {
+            finish({ exitCode: Number.isInteger(params.exitCode) ? params.exitCode : null, signal: null })
+          }
+          return
+        }
+        const bytes = Buffer.from(typeof params.output === 'string' ? params.output : '', 'base64')
+        if (!bytes.length || bytes.length !== params.byteLength) {
+          fail(new SubprocessError('Invalid PTY output size.', 'SUBPROCESS_PTY_UNAVAILABLE'))
+          return
+        }
+        revision++
+        if (params.truncated) output.write(Buffer.from('\r\n[terminal output truncated]\r\n'))
+        const writable = output.write(bytes)
+        if (writable && !awaitingDrain) grant(bytes.length)
+        else {
+          pendingCredit += bytes.length
+          if (awaitingDrain) return
+          awaitingDrain = true
+          output.once('drain', () => {
+            awaitingDrain = false
+            const credit = pendingCredit
+            pendingCredit = 0
+            grant(credit)
+          })
+        }
       })
+      unsubscribeClose = rpc.onClose?.(fail)
+      // Initial credit doubles as a subscription after both listeners are ready.
+      grant(64 * 1024)
     }
 
     const pump = async () => {
@@ -254,6 +278,7 @@ export class IOSGuestPTYSubprocess extends SubprocessRuntime {
             }
             throw readErr
           }
+          if (ended) return
           revision += 1
           let hadOutput = false
           if (result.truncated === true) {
