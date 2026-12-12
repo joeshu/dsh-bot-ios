@@ -1,5 +1,10 @@
 import Foundation
 
+struct LocalCommandFailure: Error {
+    let exitCode: Int32
+    let receipt: String
+}
+
 typealias LocalPythonRunHandler = @Sendable (String, String, String) async throws -> String
 typealias LocalPythonCancelHandler = @Sendable (String, String) async -> Void
 typealias LocalTerminalRunHandler = @Sendable (String, String, String) async throws -> String
@@ -179,12 +184,21 @@ actor ToolApprovals {
         let timeout: Task<Void, Never>
     }
 
+    private struct ApprovalTurn: Hashable {
+        let sessionId: String
+        let turnId: String
+    }
+    private var cancelledTurns = RecentTurnCancellations<ApprovalTurn>()
     private var pending: [String: Pending] = [:]
 
     func wait(id: String, turnId: String, sessionId: String, announce: () -> Void) async -> Bool {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                guard !Task.isCancelled else { continuation.resume(returning: false); return }
+                guard !Task.isCancelled, pending[id] == nil,
+                      !cancelledTurns.contains(ApprovalTurn(sessionId: sessionId, turnId: turnId)) else {
+                    continuation.resume(returning: false)
+                    return
+                }
                 let timeout = Task { [weak self] in
                     do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
                     await self?.finish(id, approved: false)
@@ -204,6 +218,9 @@ actor ToolApprovals {
     }
 
     func cancel(sessionId: String, turnId: String) {
+        if !turnId.isEmpty {
+            cancelledTurns.insert(ApprovalTurn(sessionId: sessionId, turnId: turnId))
+        }
         let matching = pending.compactMap { id, item in
             item.sessionId == sessionId && item.turnId == turnId ? id : nil
         }
@@ -343,6 +360,12 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
                "workspace_list", "workspace_read", "workspace_write", "workspace_search", "workspace_edit", "terminal_exec"].contains(name) else {
             throw IPCFrameError.remoteError(code: -32601, message: "Unsupported DSH native tool: \(name)")
         }
+        if name == "python_exec" && pythonRunner == nil {
+            return ["output": "原生 Python 当前不可用。", "isError": true]
+        }
+        if name == "terminal_exec" && terminalRunner == nil {
+            return ["output": "iSH 终端当前未连接。", "isError": true]
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: arguments),
               let encoded = String(data: data, encoding: .utf8) else {
             throw IPCFrameError.invalidJSON
@@ -351,18 +374,29 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
         call.id = "dsh_\(UUID().uuidString)"
         call.function.name = name
         call.function.arguments = encoded
-        let output = try await execute(call, sessionId: botId, turnId: turnId, isGroup: isGroup,
-                                       structuredWeb: name == "web_fetch", pythonRunner: pythonRunner,
-                                       terminalRunner: terminalRunner)
-        return ["output": output]
+        do {
+            let output = try await execute(call, sessionId: botId, turnId: turnId, isGroup: isGroup,
+                                           structuredWeb: name == "web_fetch", pythonRunner: pythonRunner,
+                                           terminalRunner: terminalRunner)
+            return ["output": output]
+        } catch let failure as EmbeddedPythonRunner.ScriptFailure {
+            return ["output": failure.localizedDescription, "exitCode": Int(failure.exitCode), "isError": true]
+        } catch let failure as LocalCommandFailure {
+            return ["output": failure.receipt, "exitCode": Int(failure.exitCode), "isError": true]
+        } catch let failure as ARM64GuestPTYProtocolError {
+            return ["output": "iSH · " + failure.localizedDescription, "isError": true]
+        } catch IPCFrameError.remoteError(_, let reason) where name == "python_exec" || name == "terminal_exec" {
+            return ["output": reason, "isError": true]
+        }
     }
 
     func cancelNativeTool(botId: String, turnId: String,
                           pythonCanceller: LocalPythonCancelHandler? = nil,
                           terminalCanceller: LocalTerminalCancelHandler? = nil) async {
         await approvals.cancel(sessionId: botId, turnId: turnId)
-        await pythonCanceller?(botId, turnId)
+        async let python: Void? = pythonCanceller?(botId, turnId)
         await terminalCanceller?(botId, turnId)
+        _ = await python
     }
 
     public func write(_ data: Data) {
@@ -774,10 +808,9 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
             summary = "本机进程内原生 CPython 3.15（需批准）\n\(stateDescription)\(resetDescription)，执行超时 \(timeout) 秒，输出最多 32,000 字符。代码可访问应用容器文件和网络。\n完整代码（\(code.count) 字符）：\n\(code)"
         case "terminal_exec":
             let command = args["command"] as? String ?? ""
-            do { _ = try ARM64GuestPTYCommandPolicy.validate(command) }
-            catch { return error.localizedDescription }
+            _ = try ARM64GuestPTYCommandPolicy.validate(command)
             guard terminalRunner != nil else { return "ARM64 Linux guest terminal is not connected." }
-            summary = "在隔离的 ARM64 Alpine Linux PTY 中执行（guest 网络已开启，工作区挂载于 /workspace）：\n\(command)"
+            summary = "在隔离的 ARM64 Alpine Linux PTY 中执行（工作区挂载于 /workspace，/tmp 与原生 Python 隔离，联网请求请用原生 Python）：\n\(command)"
         case "memory_list":
             let rootEntityId = SessionAddress(parsing: sessionId)?.botID ?? sessionId
             let requestedLayer = text("layer").lowercased()
@@ -884,7 +917,12 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
         }
         emit("approval.closed", ["approvalId": approvalId])
         try Task.checkCancellation()
-        guard approved else { return "The user did not approve this tool call." }
+        guard approved else {
+            if name == "python_exec" || name == "terminal_exec" {
+                throw IPCFrameError.remoteError(code: -32000, message: "未获批准或等待批准超时，工具未执行。")
+            }
+            return "The user did not approve this tool call."
+        }
 
         do {
             let rootEntityId = SessionAddress(parsing: sessionId)?.botID ?? sessionId
@@ -985,6 +1023,7 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
             }
         } catch {
             try Task.checkCancellation()
+            if name == "python_exec" || name == "terminal_exec" { throw error }
             return "Tool failed: \(error.localizedDescription)"
         }
     }

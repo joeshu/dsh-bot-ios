@@ -15,6 +15,7 @@ enum ToolCardPreviewSummary {
     }
 
     static func result(_ step: DSHToolActivity) -> String? {
+        if step.phase == "failed", let reason = ToolIntentPresenter.present(step).errorSnippet { return reason }
         guard step.result.utf8.prefix(parseLimit + 1).count <= parseLimit else {
             return "输出较长，展开后查看预览"
         }
@@ -606,6 +607,7 @@ public struct DSHToolBurstCard: View, Equatable {
         let icon: String
         let title: String
         let isFailed: Bool
+        let reason: String?
         let isNotExecuted: Bool
         let isRunning: Bool
     }
@@ -625,6 +627,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 icon: item.wasBlockedByTextOnlyRetry ? "minus.circle" : (item.phase == "failed" ? "exclamationmark.circle.fill" : intent.icon),
                 title: intent.title,
                 isFailed: item.phase == "failed" && !item.wasBlockedByTextOnlyRetry,
+                reason: intent.errorSnippet,
                 isNotExecuted: item.wasBlockedByTextOnlyRetry,
                 isRunning: item.phase == "started"
             )
@@ -658,7 +661,7 @@ public struct DSHToolBurstCard: View, Equatable {
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if summary.contains("展开查看各步用途") {
-            return "\(activities.count) 项工具操作"
+            return ToolIntentPresenter.compactGroupLabel(activities)
         }
         return summary
     }
@@ -805,7 +808,7 @@ public struct DSHToolBurstCard: View, Equatable {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {
                         compactHeader
-                        if !isExpanded && allCompleted && !localizedToolPills.isEmpty {
+                        if !isExpanded && allCompleted && localizedToolPills.count > 1 {
                             compactCategoryStrip
                         }
                     } else {
@@ -920,7 +923,8 @@ public struct DSHToolBurstCard: View, Equatable {
                                             }
                                         }
                                         if step.isFailed || step.isNotExecuted {
-                                            Text(step.isNotExecuted ? "未执行 · 安全文字重试未调用工具" : "执行失败 · 展开查看原因与结果")
+                                            Text(step.isNotExecuted ? "未执行 · 安全文字重试未调用工具" : (step.reason ?? "执行失败 · 展开查看详情"))
+                                                .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                                                 .dsFont(.navMeta)
                                                 .foregroundStyle(step.isFailed ? DS.Color.statusDanger : DS.Color.statusWarning)
                                                 .padding(.leading, 18)

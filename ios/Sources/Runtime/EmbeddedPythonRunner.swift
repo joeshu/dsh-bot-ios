@@ -3,6 +3,21 @@ import Foundation
 /// Thread-safe Swift wrapper over `EmbeddedPythonBridge.c` (BeeWare `Python.xcframework`).
 /// Provides isolated, bounded, cancellable native ARM64 CPython execution with zero WASM/JIT dependency.
 public actor EmbeddedPythonRunner {
+    struct ScriptFailure: LocalizedError {
+        let exitCode: Int32
+        let traceback: String
+        let output: String
+        var errorDescription: String? {
+            let lastLine = traceback.split(separator: "\n").last ?? "Python 执行失败"
+            let reason = String(lastLine.prefix(512))
+            let hint = reason.contains("PermissionError") && reason.contains("/tmp/")
+                ? "\niOS 原生 Python 请使用 tempfile.TemporaryDirectory()，与 iSH 共享文件请使用 WORKSPACE。"
+                : ""
+            let logs = output.isEmpty ? "" : "\n\n[stdout]\n" + output
+            return "[Python Error (exit \(exitCode))]\n\(reason)\(hint)\n\(traceback)\(logs)"
+        }
+    }
+
     public static let shared = EmbeddedPythonRunner()
 
     public static var isAvailable: Bool {
@@ -21,18 +36,36 @@ public actor EmbeddedPythonRunner {
     }
 
     private var activeExecution: (id: UUID, key: ActiveKey)?
+    private var cancelledTurns = RecentTurnCancellations<ActiveKey>()
     private var waitingExecutions: [WaitingExecution] = []
 
-    private func acquireExecution(id: UUID, key: ActiveKey) async throws {
+    private func acquireExecution(id: UUID, key: ActiveKey, isScript: Bool = false) async throws {
+        if isScript && cancelledTurns.contains(key) { throw CancellationError() }
         try Task.checkCancellation()
         if activeExecution == nil {
             dsbot_prepare_python_execution()
             activeExecution = (id, key)
             return
         }
+        // Package maintenance has its own lifecycle. Only expire queued scripts.
+        var timeout: Task<Void, Never>?
+        if isScript {
+            timeout = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+                await self?.expireWaitingScript(id: id)
+            }
+        }
+        defer { timeout?.cancel() }
         try await withCheckedThrowingContinuation { continuation in
             waitingExecutions.append(WaitingExecution(id: id, key: key, continuation: continuation))
         }
+    }
+
+    private func expireWaitingScript(id: UUID) {
+        guard let index = waitingExecutions.firstIndex(where: { $0.id == id }) else { return }
+        waitingExecutions.remove(at: index).continuation.resume(throwing: IPCFrameError.remoteError(
+            code: -32000, message: "原生 Python 排队超过 30 秒，脚本尚未启动。请等当前任务完成后再试。"
+        ))
     }
 
     private func releaseExecution(id: UUID) {
@@ -219,9 +252,8 @@ public actor EmbeddedPythonRunner {
             stateful: stateful,
             resetState: resetState
         )
-        if let err = execution.error, !err.isEmpty {
-            let combined = execution.output.isEmpty ? err : "\(execution.output)\n\(err)"
-            throw IPCFrameError.remoteError(code: -32000, message: combined)
+        if execution.exitCode != 0 || execution.error?.isEmpty == false {
+            throw ScriptFailure(exitCode: execution.exitCode, traceback: execution.error ?? "", output: execution.output)
         }
         return execution.output.isEmpty ? "(无输出)" : execution.output
     }
@@ -269,8 +301,9 @@ public actor EmbeddedPythonRunner {
         let key = ActiveKey(sessionID: sessionID, turnID: turnID)
         let requestID = UUID()
         return try await withTaskCancellationHandler {
-            try await acquireExecution(id: requestID, key: key)
+            try await acquireExecution(id: requestID, key: key, isScript: true)
             defer { releaseExecution(id: requestID) }
+            guard !cancelledTurns.contains(key) else { throw CancellationError() }
             try Task.checkCancellation()
             guard let sitePackagesPath = Self.resolvedSitePackagesURL()?.path else {
                 throw IPCFrameError.remoteError(code: -32000, message: "无法恢复 Python 软件包目录。")
@@ -311,6 +344,7 @@ public actor EmbeddedPythonRunner {
 
     public func cancel(sessionID: String, turnID: String) async {
         let key = ActiveKey(sessionID: sessionID, turnID: turnID)
+        if !turnID.isEmpty { cancelledTurns.insert(key) }
         let cancelled = waitingExecutions.filter { $0.key == key }
         waitingExecutions.removeAll { $0.key == key }
         for waiter in cancelled {
@@ -330,7 +364,7 @@ public actor EmbeddedPythonRunner {
         }.value
     }
 
-    private static let toolkitVersionMarker = "# dsbot_toolkit v3"
+    private static let toolkitVersionMarker = "# dsbot_toolkit v4"
 
     /// Idempotently writes the pure-Python `dsbot_toolkit.py` helper module into `site-packages/`
     /// so `python_exec` and `python_job_start` have zero-dependency host HTTP/HTTPS, DNS, concurrent
@@ -339,9 +373,10 @@ public actor EmbeddedPythonRunner {
         guard !sitePackagesPath.isEmpty else { return }
         let targetURL = URL(fileURLWithPath: sitePackagesPath, isDirectory: true)
             .appendingPathComponent("dsbot_toolkit.py")
-        if let existing = try? String(contentsOf: targetURL, encoding: .utf8),
-           existing.contains(toolkitVersionMarker) {
-            return
+        if let file = try? FileHandle(forReadingFrom: targetURL) {
+            defer { try? file.close() }
+            let header = Data((toolkitVersionMarker + "\n").utf8)
+            if (try? file.read(upToCount: header.count)) == header { return }
         }
         let source = """
         \(toolkitVersionMarker)
@@ -351,6 +386,7 @@ public actor EmbeddedPythonRunner {
         import re
         import socket
         import ssl
+        import tempfile
         import urllib.error
         import urllib.parse
         import urllib.request
@@ -358,14 +394,25 @@ public actor EmbeddedPythonRunner {
         WORKSPACE = os.environ.get("WORKSPACE") or os.getcwd()
 
         def resolve_path(p="."):
-            raw = str(p or ".").strip() or "."
-            if raw == "/workspace":
+            raw = os.fsdecode(p or ".")
+            if raw in ("/workspace", "files"):
                 return WORKSPACE
             if raw.startswith("/workspace/"):
-                raw = raw[len("/workspace/"):]
+                raw = raw[len("/workspace/"):].lstrip("/")
             elif raw.startswith("files/"):
-                raw = raw[len("files/"):]
+                raw = raw[len("files/"):].lstrip("/")
             return raw if os.path.isabs(raw) else os.path.join(WORKSPACE, raw)
+
+        def ish_path(p="."):
+            root = os.path.realpath(WORKSPACE)
+            target = os.path.realpath(resolve_path(p))
+            if os.path.commonpath((root, target)) != root:
+                raise ValueError("Only WORKSPACE files are shared with iSH")
+            relative = os.path.relpath(target, root)
+            return "/workspace" if relative == "." else "/workspace/" + relative
+
+        def scratch_dir():
+            return tempfile.TemporaryDirectory(prefix="dsbot-")
 
         def local_time():
             return datetime.datetime.now().astimezone().isoformat(timespec="seconds")

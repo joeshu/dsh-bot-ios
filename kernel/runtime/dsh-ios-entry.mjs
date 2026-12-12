@@ -32,7 +32,7 @@ import { mountIOSScheduleTools, iosSchedulePublicTask, iosScheduleTaskVisible } 
 import { isIOSPrivateSessionId } from '@dsbot/dsh-ios-host/private-session-access'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { assembleAssistantStream, createUserMessage } from '@deepseek-ai/dsh-llm'
-import { IPCRpcEndpoint, clipChatPresentationOrder, projectChatCompletion } from './ipc-protocol.mjs'
+import { IPCRpcEndpoint, clipChatPresentationOrder, previewCounts, projectChatCompletion } from './ipc-protocol.mjs'
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { capabilityCatalogPage } from './capability-catalog.mjs'
@@ -971,11 +971,24 @@ function excerpt(value, limit = 2_400) {
   return text
 }
 
+// Old native failures mixed stdout with a traceback. Retain the exception
+// at the end through both the live and the smaller history projection.
+function resultPreview(text, limit) {
+  if (typeof text !== 'string' || text.length <= limit ||
+      !text.includes('Traceback (most recent call last):') || text.includes('[Python Error (exit ')) {
+    return excerpt(text, limit)
+  }
+  const bounded = excerpt(text, limit)
+  if (bounded === text) return text
+  const tail = Array.from(text.slice(-480)).slice(-240).join('')
+  return excerpt(text, limit - 250) + '\n' + tail
+}
+
 function toolResultText(message, error) {
   const text = Array.isArray(message?.content)
     ? message.content.filter((block) => block?.type === 'text').map((block) => String(block.text ?? '')).join('\n')
     : ''
-  return excerpt(text || error?.reason || error?.code || (message?.isError ? '工具调用失败。' : '工具已完成。'))
+  return resultPreview(text || error?.reason || error?.code || (message?.isError ? '工具调用失败。' : '工具已完成。'), 2400)
 }
 
 function fullToolResultText(message, error) {
@@ -1208,7 +1221,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
             '- **Execution intent**: For Python, JavaScript and terminal calls, provide a brief concrete task and target in the user language using `purpose` before `code`/`command` when supported. For `run_code`, use its existing `description` field for the concrete task purpose. Describe the intended action; never claim validation success before the result.',
             '- **`js_eval`**: Ultra-fast zero-IO QuickJS (16 MiB, 2s) for tiny math/regex/JSON snippets (supports expressions & top-level `return`).',
             '- **`node_exec` / `node_job_start`**: Isolated Node.js 24 Worker (~64–99 MB V8 JS heap limit, off-heap Buffers separate, ESM + native TypeScript `language:"ts"`, no `require()` or `WebAssembly`, `openSQLite()` via `node:sqlite`, WebCrypto, scoped `workspace` API on `files/`: `read`/`readText`/`readBytes`/`readJSON`/`write`/`writeText`/`writeBytes`/`writeJSON`/`append`/`stat`/`list`/`exists`/`mkdir`/`remove`). Prefer for CSV/JSON/SQLite analysis and generating interactive HTML/SVG charts into `files/`.',
-            '- **`python_exec` / `python_job_start` / `python_pkg`**: Native CPython 3.15 (Route C) with cwd=`files/` (`os.getcwd()` / `os.environ["WORKSPACE"]`), pre-installed `import dsbot_toolkit as dt` (`dt.http_request`, `dt.http_head`, `dt.dir_probe`, `dt.dns_resolve`, `dt.tcp_probe`, `dt.resolve_path`, `dt.local_time`), AST final-expression auto-printing, stateful REPL (`stateful:true` default, `reset:true` to clear), pure-Python wheels via `python_pkg`, and **host outbound TCP/HTTP/HTTPS** (the toolkit requires certificate verification and reports structured error categories). API keys are intentionally NOT injected into Python `os.environ` for secret isolation.',
+            '- **`python_exec` / `python_job_start` / `python_pkg`**: Native CPython 3.15 (Route C) with cwd=`files/` (`os.getcwd()` / `os.environ["WORKSPACE"]`), pre-installed `import dsbot_toolkit as dt` (`dt.http_request`, `dt.http_head`, `dt.dir_probe`, `dt.dns_resolve`, `dt.tcp_probe`, `dt.resolve_path`, `dt.local_time`), AST final-expression auto-printing, stateful REPL (`stateful:true` default, `reset:true` to clear), pure-Python wheels via `python_pkg`, and **host outbound TCP/HTTP/HTTPS** (the toolkit requires certificate verification and reports structured error categories). Use tempfile.TemporaryDirectory() for scratch space, never a literal /tmp path. Guest /tmp is separate. Exchange files via WORKSPACE in Python and /workspace in iSH. Map paths using dt.resolve_path(guest_path) and dt.ish_path(host_path). API keys are intentionally NOT injected into Python `os.environ` for secret isolation.',
             '- **`terminal_exec` / `terminal_session` / `terminal_job_start`**: Offline ARM64 Alpine 3.23 Linux toolbox (iSH rootfs, `/proc/ish`, POSIX `TZ` synced, `/workspace/bin` on `PATH`, `/dev/fd` & `/dev/shm` ready) mounted at `/workspace` (the **only** live host↔guest bridge). To install offline Alpine CLI tools (`jq`, `ripgrep`, `sqlite`, `git`, `file`, `patch`, `diffutils`), use `terminal_session(action="apk_install", packages=[...])`. **Hard rules**: (1) iSH guest has **no openrc / no outbound network** — all HTTP/HTTPS/DNS/TCP probes go to `python_exec` (`dsbot_toolkit`), `web_fetch`, or `browser_*` (use `web_search` only if registered in your active tool list); (2) `ip`/`ifconfig`/`route`/`arp`/`netstat`/`ss`/`nslookup`/`dig` are blocked (iSH netlink spin-hang); (3) `terminal_exec` is non-interactive (`</dev/null`), use `terminal_session` + `send` for interactive stdin.',
             '- **Tool status is not task success**: Do not emit skill markup in the user-facing answer or call it a loaded skill. Report concrete tool results; a successful execution does not validate its downstream output.',
             '- **Internal review evidence**: Separate observed results, inferences and untested capabilities. One hostname and two short samples do not establish system-wide routing, proxy identity or long-term stability. Record build/version, sampling conditions and test scope. Classify DNS, TCP, certificate and HTTP evidence independently; never recommend disabling TLS checks. Public CA bundles do not trust private roots. Approved native HTTPS fetch follows its own trust policy and is not guaranteed to succeed. Never dump secrets or pass them into model-generated diagnostics.',
@@ -3331,6 +3344,12 @@ rpc.handle('session.skills.save', async ({ skillId } = {}) => {
   return saveDistilledSkill(WORKSPACE_FILES, candidate)
 })
 
+// Native PTYs send notifications without an RPC id. Keep the request form
+// for peers that explicitly wait for an acknowledgement.
+rpc.onNotification((method, params) => {
+  if (method === 'job.chunk') dispatchTerminalJobChunk(params)
+})
+
 rpc.handle('job.chunk', async (params = {}) => {
   return { ok: dispatchTerminalJobChunk(params) }
 })
@@ -4517,7 +4536,7 @@ function historyMessagePreview(row) {
   const textSuffix = content === row.content ? 0 : trailer.length
   const thinkingSuffix = reasoning === row.reasoning ? 0 : trailer.length
   return {
-    ...row, content, reasoning,
+    ...row, content, reasoning, ...previewCounts(row, content, reasoning),
     ...(row.presentationOrder ? {
       presentationOrder: clipChatPresentationOrder(row.presentationOrder,
         content.length - textSuffix, reasoning.length - thinkingSuffix, textSuffix, thinkingSuffix),
@@ -4754,7 +4773,7 @@ rpc.handle('session.history.reconcile', async ({ sessionId, startSeq, endSeq, cu
       const contextEvents = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
       if (hasToolCalls) {
         toolActivities = eventToolActivities(contextEvents, sessionId, nextCursor, 64, cursor).map((row) => ({
-          ...row, arguments: excerpt(row.arguments, 600), result: excerpt(row.result, 600),
+          ...row, arguments: excerpt(row.arguments, 600), result: resultPreview(row.result, 600),
         }))
       }
       if (hasApprovals) {
@@ -4857,7 +4876,7 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
     return {
       messages: visibleMessages.map(historyMessagePreview),
       toolActivities: eventToolActivities(toolContext, sessionId, end, maxScan, start).map((row) => ({
-        ...row, arguments: excerpt(row.arguments, 600), result: excerpt(row.result, 600),
+        ...row, arguments: excerpt(row.arguments, 600), result: resultPreview(row.result, 600),
       })),
       approvals: eventApprovalAudits(approvals, sessionId, 80, events),
       hasMore: start > 0,

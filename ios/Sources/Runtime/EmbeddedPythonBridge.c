@@ -80,15 +80,18 @@ static const char *SANDBOX_RUNNER_PY =
     "    if site_packages_dir and os.path.isdir(site_packages_dir):\n"
     "        if site_packages_dir not in sys.path:\n"
     "            sys.path.insert(0, site_packages_dir)\n"
-    "    if workspace_dir and os.path.isdir(workspace_dir):\n"
-    "        os.environ['WORKSPACE'] = workspace_dir\n"
-    "        os.environ['DSH_WORKSPACE'] = workspace_dir\n"
+    "    if workspace_dir:\n"
     "        try:\n"
     "            os.chdir(workspace_dir)\n"
-    "        except OSError:\n"
-    "            pass\n"
+    "        except OSError as exc:\n"
+    "            return ('', 'WorkspaceError: ' + str(exc))\n"
+    "        os.environ['WORKSPACE'] = workspace_dir\n"
+    "        os.environ['DSH_WORKSPACE'] = workspace_dir\n"
     "        if workspace_dir not in sys.path:\n"
     "            sys.path.append(workspace_dir)\n"
+    "        toolkit = sys.modules.get('dsbot_toolkit')\n"
+    "        if toolkit is not None:\n"
+    "            toolkit.WORKSPACE = workspace_dir\n"
     "    if session_id and reset_state:\n"
     "        __dsbot_sessions.pop(session_id, None)\n"
     "        if session_id in __dsbot_session_order:\n"
@@ -135,7 +138,9 @@ static const char *SANDBOX_RUNNER_PY =
     "        sys.stdout = old_out\n"
     "        sys.stderr = old_err\n"
     "    out = buf.getvalue()\n"
-    "    return (out, err_text[:max_chars])\n";
+    "    if len(err_text) > max_chars:\n"
+    "        err_text = err_text[:max_chars-4096] + '\\n...\\n' + err_text[-4091:]\n"
+    "    return (out, err_text)\n";
 
 static int ensure_python_initialized_locked(const char *python_home, char **err_out) {
     if (g_py_initialized) return 0;
@@ -223,40 +228,60 @@ static int ensure_python_initialized_locked(const char *python_home, char **err_
     return 0;
 }
 
+// Python executions are serialized by g_py_mutex. Use a separate lock so
+// cancellation never waits on the interpreter or on the GIL.
+static pthread_mutex_t watchdog_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t watchdog_changed = PTHREAD_COND_INITIALIZER;
+
 typedef struct {
-    int timeout_ms;
+    struct timespec deadline;
     atomic_int done;
 } WatchdogCtx;
 
 static void *timeout_watchdog_thread(void *arg) {
     WatchdogCtx *w = (WatchdogCtx *)arg;
-    int elapsed = 0;
-    const int step_ms = 50;
-    while (elapsed < w->timeout_ms) {
-        if (atomic_load(&w->done)) return NULL;
-        if (atomic_load(&g_py_cancel_requested)) break;
-        struct timespec ts = { .tv_sec = 0, .tv_nsec = step_ms * 1000000L };
-        nanosleep(&ts, NULL);
-        elapsed += step_ms;
-    }
-    if (!atomic_load(&w->done)) {
-        unsigned long tid = atomic_load(&g_active_worker_tid);
-        if (tid != 0) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt);
-            PyGILState_Release(gstate);
+    pthread_mutex_lock(&watchdog_lock);
+    while (!atomic_load(&w->done) && !atomic_load(&g_py_cancel_requested)) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        struct timespec remaining = {
+            .tv_sec = w->deadline.tv_sec - now.tv_sec,
+            .tv_nsec = w->deadline.tv_nsec - now.tv_nsec
+        };
+        if (remaining.tv_nsec < 0) {
+            remaining.tv_sec--;
+            remaining.tv_nsec += 1000000000L;
         }
+        if (remaining.tv_sec < 0) break;
+        if (pthread_cond_timedwait_relative_np(&watchdog_changed, &watchdog_lock, &remaining) != 0) break;
+    }
+    pthread_mutex_unlock(&watchdog_lock);
+    if (!atomic_load(&w->done)) {
+        PyGILState_STATE gstate = PyGILState_Ensure();
+        unsigned long tid = atomic_load(&g_active_worker_tid);
+        if (tid && !atomic_load(&w->done)) {
+            if (PyThreadState_SetAsyncExc(tid, PyExc_KeyboardInterrupt) > 1) {
+                PyThreadState_SetAsyncExc(tid, NULL);
+            }
+        }
+        PyGILState_Release(gstate);
     }
     return NULL;
 }
 
 void dsbot_cancel_python_execution(void) {
+    pthread_mutex_lock(&watchdog_lock);
     atomic_store(&g_py_cancel_requested, 1);
+    pthread_cond_signal(&watchdog_changed);
+    pthread_mutex_unlock(&watchdog_lock);
 }
 
 void dsbot_python_gc(int clear_sessions) {
-    if (!g_py_initialized) return;
     if (pthread_mutex_trylock(&g_py_mutex) != 0) return;
+    if (!g_py_initialized) {
+        pthread_mutex_unlock(&g_py_mutex);
+        return;
+    }
     PyGILState_STATE gstate = PyGILState_Ensure();
     PyObject *main_mod = PyImport_AddModule("__main__");
     PyObject *main_dict = main_mod ? PyModule_GetDict(main_mod) : NULL;
@@ -310,16 +335,30 @@ static DSBotPythonResult execute_python_session(
         return result;
     }
 
-    WatchdogCtx watchdog = { .timeout_ms = timeout_ms, .done = 0 };
+    WatchdogCtx watchdog = { .done = 0 };
+    clock_gettime(CLOCK_MONOTONIC, &watchdog.deadline);
+    watchdog.deadline.tv_sec += timeout_ms / 1000;
+    watchdog.deadline.tv_nsec += (timeout_ms % 1000) * 1000000L;
+    if (watchdog.deadline.tv_nsec >= 1000000000L) {
+        watchdog.deadline.tv_sec++;
+        watchdog.deadline.tv_nsec -= 1000000000L;
+    }
     pthread_t watchdog_tid;
-    int watchdog_started = 0;
 
     PyGILState_STATE gstate = PyGILState_Ensure();
     PyThreadState *tstate = PyThreadState_Get();
     atomic_store(&g_active_worker_tid, tstate ? tstate->thread_id : 0);
 
-    if (pthread_create(&watchdog_tid, NULL, timeout_watchdog_thread, &watchdog) == 0) {
-        watchdog_started = 1;
+    if (atomic_load(&g_py_cancel_requested) ||
+        pthread_create(&watchdog_tid, NULL, timeout_watchdog_thread, &watchdog) != 0) {
+        atomic_store(&g_active_worker_tid, 0);
+        PyGILState_Release(gstate);
+        result.error = strdup(atomic_load(&g_py_cancel_requested)
+            ? "Local Python execution was cancelled before starting."
+            : "Python timeout monitor unavailable. Script was not started.");
+        result.exit_code = 1;
+        pthread_mutex_unlock(&g_py_mutex);
+        return result;
     }
 
     PyObject *main_mod = PyImport_AddModule("__main__");
@@ -373,12 +412,12 @@ static DSBotPythonResult execute_python_session(
     }
 
     atomic_store(&g_active_worker_tid, 0);
+    pthread_mutex_lock(&watchdog_lock);
     atomic_store(&watchdog.done, 1);
+    pthread_cond_signal(&watchdog_changed);
+    pthread_mutex_unlock(&watchdog_lock);
     PyGILState_Release(gstate);
-
-    if (watchdog_started) {
-        pthread_join(watchdog_tid, NULL);
-    }
+    pthread_join(watchdog_tid, NULL);
 
     pthread_mutex_unlock(&g_py_mutex);
     return result;

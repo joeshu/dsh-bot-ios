@@ -40,6 +40,8 @@ struct ChatThinkingDisclosure: View, Equatable {
             sameContent = lhs.content == rhs.content
         }
         return sameContent
+            && lhs.contentCharacterCount == rhs.contentCharacterCount
+            && lhs.isHistoryExcerpt == rhs.isHistoryExcerpt
             && lhs.presentationID == rhs.presentationID
             && lhs.isComplete == rhs.isComplete
             && lhs.durationSeconds == rhs.durationSeconds
@@ -56,6 +58,8 @@ struct ChatThinkingDisclosure: View, Equatable {
     var contentRevision: Int? = nil
     var contentByteCount: Int? = nil
     var contentCharacterCount: Int? = nil
+    var isHistoryExcerpt = false
+    var onOpenHistory: (() -> Void)? = nil
     var onOpenReader: ((ChatThinkingReaderSnapshot) -> Void)? = nil
 
     @Environment(\.chatPresentationSession) private var session
@@ -86,6 +90,10 @@ struct ChatThinkingDisclosure: View, Equatable {
     }
 
     private func openReader() {
+        if isHistoryExcerpt, let onOpenHistory {
+            onOpenHistory()
+            return
+        }
         // Freeze the full text once on request; new deltas must not move a selection.
         let snapshot = ChatThinkingReaderSnapshot(content: content, isComplete: isComplete,
                                                    characterCount: content.count)
@@ -95,7 +103,7 @@ struct ChatThinkingDisclosure: View, Equatable {
     }
 
     private var disclosureTitle: some View {
-        Text(isComplete ? "思考过程" : "正在思考")
+        Text(isComplete ? "深度思考" : "正在思考")
             .dsFont(.captionSemibold)
             .foregroundStyle(isComplete ? DS.Color.inkSecondary : DS.Color.statusThinking)
     }
@@ -114,8 +122,10 @@ struct ChatThinkingDisclosure: View, Equatable {
             } else if !isComplete, let startedAt {
                 ToolElapsedLabel(startedAt: startedAt)
             }
-            if resolvedCharacterCount > 0 {
-                Text((isComplete ? "" : "约 ") + ChatThinkingPresentation.compactCount(resolvedCharacterCount))
+            if isHistoryExcerpt && contentCharacterCount == nil {
+                Text("预览")
+            } else if resolvedCharacterCount > 0 {
+                Text((isComplete && !isHistoryExcerpt ? "" : "约 ") + ChatThinkingPresentation.compactCount(resolvedCharacterCount))
             }
         }
         .font(DS.Font.metaMono)
@@ -149,14 +159,15 @@ struct ChatThinkingDisclosure: View, Equatable {
                 }
                 .padding(.horizontal, DS.Space.sm)
                 .frame(minHeight: DS.Space.minTap)
-                .background(DS.Color.statusThinking.opacity(isComplete ? 0.05 : 0.10),
+                .background(DS.Color.statusThinking.opacity(isComplete ? 0.09 : 0.13),
                             in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isComplete ? "思考已结束" : "正在思考")
             .accessibilityValue([expanded ? "已展开" : "已折叠",
-                                 (isComplete ? "" : "约 ") + ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
+                                 isHistoryExcerpt && contentCharacterCount == nil ? "预览" :
+                                    (isComplete && !isHistoryExcerpt ? "" : "约 ") + ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
                 .joined(separator: "，"))
             .accessibilityHint(expanded ? "双击收起思考预览" : "双击展开思考预览，可查看完整内容")
 
@@ -180,7 +191,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                     .lineSpacing(3)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .lineLimit(6)
-                    .truncationMode(.head)
+                    .truncationMode(isHistoryExcerpt ? .tail : .head)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(preview.isTail ? "最近思考片段：\(preview.text)" : preview.text)
 
@@ -229,7 +240,7 @@ struct ChatThinkingDisclosure: View, Equatable {
                     UIPasteboard.general.string = content
                     DSHaptics.notify(.success)
                 } label: {
-                    Label("复制思考全文", systemImage: "doc.on.doc")
+                    Label(isHistoryExcerpt ? "复制思考预览" : "复制思考全文", systemImage: "doc.on.doc")
                 }
                 #endif
             }
@@ -616,6 +627,8 @@ struct ChatTimelineProcessTool: View {
         let resultHead = Self.utf8Prefix(activity.result, maxBytes: 1_280)
         let trimmedResult = resultHead.trimmingCharacters(in: .whitespacesAndNewlines)
         let isInlineShortFailure = execState == .failed
+            && !trimmedResult.hasPrefix("Tool failed: IPC error")
+            && !trimmedResult.contains("[Python Error (exit ")
             && !trimmedResult.isEmpty
             && activity.result.utf8.prefix(1_281).count <= 1_280
             && trimmedResult.count <= 320
@@ -692,10 +705,10 @@ struct ChatTimelineProcessTool: View {
                                 .padding(.top, DS.Space.xs)
                         }
                     } label: {
-                        Label("查看原始错误结果", systemImage: "doc.text.magnifyingglass")
+                        Label("错误详情", systemImage: "doc.text.magnifyingglass")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(DS.Color.inkSecondary)
-                            .frame(minHeight: DS.Space.minTap)
+                            .padding(.vertical, 4)
                     }
                     .tint(DS.Color.inkTertiary)
                 } else {
@@ -1109,7 +1122,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             let c = counts[label] ?? 1
             return c > 1 ? "\(label) ×\(c)" : label
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return parts.count < 2 ? nil : parts.joined(separator: " · ")
     }
 
     private var totalDurationText: String? {
@@ -1122,7 +1135,7 @@ struct ChatParallelToolClusterView: View, Equatable {
         if counts.running > 0 { return "正在处理 \(activities.count) 项工具" }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if !summary.contains("展开查看各步用途") { return summary }
-        return "\(activities.count) 项工具操作"
+        return ToolIntentPresenter.compactGroupLabel(activities)
     }
 
     var body: some View {

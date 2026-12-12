@@ -117,6 +117,6 @@ test('DSBot-Plugin-4: Swift team model, room view, and approvals UI cover /api/b
 
   // Candidate version lock for the current unsigned preview.
   const projectYml = fs.readFileSync(path.join(repoRoot, 'ios/project.yml'), 'utf8');
-  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.48"'));
-  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "102"'));
+  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.49"'));
+  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "103"'));
 });

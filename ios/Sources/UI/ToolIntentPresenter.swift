@@ -208,6 +208,24 @@ public enum ToolIntentPresenter {
         )
     }
 
+    static func compactGroupLabel(_ activities: [DSHToolActivity]) -> String {
+        guard let first = activities.first,
+              activities.allSatisfy({ $0.toolName == first.toolName }) else {
+            return "\(activities.count) 项工具操作"
+        }
+        let badge = localizedToolBadge(for: first.toolName).label
+        guard ["read", "workspace_read", "edit", "workspace_edit", "write", "workspace_write"].contains(first.toolName) else {
+            return "\(badge) ×\(activities.count)"
+        }
+        let names = activities.compactMap { present($0).targetPill }
+        guard names.count == activities.count, let name = names.first else {
+            return "\(badge) ×\(activities.count)"
+        }
+        let files = Set(names)
+        let target = files.count == 1 ? name : "\(name) 等"
+        return "\(badge) \(target) · \(activities.count) 次"
+    }
+
     /// Only shared explicit purposes may name an entire group. Mixed and
     /// missing purposes remain a factual count rather than the first task.
     public static func groupSummary(_ activities: [DSHToolActivity]) -> String {
@@ -665,7 +683,37 @@ public enum ToolIntentPresenter {
     }
 
     private static func extractErrorSnippet(from result: String) -> String? {
-        let prefix = utf8Prefix(result, maxBytes: 256)
+        let prefix = utf8Prefix(result, maxBytes: 1024)
+        if prefix.hasPrefix("[exit "), let line = prefix.split(separator: "\n").dropFirst().first {
+            return truncateSingleLine("iSH · " + String(line), limit: 120)
+        }
+        if prefix.contains("[Python Error (exit ") || prefix.contains("Traceback (most recent call last)") ||
+            prefix.hasPrefix("Tool failed: IPC error (-32000):") {
+            let tail = String(decoding: result.utf8.suffix(2048), as: UTF8.self)
+            let lines = (prefix + "\n" + tail).split(separator: "\n")
+            if let marker = lines.firstIndex(where: { $0.contains("[Python Error (exit ") }),
+               marker + 1 < lines.count, !lines[marker + 1].hasPrefix("Traceback") {
+                let reason = String(lines[marker + 1])
+                if reason.contains("PermissionError") && reason.contains("/tmp/") {
+                    return "iOS 无权写入 /tmp，请用 tempfile.TemporaryDirectory() 或 WORKSPACE。"
+                }
+                return truncateSingleLine(reason, limit: 120)
+            }
+            if let cause = lines.last(where: {
+                $0.range(of: #"^[\w.]+(?:Error|Exception|Interrupt|Exit):"#, options: .regularExpression) != nil
+            }) {
+                if cause.hasPrefix("PermissionError:") && cause.contains("/tmp/") {
+                    return "iOS 无权写入 /tmp，请用 tempfile.TemporaryDirectory() 或 WORKSPACE。"
+                }
+                return truncateSingleLine(String(cause), limit: 120)
+            }
+            if prefix.contains("Traceback") || tail.contains("Traceback") {
+                return "Python 执行异常，请打开完整工具记录查看堆栈。"
+            }
+            if prefix.hasPrefix("Tool failed: IPC error (-32000):") {
+                return truncateSingleLine(String(prefix.dropFirst("Tool failed: IPC error (-32000):".count)), limit: 120)
+            }
+        }
         let lines = prefix.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }

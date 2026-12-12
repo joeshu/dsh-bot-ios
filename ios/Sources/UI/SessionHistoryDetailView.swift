@@ -23,6 +23,7 @@ struct SessionHistoryDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var content: String?
     @State private var reasoning = ""
+    @State private var showsReasoning = false
     @State private var toolName = ""
     @State private var toolArguments = ""
     @State private var toolResult = ""
@@ -107,7 +108,7 @@ struct SessionHistoryDetailView: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 if !reasoning.isEmpty {
-                                    DisclosureGroup("深度思考过程") {
+                                    DisclosureGroup("深度思考", isExpanded: $showsReasoning) {
                                         Text(reasoning).textSelection(.enabled)
                                     }
                                 }
@@ -229,6 +230,7 @@ struct SessionHistoryDetailView: View {
                 try Task.checkCancellation()
                 content = full.content
                 reasoning = full.reasoning
+                showsReasoning = message.fullReasoningCount != nil || full.content.isEmpty
             case .tool(let activity):
                 let page = try await host.loadHistoryToolActivityPage(activity)
                 try Task.checkCancellation()

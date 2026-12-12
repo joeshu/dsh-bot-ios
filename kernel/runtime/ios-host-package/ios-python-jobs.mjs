@@ -46,23 +46,27 @@ function createPythonJob(job, code, ownerSessionId = 'main') {
         botId: ownerSessionId,
         turnId: jobTurnId,
         timeoutMs: MAX_EXECUTION_MS,
-      }, MAX_EXECUTION_MS + 10_000).then((res) => {
+      }, MAX_EXECUTION_MS + 40_000 /* native queue + RPC margin */, ac.signal).then((res) => {
+        if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
         const text = String(res?.output ?? '')
         if (text) job.append(text, { channel: 'stdout' })
-        if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
         if (res?.error || (Number.isInteger(res?.exitCode) && res.exitCode !== 0)) {
           return { status: 'failed', detail: String(res?.error || `Native CPython exited with code ${res.exitCode}.`) }
         }
+        if (!Number.isInteger(res?.exitCode)) throw new Error('原生 Python 未返回退出码，无法确认后台脚本结果。')
         return { status: 'completed', detail: 'Native CPython execution completed.' }
       }).catch((error) => {
         if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
-        void rpc.request('native.python.cancel', { botId: ownerSessionId, turnId: jobTurnId }, 5_000).catch(() => {})
         const msg = error?.message ?? String(error)
+        if (msg.startsWith('IPC request timeout')) {
+          void rpc.request('native.python.cancel', { botId: ownerSessionId, turnId: jobTurnId }, 5_000).catch(() => {})
+        }
         job.append(msg, { channel: 'stderr' })
         return { status: 'failed', detail: msg }
       }).finally(release)
       return {
         cancel() {
+          if (released || ac.signal.aborted) return
           ac.abort()
           void rpc.request('native.python.cancel', { botId: ownerSessionId, turnId: jobTurnId }, 5_000).catch(() => {})
         },

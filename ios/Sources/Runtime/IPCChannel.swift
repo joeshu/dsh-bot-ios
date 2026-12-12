@@ -77,7 +77,7 @@ public final class IPCFrameDecoder {
 
         if readOffset > 0 {
             if readOffset >= buffer.count {
-                buffer.removeAll(keepingCapacity: true)
+                buffer.removeAll(keepingCapacity: buffer.count <= 256 * 1024)
                 readOffset = 0
             } else if readOffset >= 4096 && readOffset * 2 >= buffer.count {
                 buffer.removeSubrange(buffer.startIndex..<(buffer.startIndex + readOffset))
@@ -125,14 +125,14 @@ public actor IPCChannel {
         transport.setReceiveHandler { data in
             cont.yield(data)
         }
-        transport.setCloseHandler { [weak self] in
-            Task { await self?.transportDidClose() }
-        }
+        // Drain responses already enqueued before EOF before failing pending requests.
+        transport.setCloseHandler { cont.finish() }
         Task { [weak self] in
             for await chunk in stream {
                 guard let self else { break }
                 await self.handleIncomingData(chunk)
             }
+            await self?.transportDidClose()
         }
     }
 
@@ -228,6 +228,7 @@ public actor IPCChannel {
     }
 
     private func handleIncomingData(_ data: Data) async {
+        guard !isClosed else { return }
         do {
             let messages = try decoder.push(data)
             for msg in messages {
@@ -245,6 +246,7 @@ public actor IPCChannel {
     }
 
     private func dispatch(_ msg: [String: Any]) async {
+        guard !isClosed else { return }
         // Response to outbound request
         if let id = msg["id"] as? Int, msg["method"] == nil {
             guard let cont = pending.removeValue(forKey: id) else { return }
@@ -290,10 +292,19 @@ public actor IPCChannel {
                 ])
                 transport.write(reply)
             } catch {
+                let code: Int
+                let message: String
+                if case IPCFrameError.remoteError(let remoteCode, let reason) = error {
+                    code = remoteCode
+                    message = reason
+                } else {
+                    code = -32000
+                    message = error.localizedDescription
+                }
                 let reply = try? IPCFrameCodec.encode([
                     "jsonrpc": "2.0",
                     "id": id,
-                    "error": ["code": -32000, "message": error.localizedDescription]
+                    "error": ["code": code, "message": message]
                 ])
                 if let reply { transport.write(reply) }
             }
