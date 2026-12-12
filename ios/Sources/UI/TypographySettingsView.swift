@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -77,11 +78,13 @@ public final class DSTypographySettings: ObservableObject {
         didSet { UserDefaults.standard.set(followDynamicType, forKey: Keys.followDynamicType) }
     }
 
+    private var contentSizeChanges: AnyCancellable?
+
     private init() {
         let d = UserDefaults.standard
         let load: (String, Double, ClosedRange<Double>) -> Double = { key, fallback, range in
             let v = d.object(forKey: key) as? Double ?? fallback
-            return min(max(v, range.lowerBound), range.upperBound)
+            return v.isFinite ? min(max(v, range.lowerBound), range.upperBound) : fallback
         }
         self.chatBodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
         self.codeBlockSize = load(Keys.codeBlockSize, 13.5, 10.0...18.0)
@@ -93,6 +96,14 @@ public final class DSTypographySettings: ObservableObject {
         let rawDesign = d.string(forKey: Keys.fontDesign) ?? DSFontDesignOption.default.rawValue
         self.fontDesign = DSFontDesignOption(rawValue: rawDesign) ?? .default
         self.followDynamicType = d.object(forKey: Keys.followDynamicType) as? Bool ?? true
+        // UIFontMetrics creates fixed point sizes. Refresh cached rows on a
+        // system size change even if no new message or token arrives.
+        contentSizeChanges = NotificationCenter.default.publisher(for: UIContentSizeCategory.didChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.followDynamicType else { return }
+                self.objectWillChange.send()
+            }
     }
 
     private func scaledPointSize(_ base: Double, for textStyle: UIFont.TextStyle) -> CGFloat {
@@ -116,6 +127,43 @@ public final class DSTypographySettings: ObservableObject {
         .system(size: scaledPointSize(toolCardSize, for: .subheadline), weight: .semibold, design: fontDesign.swiftUIDesign)
     }
 
+    // Keep the original 12 / 11.5 pt hierarchy at the default card and caption sizes.
+    var reasoningTitleFont: Font {
+        .system(size: scaledPointSize(max(10, toolCardSize - 1), for: .caption1),
+                weight: .semibold, design: fontDesign.swiftUIDesign)
+    }
+
+    var diagnosticFont: Font {
+        .system(size: scaledPointSize(metaCaptionSize + 0.5, for: .caption1),
+                design: fontDesign.swiftUIDesign)
+    }
+
+    var timingFont: Font {
+        .system(size: scaledPointSize(metaCaptionSize, for: .caption2), design: .monospaced).monospacedDigit()
+    }
+
+    private var reasoningPointSize: CGFloat {
+        scaledPointSize(max(10, chatBodySize - 2), for: .footnote)
+    }
+
+    var reasoningReaderFont: UIFont {
+        let design: UIFontDescriptor.SystemDesign
+        switch fontDesign {
+        case .default: design = .default
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        case .monospaced: design = .monospaced
+        }
+        let base = UIFont.systemFont(ofSize: reasoningPointSize)
+        guard let descriptor = base.fontDescriptor.withDesign(design) else { return base }
+        return UIFont(descriptor: descriptor, size: base.pointSize)
+    }
+
+    var reasoningBodyFont: Font {
+        .system(size: reasoningPointSize,
+                design: fontDesign.swiftUIDesign)
+    }
+
     public var toolPillFont: Font {
         .system(size: scaledPointSize(max(10.0, toolCardSize - 1.0), for: .caption1), weight: .medium, design: .monospaced)
     }
@@ -126,7 +174,7 @@ public final class DSTypographySettings: ObservableObject {
 
     public func headingFont(level: Int) -> Font {
         let delta: Double = level <= 1 ? 2.0 : (level == 2 ? 0.75 : 0.0)
-        return .system(size: scaledPointSize(min(headingSize, chatBodySize + 1) + min(delta, 1), for: .body), weight: level <= 2 ? .bold : .semibold, design: fontDesign.swiftUIDesign)
+        return .system(size: scaledPointSize(headingSize + min(delta, 1), for: .body), weight: level <= 2 ? .bold : .semibold, design: fontDesign.swiftUIDesign)
     }
 
     public var metaCaptionFont: Font {
@@ -134,7 +182,7 @@ public final class DSTypographySettings: ObservableObject {
     }
 
     public var summaryLabel: String {
-        "正文 \(Int(chatBodySize))pt · 代码 \(String(format: "%.1f", codeBlockSize))pt · \(fontDesign.label)"
+        "正文 \(String(format: "%.1f", chatBodySize))pt · 代码 \(String(format: "%.1f", codeBlockSize))pt · \(fontDesign.label)"
     }
 
     public func applyPrecisionPreset() {
@@ -146,6 +194,11 @@ public final class DSTypographySettings: ObservableObject {
         metaCaptionSize = 11.0
         lineSpacing = 3.5
         fontDesign = .default
+    }
+
+    func restoreDefaults() {
+        applyPrecisionPreset()
+        followDynamicType = true
     }
 
     public func applyCompactPreset() {
@@ -171,6 +224,7 @@ public final class DSTypographySettings: ObservableObject {
         headingSize = 19.0
         metaCaptionSize = 12.5
         lineSpacing = 5.5
+        fontDesign = .default
     }
 }
 
@@ -190,7 +244,7 @@ public struct TypographySettingsView: View {
             }
 
             Section {
-                HStack(spacing: 10) {
+                presetLayout {
                     presetButton(title: "紧凑高密", subtitle: "14.5pt", tint: DS.Color.statusThinking) {
                         settings.applyCompactPreset()
                     }
@@ -203,7 +257,7 @@ public struct TypographySettingsView: View {
                 }
                 .padding(.vertical, 4)
 
-                Picker("全局字体风格", selection: $settings.fontDesign) {
+                Picker("会话字体风格", selection: $settings.fontDesign) {
                     ForEach(DSFontDesignOption.allCases) { opt in
                         Text(opt.label).tag(opt)
                     }
@@ -221,7 +275,7 @@ public struct TypographySettingsView: View {
             } header: {
                 Text("一键排版预设与动态字号")
             } footer: {
-                Text("全部修改立即生效于所有对话、长回复总结与代码块，无需重启。")
+                Text("预设调整会话排版。系统菜单和设置控件跟随 iOS 字号，终端可单独调整。")
             }
 
             Section("各构件字体大小") {
@@ -236,7 +290,7 @@ public struct TypographySettingsView: View {
                 )
                 fontSliderRow(
                     title: "标题与章节",
-                    subtitle: "Markdown H1/H2/H3 与卡片标题",
+                    subtitle: "Markdown 各级标题，以三级标题为基准",
                     icon: "textformat.size.larger",
                     tint: .purple,
                     value: $settings.headingSize,
@@ -244,8 +298,8 @@ public struct TypographySettingsView: View {
                     step: 0.5
                 )
                 fontSliderRow(
-                    title: "代码块与终端",
-                    subtitle: "等宽代码、命令与 JSON 输出",
+                    title: "会话代码块",
+                    subtitle: "等宽代码与命令示例，终端字号在终端内调整",
                     icon: "chevron.left.forwardslash.chevron.right",
                     tint: .teal,
                     value: $settings.codeBlockSize,
@@ -253,8 +307,8 @@ public struct TypographySettingsView: View {
                     step: 0.5
                 )
                 fontSliderRow(
-                    title: "工具调用卡片",
-                    subtitle: "工具状态栏与执行步骤标签",
+                    title: "工具与思考卡片",
+                    subtitle: "工具标题、运行轨迹与思考标题",
                     icon: "wrench.and.screwdriver.fill",
                     tint: .orange,
                     value: $settings.toolCardSize,
@@ -272,7 +326,7 @@ public struct TypographySettingsView: View {
                 )
                 fontSliderRow(
                     title: "次要标签与时间",
-                    subtitle: "时间戳、状态栏与辅助说明",
+                    subtitle: "思考耗时、字数和工具错误说明",
                     icon: "clock",
                     tint: .secondary,
                     value: $settings.metaCaptionSize,
@@ -293,7 +347,7 @@ public struct TypographySettingsView: View {
 
             Section {
                 Button(role: .destructive) {
-                    settings.applyStandardPreset()
+                    settings.restoreDefaults()
                     DSHaptics.impact(.light)
                 } label: {
                     HStack {
@@ -309,6 +363,12 @@ public struct TypographySettingsView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    private var presetLayout: AnyLayout {
+        dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
     }
 
     private var livePreviewCard: some View {
@@ -351,6 +411,18 @@ public struct TypographySettingsView: View {
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
             )
+
+            HStack(spacing: 8) {
+                Label("深度思考", systemImage: "brain.head.profile")
+                    .font(settings.reasoningTitleFont)
+                    .foregroundStyle(DS.Color.statusThinking)
+                Spacer(minLength: 4)
+                Text("2.4s  128 字")
+                    .font(settings.timingFont)
+                    .foregroundStyle(DS.Color.inkSecondary)
+            }
+            .padding(10)
+            .background(DS.Color.statusThinking.opacity(0.16), in: RoundedRectangle(cornerRadius: DS.Radius.sm))
 
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill")
@@ -455,7 +527,37 @@ public struct TypographySettingsView: View {
             }
             Slider(value: value, in: range, step: step)
                 .tint(tint)
+                .accessibilityLabel(title)
+                .accessibilityValue("\(String(format: "%.1f", value.wrappedValue)) \(unit)")
         }
         .padding(.vertical, 2)
+    }
+}
+
+// Observe inside each label so equatable timeline rows can stay cached while
+// typography changes, even when no new text is streaming.
+enum ConversationFontRole {
+    case toolTitle, reasoningTitle, reasoningBody, diagnostic, timing, metadata
+}
+
+private struct ConversationFont: ViewModifier {
+    @ObservedObject private var settings = DSTypographySettings.shared
+    let role: ConversationFontRole
+
+    func body(content: Content) -> some View {
+        switch role {
+        case .toolTitle: content.font(settings.toolCardFont)
+        case .reasoningTitle: content.font(settings.reasoningTitleFont)
+        case .reasoningBody: content.font(settings.reasoningBodyFont)
+        case .diagnostic: content.font(settings.diagnosticFont)
+        case .timing: content.font(settings.timingFont)
+        case .metadata: content.font(settings.metaCaptionFont)
+        }
+    }
+}
+
+extension View {
+    func conversationFont(_ role: ConversationFontRole) -> some View {
+        modifier(ConversationFont(role: role))
     }
 }

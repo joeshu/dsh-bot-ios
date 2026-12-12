@@ -15,7 +15,9 @@ public actor ARM64GuestPTYWebTerminal {
         var error: String?
         var readWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         var nextPushSeq: UInt64 = 1
-        var creditBytes: Int = 65_536
+        var creditBytes = 0
+        var pushing = false
+        var subscribed = false
         var exitPushed: Bool = false
     }
 
@@ -26,60 +28,71 @@ public actor ARM64GuestPTYWebTerminal {
     private let maxPendingReadsPerSession = 8
     private let maxCreditBytes = 256 * 1024
     private var openingTasks: [String: Task<String, Error>] = [:]
+    private var cancelledOpens = RecentTurnCancellations<String>()
     private var requestSessions: [String: String] = [:]
     private var sessions: [String: Session] = [:]
-    private var pushHandler: (@Sendable (_ method: String, _ params: [String: Any]) -> Void)?
+    private var pushHandler: (@Sendable (_ method: String, _ params: [String: Any]) async -> Void)?
 
     /// Installs an event-push sink (`native.web_terminal.data` / `native.web_terminal.exit`)
     /// so PTY output streams over AF_UNIX notifications with credit-based backpressure instead of polling.
-    public func setPushHandler(_ handler: (@Sendable (_ method: String, _ params: [String: Any]) -> Void)?) {
+    public func setPushHandler(_ handler: (@Sendable (_ method: String, _ params: [String: Any]) async -> Void)?) {
         pushHandler = handler
     }
 
     /// Replenishes flow-control credit after Node consumes pushed terminal chunks.
     public func acknowledge(sessionID: String, bytes: Int) {
         guard var session = authorizedSession(sessionID), bytes > 0 else { return }
-        session.creditBytes = min(maxCreditBytes, session.creditBytes + bytes)
+        // The first grant arrives only after Node has installed its listener.
+        // Polling clients never grant credit, so retain their output for read().
+        session.subscribed = true
+        session.creditBytes = min(maxCreditBytes, session.creditBytes + min(bytes, maxCreditBytes))
         sessions[sessionID] = session
         flushPushIfPossible(sessionID: sessionID)
     }
 
     private func flushPushIfPossible(sessionID: String) {
-        guard let pushHandler, var session = sessions[sessionID] else { return }
-        while !session.output.isEmpty && session.creditBytes > 0 {
-            let chunkLen = min(maxReadBytes, min(session.output.count, session.creditBytes))
-            guard chunkLen > 0 else { break }
-            let chunk = Data(session.output.prefix(chunkLen))
-            session.output.removeFirst(chunkLen)
-            session.creditBytes -= chunkLen
-            let seq = session.nextPushSeq
-            session.nextPushSeq += 1
-            let truncated = session.outputWasTruncated
-            session.outputWasTruncated = false
-            sessions[sessionID] = session
-            pushHandler("native.web_terminal.data", [
-                "sessionId": sessionID,
-                "seq": seq,
-                "output": chunk.base64EncodedString(),
-                "byteLength": chunkLen,
-                "truncated": truncated,
-            ])
-            guard let refreshed = sessions[sessionID] else { return }
-            session = refreshed
-        }
-        if !session.exitPushed, session.output.isEmpty, (session.exitCode != nil || session.error != nil) {
-            session.exitPushed = true
-            let seq = session.nextPushSeq
-            session.nextPushSeq += 1
-            sessions[sessionID] = session
-            var payload: [String: Any] = [
-                "sessionId": sessionID,
-                "seq": seq,
-                "done": true,
-                "error": session.error ?? "",
-            ]
-            if let exitCode = session.exitCode { payload["exitCode"] = Int(exitCode) }
-            pushHandler("native.web_terminal.exit", payload)
+        guard let pushHandler, var session = sessions[sessionID],
+              session.subscribed, !session.pushing, !session.exitPushed else { return }
+        let ready = session.output.isEmpty
+            ? (session.exitCode != nil || session.error != nil)
+            : session.creditBytes > 0
+        guard ready else { return }
+        session.pushing = true
+        sessions[sessionID] = session
+        // One sender per session. Re-read state after each await so new bytes,
+        // closes and grants cannot be overwritten by stale session snapshots.
+        Task {
+            while var current = sessions[sessionID] {
+                let seq = current.nextPushSeq
+                if !current.output.isEmpty && current.creditBytes > 0 {
+                    let count = min(maxReadBytes, current.output.count, current.creditBytes)
+                    let chunk = current.output.prefix(count).base64EncodedString()
+                    let truncated = current.outputWasTruncated
+                    current.output.removeFirst(count)
+                    current.outputWasTruncated = false
+                    current.creditBytes -= count
+                    current.nextPushSeq += 1
+                    sessions[sessionID] = current
+                    await pushHandler("native.web_terminal.data", [
+                        "sessionId": sessionID, "seq": seq, "output": chunk,
+                        "byteLength": count, "truncated": truncated,
+                    ])
+                    continue
+                }
+                current.pushing = false
+                if current.output.isEmpty && (current.exitCode != nil || current.error != nil) {
+                    current.exitPushed = true
+                    sessions[sessionID] = current
+                    var payload: [String: Any] = [
+                        "sessionId": sessionID, "seq": seq, "done": true, "error": current.error ?? "",
+                    ]
+                    if let code = current.exitCode { payload["exitCode"] = Int(code) }
+                    await pushHandler("native.web_terminal.exit", payload)
+                } else {
+                    sessions[sessionID] = current
+                }
+                return
+            }
         }
     }
 
@@ -100,6 +113,7 @@ public actor ARM64GuestPTYWebTerminal {
             throw ARM64GuestPTYProtocolError.sessionLimitReached
         }
         if let requestID {
+            if cancelledOpens.contains(requestID) { throw CancellationError() }
             guard UUID(uuidString: requestID) != nil, requestSessions[requestID] == nil else {
                 throw ARM64GuestPTYProtocolError.invalidOwner
             }
@@ -125,6 +139,9 @@ public actor ARM64GuestPTYWebTerminal {
     }
 
     public func cancelOpen(requestID: String) async {
+        // Owner resolution can still be awaiting the kernel when cancel arrives.
+        guard UUID(uuidString: requestID) != nil else { return }
+        cancelledOpens.insert(requestID)
         guard let sessionID = requestSessions[requestID] else { return }
         await close(sessionID: sessionID)
     }
@@ -179,13 +196,14 @@ public actor ARM64GuestPTYWebTerminal {
         let count = min(maxReadBytes, session.output.count)
         let output = count > 0 ? session.output.prefix(count) : Data()
         if count > 0 { session.output.removeFirst(count) }
+        let drained = session.output.isEmpty
         var result: [String: Any] = [
             "output": Data(output).base64EncodedString(),
             "truncated": session.outputWasTruncated,
-            "done": session.exitCode != nil || session.error != nil,
-            "error": session.error ?? "",
+            "done": drained && (session.exitCode != nil || session.error != nil),
+            "error": drained ? (session.error ?? "") : "",
         ]
-        if let exitCode = session.exitCode { result["exitCode"] = Int(exitCode) }
+        if drained, let exitCode = session.exitCode { result["exitCode"] = Int(exitCode) }
         session.outputWasTruncated = false
         sessions[sessionID] = session
         return result
@@ -228,6 +246,9 @@ public actor ARM64GuestPTYWebTerminal {
                     for try await event in stream {
                         await self?.receive(event, for: id)
                     }
+                    if !Task.isCancelled {
+                        await self?.receive(error: ARM64GuestPTYProtocolError.transportClosed, for: id)
+                    }
                 } catch {
                     await self?.receive(error: error, for: id)
                 }
@@ -261,15 +282,18 @@ public actor ARM64GuestPTYWebTerminal {
         session.readWaiters.removeAll()
         sessions[id] = session
         waiters.forEach { $0.resume() }
+        flushPushIfPossible(sessionID: id)
     }
 
     private func receive(error: Error, for id: String) {
         guard var session = sessions[id] else { return }
+        guard session.exitCode == nil, session.error == nil else { return }
         session.error = String(error.localizedDescription.prefix(512))
         let waiters = Array(session.readWaiters.values)
         session.readWaiters.removeAll()
         sessions[id] = session
         waiters.forEach { $0.resume() }
+        flushPushIfPossible(sessionID: id)
     }
 
     private func wakeReader(for id: String, waiterID: UUID) {

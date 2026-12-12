@@ -684,8 +684,23 @@ public enum ToolIntentPresenter {
 
     private static func extractErrorSnippet(from result: String) -> String? {
         let prefix = utf8Prefix(result, maxBytes: 1024)
-        if prefix.hasPrefix("[exit "), let line = prefix.split(separator: "\n").dropFirst().first {
-            return truncateSingleLine("iSH · " + String(line), limit: 120)
+        // DSH may wrap the receipt in "Error:" or "Tool failed:".
+        if let marker = prefix.range(of: #"^(?:(?:Error|Tool failed):\s*)?\[exit -?\d+\]"#, options: .regularExpression) {
+            let code = prefix[marker].split(separator: "[").last?.dropFirst(5).dropLast() ?? ""
+            let detail = prefix[marker.upperBound...].split(separator: "\n").map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if code == "127" {
+                if let line = detail.first(where: { $0.contains("not found") }) {
+                    if line.contains("python3:") || line.contains("python:") || line.contains("plutil:") {
+                        return "iSH 未找到所需命令（127）。请改用 python_exec，读取 plist 可用 plistlib。"
+                    }
+                    return truncateSingleLine("iSH · " + line, limit: 120)
+                }
+                return "iSH 找不到命令（127），请检查工具是否已安装及 PATH。"
+            }
+            let reason = detail.first { !$0.isEmpty && !$0.hasPrefix("dsbot:") && !$0.allSatisfy { $0 == ">" || $0 == " " } }
+            return truncateSingleLine("iSH · 退出码 \(code) · " + (reason ?? "没有错误详情，请检查命令和文件路径。"), limit: 120)
         }
         if prefix.contains("[Python Error (exit ") || prefix.contains("Traceback (most recent call last)") ||
             prefix.hasPrefix("Tool failed: IPC error (-32000):") {

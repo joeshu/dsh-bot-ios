@@ -306,6 +306,9 @@ public actor ARM64GuestPTYCommandRunner {
         if let guestCwd = validatedCwd {
             preamble += "cd -- \(ARM64GuestPTYCommandPolicy.shellSingleQuote(guestCwd)) || exit 2\n"
         }
+        // One-shot PTYs run interactive ash. Disable both the primary prompt
+        // and continuation prompts before the marker, including for heredocs.
+        preamble += "PS1='' PS2=''\n"
         var input = Data(preamble.utf8)
         input.append(Data("printf '\\n%s\\n' '\(beginMarker)'\n{\n".utf8))
         input.append(Data(command.utf8))
@@ -515,13 +518,13 @@ public actor ARM64GuestPTYAgentSessions {
         var lastUsedAt: Date
         // PTY reads may split UTF-8 scalars. Keep bytes until a consumer drains them.
         var buffer = Data()
-        var revision: UInt64 = 0
+        var receivedBytes: UInt64 = 0
         var clipped = false
 
         func append(_ bytes: Data) {
             guard !bytes.isEmpty else { return }
             buffer.append(bytes)
-            revision &+= 1
+            receivedBytes &+= UInt64(bytes.count)
             // Allow a little slack so a busy shell does not copy the entire tail per write.
             if buffer.count > 272 * 1024 {
                 buffer = Data(buffer.suffix(256 * 1024))
@@ -643,6 +646,9 @@ public actor ARM64GuestPTYAgentSessions {
         if let guestCwd = validatedCwd {
             initCmd += "cd -- \(ARM64GuestPTYCommandPolicy.shellSingleQuote(guestCwd)) || exit 2\n"
         }
+        // This shell serves the agent protocol. Prompt bytes otherwise pollute
+        // every exec result and can be mistaken for stderr on an empty failure.
+        initCmd += "PS1='' PS2=''\n"
         let readyToken = "DSBOT_READY_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         initCmd += "printf '\\n%s\\n' '\(readyToken)'\n"
         do {
@@ -717,12 +723,17 @@ public actor ARM64GuestPTYAgentSessions {
                 throw ARM64GuestPTYProtocolError.sessionNotOpen
             }
             // The last output and exit event can both arrive between reads.
-            if scanned == session.revision && session.alive {
+            if scanned == session.receivedBytes && session.alive {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
-            scanned = session.revision
-            if let markerRange = session.buffer.range(of: markerBytes, options: .backwards),
+            // Search new bytes plus enough overlap for a split marker, Int32
+            // status and CRLF. Use a suffix so buffer trimming cannot stale an index.
+            let delta = session.receivedBytes &- (scanned ?? 0)
+            let fresh = Int(min(delta, UInt64(session.buffer.count)))
+            let window = session.buffer.suffix(fresh + markerBytes.count + 16)
+            scanned = session.receivedBytes
+            if let markerRange = window.range(of: markerBytes, options: .backwards),
                let lineEnd = session.buffer[markerRange.upperBound...].firstIndex(of: 10) {
                 let code = String(decoding: session.buffer[markerRange.upperBound..<lineEnd], as: UTF8.self)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -746,10 +757,8 @@ public actor ARM64GuestPTYAgentSessions {
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        let current = session.buffer
-        session.buffer = pendingOutput
-        session.clipped = pendingClipped || session.clipped
-        session.append(current)
+        // This PTY is about to close. Prior unread data belongs to a different
+        // operation and must not appear in the timed-out command's receipt.
         let output = session.display(session.buffer)
         await closeManaged(terminalID: terminalID)
         if Task.isCancelled { throw CancellationError() }
@@ -905,8 +914,8 @@ public actor ARM64GuestPTYAgentSessions {
         var scanned: UInt64?
         while clock.now < deadline && !Task.isCancelled {
             guard let session = sessions[terminalID] else { return false }
-            if scanned != session.revision {
-                scanned = session.revision
+            if scanned != session.receivedBytes {
+                scanned = session.receivedBytes
                 if session.buffer.range(of: token) != nil || session.buffer.range(of: crlfToken) != nil {
                     return true
                 }

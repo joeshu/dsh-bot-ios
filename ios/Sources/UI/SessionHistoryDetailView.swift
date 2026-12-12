@@ -109,8 +109,9 @@ struct SessionHistoryDetailView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 if !reasoning.isEmpty {
                                     DisclosureGroup("深度思考", isExpanded: $showsReasoning) {
-                                        Text(reasoning).textSelection(.enabled)
+                                        Text(reasoning).conversationFont(.reasoningBody).textSelection(.enabled)
                                     }
+                                    .conversationFont(.reasoningTitle)
                                 }
                                 DSMarkdownText(content).textSelection(.enabled)
                             }
@@ -121,7 +122,7 @@ struct SessionHistoryDetailView: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label(toolName, systemImage: "wrench.and.screwdriver")
-                                    .font(.headline)
+                                    .conversationFont(.toolTitle)
                                 if case .tool(let activity) = presentation {
                                     ToolIntentExplanation(activity: activity)
                                     if let parent = activity.parentTask,
@@ -132,7 +133,7 @@ struct SessionHistoryDetailView: View {
                                     }
                                 }
                                 Text("执行状态：\(toolPhase)")
-                                    .font(.caption)
+                                    .conversationFont(.metadata)
                                     .foregroundStyle(.secondary)
                                 Text("完整输入 · \(byteCount(toolArgumentsNext)) / \(byteCount(toolArgumentsTotalBytes))")
                                     .font(.subheadline.weight(.semibold))

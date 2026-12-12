@@ -1,5 +1,5 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { relative, sep } from 'node:path'
+import { basename, relative, sep } from 'node:path'
 
 const IGNORED_DIRECTORIES = new Set(['.git', '.svn', '.hg', '.jj', 'node_modules', '.DS_Store'])
 const MAX_VISITED_ENTRIES = 10_000
@@ -108,14 +108,14 @@ function globExpression(rawPattern) {
   return new RegExp(`${expression}$`)
 }
 
-async function searchRoot(ctx, exec, requestedPath) {
+async function searchRoot(ctx, exec, requestedPath, allowFile = false) {
   if (typeof requestedPath === 'string' && !requestedPath.trim()) throw new Error('path must be a non-empty directory when given')
   const cwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
   const root = await ctx.fs.resolve(requestedPath || '.', { cwd, signal: exec.signal })
   const info = await ctx.fs.stat(root, exec.signal)
-  if (!info || info.type !== 'directory') throw new Error(`Search path is not a directory: ${root.displayPath}`)
-  const cwdTarget = await ctx.fs.resolve('.', { cwd, signal: exec.signal })
-  return { root, cwdTarget }
+  if (info?.type !== 'directory' && !(allowFile && info?.type === 'file')) throw new Error(`Search path is not a directory: ${root.displayPath}`)
+  const cwdTarget = !requestedPath || requestedPath === '.' ? root : await ctx.fs.resolve('.', { cwd, signal: exec.signal })
+  return { root, cwdTarget, info }
 }
 
 async function* walk(ctx, root, exec, limits = {}) {
@@ -131,7 +131,11 @@ async function* walk(ctx, root, exec, limits = {}) {
     visitedDirs.add(dirKey)
     const entries = await ctx.fs.listDir(directory, exec.signal)
     for (const entry of entries) {
-      if (++visited > maxVisited) return
+      exec.signal?.throwIfAborted()
+      if (++visited > maxVisited) {
+        limits.capped = true
+        return
+      }
       if (entry.type === 'directory') {
         if (!IGNORED_DIRECTORIES.has(entry.name)) stack.push(entry.target)
       } else if (entry.type === 'file' && entry.name !== '.DS_Store') {
@@ -139,6 +143,7 @@ async function* walk(ctx, root, exec, limits = {}) {
       }
     }
   }
+  if (stack.length) limits.capped = true
 }
 
 function relativePath(ctx, cwd, target) {
@@ -166,11 +171,12 @@ function apply(ctx) {
       const { root, cwdTarget } = await searchRoot(ctx, exec, args.path)
       const rootPath = relativePath(ctx, cwdTarget, root)
       const results = []
-      for await (const entry of walk(ctx, root, exec)) {
-        const path = relativePath(ctx, cwdTarget, entry.target)
-        if (expression.test(relativePath(ctx, root, entry.target))) results.push(path)
+      const limits = {}
+      for await (const entry of walk(ctx, root, exec, limits)) {
+        if (expression.test(relativePath(ctx, root, entry.target))) results.push(relativePath(ctx, cwdTarget, entry.target))
         if (results.length >= MAX_RESULTS) break
       }
+      if (limits.capped) return { output: [...results, '(partial search: 10000 entries visited; narrow the path)'].join('\n') }
       return { output: results.length ? results.join('\n') + (results.length === MAX_RESULTS ? '\n(results capped at 100; narrow the pattern or path)' : '') : `No files matched ${pattern} under ${rootPath}` }
     },
   })
@@ -181,8 +187,10 @@ function apply(ctx) {
     output: TOOL_OUTPUT,
     parameters: {
       purpose: { type: 'string', description: 'Briefly explain what question this search should answer for the user task.' },
-      pattern: { type: 'string', required: true, description: 'JavaScript-compatible regular expression.' },
-      path: { type: 'string', description: 'Optional workspace directory to search.' },
+      pattern: { type: 'string', required: true, description: 'Regular expression or literal search string.' },
+      literal: { type: 'boolean', description: 'Match literal text including punctuation, even beyond column 2000.' },
+      ignoreCase: { type: 'boolean', description: 'Match without case distinctions.' },
+      path: { type: 'string', description: 'Optional workspace file or directory to search.' },
       include: { type: 'string', description: 'Optional file glob, for example **/*.{ts,swift}.' },
     },
     timeoutMs: 45_000,
@@ -191,35 +199,80 @@ function apply(ctx) {
       if (!pattern || pattern.length > 256 || /[\x00-\x1f\x7f]/.test(pattern)) {
         throw new Error('pattern must be a non-empty regular expression of at most 256 characters without control characters')
       }
-      const unsafeReason = validateSafeRegex(pattern)
-      if (unsafeReason) {
-        throw new Error(`Unsafe grep pattern rejected: ${unsafeReason}`)
-      }
-      const expression = new RegExp(pattern)
-      const include = args.include ? globExpression(String(args.include).replaceAll('\\', '/')) : undefined
-      const { root, cwdTarget } = await searchRoot(ctx, exec, args.path)
+      const literal = args.literal === true
+      const unsafeReason = !literal && validateSafeRegex(pattern)
+      if (unsafeReason) throw new Error('Unsafe grep pattern rejected: ' + unsafeReason)
+      const source = literal ? pattern.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') : pattern
+      const expression = new RegExp(source, args.ignoreCase === true ? 'i' : '')
+      const filter = String(args.include ?? '').replaceAll('\\', '/')
+      if (filter.length > 512 || filter.split('/').includes('..')) throw new Error('Invalid include glob')
+      const include = filter ? globExpression(filter) : undefined
+      const { root, cwdTarget, info } = await searchRoot(ctx, exec, args.path, true)
+      const limits = {}
+      const entries = info.type === 'file' ? [{ target: root, info }] : walk(ctx, root, exec, limits)
       const matches = []
+      const notes = new Set()
       let inspected = 0
-      for await (const entry of walk(ctx, root, exec)) {
-        if (inspected++ >= MAX_GREP_FILES) break
-        const path = relativePath(ctx, cwdTarget, entry.target)
-        if (include && !include.test(relativePath(ctx, root, entry.target))) continue
-        const info = await ctx.fs.stat(entry.target, exec.signal)
-        if (!info || info.type !== 'file' || (info.size ?? 0) > MAX_FILE_BYTES) continue
-        let content
-        try { content = await ctx.fs.readText(entry.target, exec.signal) } catch { continue }
-        const lines = content.split(/\r?\n/)
-        for (let index = 0; index < lines.length; index++) {
+      let skipped = 0
+      let outputSize = 0
+      let batch = []
+      const read = async entry => {
+        try {
           exec.signal?.throwIfAborted()
-          expression.lastIndex = 0
-          const line = lines[index].slice(0, MAX_MATCH_LINE_CHARS)
-          if (!expression.test(line)) continue
-          matches.push(`${path}:${index + 1}: ${line}`)
-          if (matches.length >= MAX_GREP_MATCHES) break
+          const stat = entry.info ?? await ctx.fs.stat(entry.target, exec.signal)
+          exec.signal?.throwIfAborted()
+          if (stat?.type !== 'file' || stat.size > MAX_FILE_BYTES) return
+          return await ctx.fs.readText(entry.target, exec.signal)
+        } catch (error) {
+          exec.signal?.throwIfAborted()
+          if (entry.info) throw error
         }
-        if (matches.length >= MAX_GREP_MATCHES) break
       }
-      return { output: matches.length ? matches.join('\n') + (matches.length === MAX_GREP_MATCHES ? '\n(matches capped at 250; narrow the search)' : '') : `No matches for ${pattern}` }
+      // At most four reads in flight. Consume in traversal order.
+      const flush = async () => {
+        const contents = await Promise.all(batch.map(read))
+        exec.signal?.throwIfAborted()
+        for (const [index, content] of contents.entries()) {
+          if (typeof content !== 'string' || content.includes('\0')) { skipped++; continue }
+          const path = relativePath(ctx, cwdTarget, batch[index].target)
+          let start = 0
+          for (let number = 1; start <= content.length; number++) {
+            const lf = content.indexOf('\n', start)
+            const end = lf < 0 ? content.length : lf
+            if (!literal && end - start > MAX_MATCH_LINE_CHARS) notes.add('regex limited to first 2000 characters per line')
+            const line = content.slice(start, literal ? end : Math.min(end, start + MAX_MATCH_LINE_CHARS)).replace(/\r$/, '')
+            start = end + 1
+            const hit = expression.exec(line)
+            if (!hit) continue
+            const from = line.length > MAX_MATCH_LINE_CHARS ? Math.max(0, hit.index - 120) : 0
+            const snippet = (from ? '…' : '') + line.slice(from, from + MAX_MATCH_LINE_CHARS)
+              + (line.length > from + MAX_MATCH_LINE_CHARS ? '…' : '')
+            const row = path + ':' + number + ': ' + snippet
+            outputSize += row.length + 1
+            if (outputSize > 65536) { notes.add('output limit reached'); return false }
+            matches.push(row)
+            if (matches.length >= MAX_GREP_MATCHES) { notes.add('matches capped at 250'); return false }
+          }
+        }
+        return true
+      }
+      for await (const entry of entries) {
+        if (include && !include.test(entry.info ? basename(ctx.fs.processPath(root)) : relativePath(ctx, root, entry.target))) continue
+        if (inspected >= MAX_GREP_FILES) { notes.add('500 candidate files inspected'); break }
+        inspected++
+        batch.push(entry)
+        if (batch.length === 4) {
+          const more = await flush()
+          batch = []
+          if (!more) break
+        }
+      }
+      if (batch.length) await flush()
+      exec.signal?.throwIfAborted()
+      if (limits.capped) notes.add('10000 entries visited')
+      if (skipped) notes.add(skipped + ' large, binary or unreadable files skipped')
+      if (notes.size) matches.push('(partial search: ' + [...notes].join('; ') + ')')
+      return { output: matches.length ? matches.join('\n') : 'No matches for ' + pattern }
     },
   })
   const removeGlob = ctx.tools.register(glob)
