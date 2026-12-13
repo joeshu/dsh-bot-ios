@@ -5,8 +5,10 @@ final class ChatStreamStatusPresentationTests: XCTestCase {
     func testFinalStepDoesNotFlashANewConnection() {
         XCTAssertNil(ChatStreamStatusPresentation.resolve(phase: .connecting, silentSeconds: 0,
             elapsedSeconds: 0, resumed: true, showsActivePhase: true))
-        XCTAssertEqual(ChatStreamStatusPresentation.resolve(phase: .connecting, silentSeconds: 1,
-            elapsedSeconds: 1, resumed: true, showsActivePhase: true)?.title, "正在继续处理")
+        XCTAssertNil(ChatStreamStatusPresentation.resolve(phase: .connecting, silentSeconds: 2,
+            elapsedSeconds: 2, resumed: true, showsActivePhase: true))
+        XCTAssertEqual(ChatStreamStatusPresentation.resolve(phase: .connecting, silentSeconds: 3,
+            elapsedSeconds: 3, resumed: true, showsActivePhase: true)?.title, "正在继续处理")
         XCTAssertNotNil(ChatStreamStatusPresentation.resolve(phase: .connecting, silentSeconds: 0,
             elapsedSeconds: 0, resumed: false, showsActivePhase: true))
     }
