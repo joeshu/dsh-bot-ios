@@ -47,9 +47,18 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(ui.settledBuildCount, 1)
         let ended = ui.snapshot(for: input(messages: rows, tools: [prior, remote, current], active: nil), cache: true)
         XCTAssertTrue(ended.liveActivities.isEmpty)
-        XCTAssertEqual(ended.rows.count, 301, "Adjacent settled tools share one collapsible row")
+        XCTAssertEqual(ended.rows.count, 302, "Separate turns retain separate tool rows after streaming ends")
+        XCTAssertEqual(ended.rows.filter { if case .tool = $0 { return true }; return false }.count, 2)
         XCTAssertEqual(Set(toolIDs(in: ended.rows)), Set(["prior", "active"]))
         XCTAssertEqual(ui.settledBuildCount, 2)
+    }
+
+    func testAdjacentReadsInOneSettledTurnStillShareOneRow() {
+        let tools = [activity("first", turn: "same"), activity("second", turn: "same")]
+        let snapshot = ChatTranscriptProjection().snapshot(for: input(tools: tools, active: nil), cache: true)
+        XCTAssertEqual(snapshot.rows.count, 1)
+        guard case .toolBurst(let group)? = snapshot.rows.first else { return XCTFail("Expected a read group") }
+        XCTAssertEqual(Set(group.map(\.id)), Set(["first", "second"]))
     }
 
     func testLiveToolReceiptsFollowSteeringMessageSequence() {

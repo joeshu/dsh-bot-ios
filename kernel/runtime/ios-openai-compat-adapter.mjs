@@ -362,6 +362,10 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
     let started = false
     let nextBlockIndex = 0
     let activeThinkingIndex = null
+    // Some adapters finish streaming with a full message snapshot. Only compare
+    // explicit snapshots, never infer overlap between arbitrary token deltas.
+    let thinkingPrefix = ''
+    const maxThinkingPrefix = 256 * 1024
     let activeTextIndex = null
     const activeTools = new Map()
     const toolsById = new Map()
@@ -398,6 +402,7 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
       if (activeThinkingIndex !== null) {
         emit('content_block_stop', { type: 'content_block_stop', index: activeThinkingIndex })
         activeThinkingIndex = null
+        thinkingPrefix = ''
       }
     }
 
@@ -468,11 +473,18 @@ export function createAnthropicSseFromOpenAiResponse(openAiResponse, fallbackMod
 
       // Support both streaming delta and non-streaming message objects
       const delta = choice.delta || choice.message || {}
-      const reasoning = typeof delta.reasoning_content === 'string'
+      let reasoning = typeof delta.reasoning_content === 'string'
         ? delta.reasoning_content
         : (typeof delta.reasoning === 'string' ? delta.reasoning : '')
 
+      if (reasoning && !choice.delta && choice.message && thinkingPrefix && reasoning.startsWith(thinkingPrefix)) {
+        reasoning = reasoning.slice(thinkingPrefix.length)
+      }
       if (reasoning) {
+        if (thinkingPrefix !== null) {
+          thinkingPrefix = thinkingPrefix.length + reasoning.length <= maxThinkingPrefix
+            ? thinkingPrefix + reasoning : null
+        }
         if (onReasoningMetrics) {
           reasoningChunks += 1
           reasoningBytes += encoder.encode(reasoning).byteLength

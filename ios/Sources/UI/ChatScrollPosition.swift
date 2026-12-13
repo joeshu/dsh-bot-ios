@@ -15,6 +15,10 @@ final class ChatScrollPositionController: ObservableObject {
     }
 
     func attachPanObserverIfNeeded(to scrollView: UIScrollView) {
+        if let previous = self.scrollView, previous !== scrollView {
+            previous.panGestureRecognizer.removeTarget(self, action: #selector(handleScrollPan(_:)))
+            attachedScrollViewIdentifier = nil
+        }
         self.scrollView = scrollView
         let identifier = ObjectIdentifier(scrollView)
         guard attachedScrollViewIdentifier != identifier else { return }

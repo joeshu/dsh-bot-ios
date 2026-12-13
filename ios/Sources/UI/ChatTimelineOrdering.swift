@@ -428,7 +428,9 @@ final class ChatTranscriptProjection {
         let replacements = Dictionary(new.activities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard replacements.count == new.activities.count, old.activities.allSatisfy({ prior in
             guard let updated = replacements[prior.id] else { return false }
-            return prior.timestamp == updated.timestamp
+            return prior.toolName == updated.toolName && prior.turnId == updated.turnId && prior.parentCallId == updated.parentCallId
+                && prior.intent?.summary == updated.intent?.summary
+                && prior.timestamp == updated.timestamp
                 && (prior.callSequence ?? prior.sequence) == (updated.callSequence ?? updated.sequence)
         }) else { return nil }
         return rows.map { row in
@@ -464,6 +466,32 @@ final class ChatTranscriptProjection {
         return coalesceToolBursts(sorted)
     }
 
+    static func canGroup(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {
+        guard lhs.sessionId == rhs.sessionId, lhs.turnId == rhs.turnId,
+              lhs.parentCallId == rhs.parentCallId else { return false }
+        if lhs.intent != nil || rhs.intent != nil { return lhs.intent?.summary == rhs.intent?.summary }
+        if lhs.toolName == rhs.toolName { return true }
+        let files: Set<String> = ["read", "workspace_read", "edit", "workspace_edit", "write", "workspace_write", "apply_patch", "patch"]
+        return files.contains(lhs.toolName) && files.contains(rhs.toolName)
+    }
+
+    struct ReceiptGroup: Identifiable {
+        let id: String
+        var items: [DSHToolActivity]
+    }
+
+    static func groupReceipts(_ items: [DSHToolActivity]) -> [ReceiptGroup] {
+        var groups: [ReceiptGroup] = []
+        for item in items {
+            if let previous = groups.last?.items.last, canGroup(previous, item) {
+                groups[groups.count - 1].items.append(item)
+            } else {
+                groups.append(ReceiptGroup(id: item.id, items: [item]))
+            }
+        }
+        return groups
+    }
+
     private static func coalesceToolBursts(_ rows: [ChatTranscriptRow]) -> [ChatTranscriptRow] {
         var result: [ChatTranscriptRow] = []
         var pending: [DSHToolActivity] = []
@@ -477,6 +505,7 @@ final class ChatTranscriptProjection {
 
         for row in rows {
             if case .tool(let activity) = row {
+                if let previous = pending.last, !Self.canGroup(previous, activity) { flushPending() }
                 pending.append(activity)
             } else {
                 flushPending()

@@ -2,6 +2,14 @@ import XCTest
 @testable import DSBotStandalone
 
 final class ChatThinkingPresentationTests: XCTestCase {
+    func testInlineCountsKeepUnitsAndDoNotRoundUp() {
+        XCTAssertEqual(ChatThinkingPresentation.inlineCount(958), "958 字")
+        XCTAssertEqual(ChatThinkingPresentation.inlineCount(1000), "1k 字")
+        XCTAssertEqual(ChatThinkingPresentation.inlineCount(2399), "2.3k 字")
+        XCTAssertEqual(ChatThinkingPresentation.inlineCount(9999), "9.9k 字")
+        XCTAssertEqual(ChatThinkingPresentation.inlineCount(26000), "2.6 万字")
+    }
+
     func testLongSingleThoughtKeepsOnlyBoundedLatestPreviewWithoutChangingSource() {
         let source = String(repeating: "持续检查流式会话的状态。", count: 5_000) + "最终检查点：继续正文。"
         XCTAssertGreaterThan(source.count, 50_000)

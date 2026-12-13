@@ -40,49 +40,8 @@ struct SessionHistoryDetailView: View {
     @State private var retry = 0
 
     private var showsTerminalPreview: Bool {
-        ["terminal_exec", "terminal_session", "terminal_job_start", "python_exec", "node_exec", "run_code"].contains(toolName)
-            && !toolResult.isEmpty
+        ChatOutputPreview.supports(toolName) && !toolResult.isEmpty
     }
-
-    private func cleanTerminalControls(_ source: String) -> String {
-        // Tool output may contain color, cursor, title, or hyperlink escapes.
-        // Render it as plain text and remove non-printing controls before SwiftUI sees it.
-        let patterns = [
-            "\u{001B}\\][\\s\\S]*?(?:\u{0007}|\u{001B}\\\\)", // OSC, including OSC 8 links
-            "\u{001B}\\[[0-?]*[ -/]*[@-~]",                        // CSI
-            "\u{001B}[ -/]*[@-~]",                                  // single ESC sequence
-            "\u{001B}\\][\\s\\S]*$",                            // incomplete OSC at the page edge
-            "\u{001B}\\[[0-?]*[ -/]*$",                            // incomplete CSI at the page edge
-            "\u{001B}[ -/]*$"
-        ]
-        let stripped = patterns.reduce(source) { text, pattern in
-            text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-        }
-        let normalized = stripped.replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-        var printable = ""
-        for scalar in normalized.unicodeScalars {
-            if scalar.value == 10 || scalar.value == 9 || !CharacterSet.controlCharacters.contains(scalar) {
-                printable.append(String(scalar))
-            }
-        }
-        return printable
-    }
-
-    private func makeTerminalPreview() -> String {
-        var source = toolResult
-        if toolResultNext >= toolResultTotalBytes, toolResult.utf8.count <= 64 * 1024,
-           let payload = try? JSONSerialization.jsonObject(with: Data(toolResult.utf8)) as? [String: Any] {
-            let streams = [payload["stdout"] as? String, payload["stderr"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
-            if !streams.isEmpty { source = streams.joined(separator: "\n") }
-        }
-        let suffix = source.utf8.suffix(4_096).drop(while: { $0 & 0xC0 == 0x80 })
-        let clean = cleanTerminalControls(SecretRedactor.redactCommonTokens(String(decoding: suffix, as: UTF8.self)))
-        let lines = clean.split(separator: "\n", omittingEmptySubsequences: false)
-        let preview = lines.suffix(12).map { String($0.prefix(160)) }.joined(separator: "\n")
-        return preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "这段记录没有可显示的输出。" : preview
-    }
-
 
     var body: some View {
         NavigationStack {
@@ -143,7 +102,7 @@ struct SessionHistoryDetailView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 if showsTerminalPreview {
                                     Button {
-                                        terminalPreview = terminalPreview == nil ? makeTerminalPreview() : nil
+                                        terminalPreview = terminalPreview == nil ? ChatOutputPreview.render(toolResult, complete: toolResultNext >= toolResultTotalBytes) : nil
                                     } label: {
                                         Label(terminalPreview == nil ? "预览终端输出" : "收起终端预览",
                                               systemImage: "terminal")
@@ -283,5 +242,52 @@ struct SessionHistoryDetailView: View {
         } catch {
             if !Task.isCancelled { nextPageFailed = true }
         }
+    }
+}
+
+
+enum ChatOutputPreview {
+    static func supports(_ name: String) -> Bool {
+        ["terminal_exec", "terminal_session", "terminal_job_start", "python_exec", "python_job_start",
+         "node_exec", "node_job_start", "run_code"].contains(name)
+    }
+
+    private static func cleanTerminalControls(_ source: String) -> String {
+        // Tool output may contain color, cursor, title, or hyperlink escapes.
+        // Render it as plain text and remove non-printing controls before SwiftUI sees it.
+        let patterns = [
+            "\u{001B}\\][\\s\\S]*?(?:\u{0007}|\u{001B}\\\\)", // OSC, including OSC 8 links
+            "\u{001B}\\[[0-?]*[ -/]*[@-~]",                        // CSI
+            "\u{001B}[ -/]*[@-~]",                                  // single ESC sequence
+            "\u{001B}\\][\\s\\S]*$",                            // incomplete OSC at the page edge
+            "\u{001B}\\[[0-?]*[ -/]*$",                            // incomplete CSI at the page edge
+            "\u{001B}[ -/]*$"
+        ]
+        let stripped = patterns.reduce(source) { text, pattern in
+            text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        let normalized = stripped.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var printable = ""
+        for scalar in normalized.unicodeScalars {
+            if scalar.value == 10 || scalar.value == 9 || !CharacterSet.controlCharacters.contains(scalar) {
+                printable.append(String(scalar))
+            }
+        }
+        return printable
+    }
+
+    static func render(_ toolResult: String, complete: Bool, lineLimit: Int = 12) -> String {
+        var source = toolResult
+        if complete, toolResult.utf8.count <= 64 * 1024,
+           let payload = try? JSONSerialization.jsonObject(with: Data(toolResult.utf8)) as? [String: Any] {
+            let streams = [payload["stdout"] as? String, payload["stderr"] as? String].compactMap { $0 }.filter { !$0.isEmpty }
+            if !streams.isEmpty { source = streams.joined(separator: "\n") }
+        }
+        let suffix = source.utf8.suffix(4_096).drop(while: { $0 & 0xC0 == 0x80 })
+        let clean = SecretRedactor.redactCommonTokens(cleanTerminalControls(String(decoding: suffix, as: UTF8.self)))
+        let lines = clean.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false)
+        let preview = lines.suffix(lineLimit).map { String($0.prefix(160)) }.joined(separator: "\n")
+        return preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "这段记录没有可显示的输出。" : preview
     }
 }

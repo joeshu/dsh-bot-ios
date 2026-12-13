@@ -94,3 +94,23 @@ test('late provider IDs are retained and invalid arguments never become empty ca
   assert.equal(events.find(e => e.content_block).content_block.id, 'late')
   await assert.rejects(convert([[{ index: 0, function: { name: 'read', arguments: 3 } }]]), /Invalid tool arguments/)
 })
+
+test('reasoning snapshots append only new bytes within a block and preserve repeated deltas', async () => {
+  const phrase = '思考🙂'.repeat(4000)
+  const choices = [
+    { delta: { reasoning_content: phrase } },
+    { delta: { reasoning_content: phrase } },
+    { message: { reasoning_content: phrase + phrase } },
+    { message: { reasoning_content: phrase + phrase + '结束' } },
+    { delta: { content: '正文' } },
+    { message: { reasoning: phrase } },
+  ]
+  const data = choices.map(choice => 'data: ' + JSON.stringify({ choices: [choice] }) + '\n\n')
+  const response = new Response(data.join('') + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  const metrics = []
+  const text = await createAnthropicSseFromOpenAiResponse(response, 'model', { onReasoningMetrics: m => metrics.push(m) }).text()
+  const parts = text.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
+    .filter(event => event.delta?.type === 'thinking_delta').map(event => event.delta.thinking)
+  assert.deepEqual(parts, [phrase, phrase, '结束', phrase])
+  assert.equal(metrics.at(-1).bytes, Buffer.byteLength(parts.join('')))
+})

@@ -10,6 +10,12 @@ enum ChatThinkingPresentation {
         let isTail: Bool
     }
 
+    static func inlineCount(_ count: Int) -> String {
+        guard (1_000..<10_000).contains(count) else { return compactCount(count) }
+        let tenths = count / 100
+        return tenths % 10 == 0 ? "\(tenths / 10)k 字" : "\(tenths / 10).\(tenths % 10)k 字"
+    }
+
     static func compactCount(_ characterCount: Int) -> String {
         let count = max(0, characterCount)
         guard count >= 10_000 else { return exactCount(count) }
