@@ -22,17 +22,16 @@ test('P1 & Message Footers: ChatView avoids corner-clipping non-bubble assistant
     'latest navigation belongs in the existing metrics row below the composer');
 });
 
-test('P2: Top nav bar is constrained to single <=44pt row and trajectory badge does not overlap icon', () => {
+test('P2: Top nav bar is constrained to single <=44pt row and trajectory stays in the menu and bottom navigator', () => {
   const header = read('ios/Sources/UI/ChatCockpitHeaderView.swift');
   assert.match(header, /\.frame\(height:\s*DS\.Space\.minTap\)/, 'sessionNavigationHeader must be strictly constrained to 44pt');
   assert.doesNotMatch(header, /permissionModeLabel/, 'model/permission subtitle must not overflow inside .principal');
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
-  const trajectoryIdx = chatView.indexOf('Image(systemName: "list.bullet.indent")');
-  assert.ok(trajectoryIdx > 0);
-  const trajectorySlice = chatView.slice(trajectoryIdx - 120, trajectoryIdx + 320);
-  assert.doesNotMatch(trajectorySlice, /ZStack\(alignment:\s*\.topTrailing\)/, 'trajectory count badge must not overlap list.bullet.indent via ZStack');
-  assert.match(trajectorySlice, /HStack\(spacing:\s*3\)/, 'trajectory icon and count pill should sit side by side');
+  assert.doesNotMatch(chatView, /stepBadgeCount|Image\(systemName: "list.bullet.indent"\)/)
+  assert.match(chatView, /toolRecordNavigator\(owner:[\s\S]*onOpenTrajectory: \{ trajectoryShowsTools = true; showsTrajectory = true \}/)
+  assert.match(read('ios/Sources/UI/ChatSessionMenu.swift'), /本话题", nil, \[[^\]]*\.trace/)
+  assert.doesNotMatch(read('ios/Sources/UI/ChatSessionReadModel.swift'), /sessionActivityCount|host\.objectWillChange/)
 });
 
 test('P3: Parallel tool burst card uses a concise accessible title and compact ChatTimelineProcessTool rows', () => {
@@ -67,7 +66,7 @@ test('P4 & P5: Tool header pins trailingStatus without ViewThatFits wrap; thinki
   assert.match(streaming, /startedAt:\s*liveStream\.activeThinkingStartedAt \?\? liveStream\.startedAt/, 'streaming segment must pass per-phase activeThinkingStartedAt to ChatThinkingDisclosure');
 });
 
-test('P6 & Web Composer Parity: compact controls, real model name, collapsible QueueDock, and measured external telemetry', () => {
+test('P6 & Web Composer Parity: compact controls, real model name, collapsible QueueDock, and integrated telemetry', () => {
   const composer = read('ios/Sources/UI/ChatComposerBarView.swift');
   assert.match(composer, /ToolIntentPresenter\.shortModelName\(nextModel\)/, 'composerModelButton must display actual model short name');
   assert.match(composer, /private var composerPermissionButton: some View/, 'permission mode control must live in composer control row');
@@ -78,7 +77,7 @@ test('P6 & Web Composer Parity: compact controls, real model name, collapsible Q
   const dockIdx = composer.indexOf('ChatSessionMetricsButton(');
   assert.ok(hstackIdx > 0 && dockIdx > hstackIdx);
   const cardEndIdx = composer.indexOf('.dsElevation(composerFocused ? .floating : .card)');
-  assert.ok(dockIdx > cardEndIdx, 'ChatSessionMetricsButton must be placed outside and below the composer card (.dock)');
+  assert.ok(dockIdx < cardEndIdx, 'Telemetry belongs inside the composer card');
 
   const streaming = read('ios/Sources/UI/ChatStreamingViews.swift');
   assert.match(streaming, /streamMetrics\.bytesPerSecond >= 1024/, 'sub-KiB rates (<1024 B/s) must format as B/s instead of 0.x KiB/s');
@@ -335,7 +334,7 @@ test('18-item deep streaming & chat UI audit: hot-path O(1) caches, retry priori
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
   assert.match(chatView, /if visibleReaderMessageID != candidate\.id \{\s*visibleReaderMessageID = candidate\.id/, '#5: reader visibility preference change must deduplicate writes');
-  const flowStart = chatView.indexOf('private var chatFlowStatus:');
+  const flowStart = chatView.indexOf('private func chatFlowStatus<');
   const flowEnd = chatView.indexOf('private func flowStatusRow(', flowStart);
   assert.ok(flowStart > 0 && flowEnd > flowStart);
   const flowSlice = chatView.slice(flowStart, flowEnd);
@@ -384,3 +383,24 @@ test('IMG_1229/1230/1231 real-device audit: zombie turn deadlock recovery, auto-
 
 
 
+
+test('session environment isolates shared actions and counts only current topic receipts', () => {
+  const menu = read('ios/Sources/UI/ChatSessionMenu.swift');
+  const center = read('ios/Sources/UI/CapabilityCenterView.swift');
+  assert.match(menu, /case \.memory, \.connectors, \.terminal,[^\n]*\.files,[^\n]*\.browser,[^\n]*:\s*if context\.isPrivate \{ return nil/);
+  assert.match(center, /turnReceipts\.filter \{ \$0\.sessionId == session \}/);
+  assert.match(center, /if !privateScope \{\s*Section\("本机运行环境"\)/);
+  assert.match(center, /ISHRootfsStore\.shared\.hasRootDirectory\(\)/);
+  assert.doesNotMatch(center, /ISHRootfsStore\.shared\.status\(/);
+});
+
+test('approval, recovery, tool suggestions and navigation share one priority order', () => {
+  const chat = read('ios/Sources/UI/ChatView.swift');
+  const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
+  assert.match(chat, /if sessionApprovals\.isEmpty && sessionQuestions\.isEmpty \{\s*chatFlowStatus \{\s*if let suggestion = suggestedToolActivity \{\s*toolchainHint\(suggestion\)\s*\} else if !isLocked/);
+  assert.match(chat, /navigation\.nextFailure\[index\]/);
+  assert.match(chat, /timeline\.navigation\.records\.count >= 4 \|\| timeline\.navigation\.failureCount > 0/);
+  assert.match(timeline, /if isToolRecord \{ onStep\(position\) \} else \{ onOpenTrajectory\(\) \}/);
+  assert.match(timeline, /定位下一项失败.*onStep\(nextFailure\)/);
+  assert.match(chat, /ChatAssistantIdentity\(name: liveBot.name, timestamp: receipts.*\n\s*ChatTurnToolSummary/);
+});

@@ -26,7 +26,7 @@ test('chat status only opens approval and question details when the current topi
   assert.match(answer.split('} catch {')[1], /questionReceiptErrors\.insert\(id\)/)
   assert.doesNotMatch(answer.split('} catch {')[1], /pendingDSHQuestions\.removeAll/)
   assert.doesNotMatch(chat, /private var conversationPendingSection:/)
-  const status = section(chat, 'private var chatFlowStatus:', 'private func flowStatusRow(')
+  const status = section(chat, 'private func chatFlowStatus<', 'private func flowStatusRow(')
   assert.match(status, /if approvalCount > 0 \|\| questionCount > 0[\s\S]*?EmptyView\(\)/)
   const dock = section(chat, 'BottomApprovalDockView(', 'chatFlowStatus')
   assert.match(dock, /approvals: sessionApprovals/)
@@ -62,7 +62,7 @@ test('search deep links load a bounded public-history window around the exact re
 })
 
 test('retry distinguishes acknowledged, expired and unconfirmed without regenerating history', () => {
-  const status = section(chat, 'private var chatFlowStatus:', 'private func flowStatusRow(')
+  const status = section(chat, 'private func chatFlowStatus<', 'private func flowStatusRow(')
   const retry = section(host, 'public func retryModelStep', 'public func regenerateLastReply')
   assert.match(status, /host\.retryModelStep\(sessionId: sessionId, requestId: requestId\)/)
   assert.match(status, /submittingRetryIDs\.contains\(requestId\)/)

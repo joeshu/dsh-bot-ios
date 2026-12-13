@@ -65,36 +65,13 @@ struct ChatApprovalDockHeightPreferenceKey: PreferenceKey {
     }
 }
 
-/// A-5: Session-scoped lightweight read model filtering `LocalAgentHost` updates to one `sessionId`.
+/// Cache heading extraction without subscribing to unrelated host updates.
 @MainActor
 final class ChatSessionReadModel: ObservableObject {
-    @Published private(set) var sessionActivityCount: Int = 0
-
-    private var cancellable: AnyCancellable?
-    private var boundSessionId: String = ""
-    // FR-05: Per-session memoized outline cache (non-@Published, zero extra redraws)
     private var cachedOutlineKey: (sessionId: String, messageId: String, content: String)?
     private var cachedOutlineHeadings: [MarkdownHeading] = []
 
-    func bind(host: LocalAgentHost, sessionId: String) {
-        guard boundSessionId != sessionId || cancellable == nil else { return }
-        boundSessionId = sessionId
-        cachedOutlineKey = nil
-        cachedOutlineHeadings = []
-        sync(from: host, sessionId: sessionId)
-        // Retained 33ms debounce on sessionActivityCount to coalesce rapid tool bursts for the toolbar badge.
-        cancellable = host.objectWillChange
-            .debounce(for: .milliseconds(33), scheduler: RunLoop.main)
-            .sink { [weak self, weak host] _ in
-                guard let self, let host else { return }
-                self.sync(from: host, sessionId: sessionId)
-            }
-    }
-
-    func unbind() {
-        cancellable?.cancel()
-        cancellable = nil
-        boundSessionId = ""
+    func clearOutline() {
         cachedOutlineKey = nil
         cachedOutlineHeadings = []
     }
@@ -108,10 +85,5 @@ final class ChatSessionReadModel: ObservableObject {
         cachedOutlineKey = key
         cachedOutlineHeadings = headings
         return headings
-    }
-
-    private func sync(from host: LocalAgentHost, sessionId: String) {
-        let actCount = host.dshToolActivities.reduce(0) { $0 + ($1.sessionId == sessionId ? 1 : 0) }
-        if sessionActivityCount != actCount { sessionActivityCount = actCount }
     }
 }

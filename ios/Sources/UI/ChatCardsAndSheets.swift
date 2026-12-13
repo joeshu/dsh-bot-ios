@@ -692,7 +692,7 @@ public struct DSHToolBurstCard: View, Equatable {
             .accessibilityHidden(true)
 
             Text(compactBurstTitle)
-                .conversationFont(.toolTitle)
+                .conversationFont(.streamToolTitle)
                 .foregroundStyle(runningActivity == nil ? DS.Color.inkSecondary : DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 1)
         }
@@ -848,7 +848,7 @@ public struct DSHToolBurstCard: View, Equatable {
                             VStack(alignment: .leading, spacing: 3) {
                                 if let running = runningActivity {
                                     Text(ToolIntentPresenter.present(running).title)
-                                        .conversationFont(.toolTitle)
+                                        .conversationFont(.streamToolTitle)
                                         .foregroundStyle(.primary)
                                     HStack(spacing: 6) {
                                         Text("第 \(activities.count) 步")
@@ -858,7 +858,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                     }
                                 } else {
                                     Text("工具调用 · \(activities.count) 项")
-                                        .conversationFont(.toolTitle)
+                                        .conversationFont(.streamToolTitle)
                                         .foregroundStyle(.primary)
                                     Text(outcomeSummary)
                                         .font(.caption.weight(.semibold))

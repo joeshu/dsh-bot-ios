@@ -29,14 +29,16 @@ final class ChatSessionMenuTests: XCTestCase {
         let lowerActions = lower.flatMap(\.entries).map(\.action)
         XCTAssertEqual(Set(topActions).count, topActions.count)
         XCTAssertTrue(Set(topActions).isDisjoint(with: lowerActions))
-        XCTAssertFalse(topActions.contains(.topics))
+        XCTAssertTrue(topActions.contains(.topics))
+        XCTAssertTrue(topActions.contains(.capabilities))
+        XCTAssertTrue(topActions.contains(.typography))
         XCTAssertFalse(topActions.contains(.model))
         XCTAssertEqual(lower.first?.entries.map(\.action), [.attachFile, .attachPhoto, .attachClipboard, .quote])
     }
 
     func testPrivacyAndActivityNeverGrowWorkspaceAccess() {
         let privateChat = context(privateChat: true, group: true)
-        for action in [ChatSessionAction.attachFile, .attachPhoto, .attachClipboard, .quote, .files, .browser, .workbench, .goal] {
+        for action in [ChatSessionAction.attachFile, .attachPhoto, .attachClipboard, .quote, .files, .browser, .terminal, .memory, .connectors, .plugins, .workbench, .goal] {
             XCTAssertNil(ChatSessionMenu.entry(action, in: privateChat))
         }
         XCTAssertEqual(ChatSessionMenu.entry(.export, in: privateChat)?.subtitle, "导出前需再次确认")

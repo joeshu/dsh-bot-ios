@@ -20,3 +20,32 @@ final class InterruptedTurnCheckpointStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path))
     }
 }
+
+extension InterruptedTurnCheckpointStoreTests {
+    func testTaskSurvivesWithoutUncommittedText() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let task = TaskCheckpoint(goal: "验证文件", sequence: 12, messageID: "goal", latestID: "steer", cause: .context)
+        let record = StreamingDraftRecord(task: task, sessionId: "a", content: "", reasoning: "", updatedAt: .now)
+        try InterruptedTurnCheckpointStore.write(record, to: root.appendingPathComponent("t.json"))
+        let restored = InterruptedTurnCheckpointStore.read(in: root, legacyURL: root.appendingPathComponent("legacy.json"))
+        let saved = try XCTUnwrap(restored.first?.1.task)
+        XCTAssertTrue(saved.anchored)
+        XCTAssertEqual(saved.payload["compact"] as? Bool, true)
+        XCTAssertEqual(saved.latestID, "steer")
+        XCTAssertEqual(saved.messageID, "goal")
+        XCTAssertEqual(saved.goal, "验证文件")
+        XCTAssertFalse(TaskCheckpoint(goal: "未提交").anchored)
+    }
+
+    func testRecoveryReasonsAreDistinct() {
+        XCTAssertEqual(TaskInterruption.classify("Python execution timed out", status: "error"), .python)
+        XCTAssertEqual(TaskInterruption.classify("IPC channel closed", status: "error"), .ipc)
+        XCTAssertEqual(TaskInterruption.classify("maximum context length exceeded", status: "error"), .context)
+        XCTAssertEqual(TaskInterruption.classify("network timeout", status: "error"), .network)
+        XCTAssertEqual(TaskInterruption.classify("模型服务异常", status: "error"), .model)
+        XCTAssertEqual(TaskInterruption.classify("系统内存紧张", status: "aborted"), .memory)
+        XCTAssertEqual(TaskInterruption.classify(nil, status: "aborted"), .stopped)
+        XCTAssertEqual(TaskInterruption.classify("输出预算不足", status: "incomplete"), .budget)
+    }
+}

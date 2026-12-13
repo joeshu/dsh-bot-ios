@@ -296,7 +296,7 @@ public struct DSHPendingApprovalCard: View {
                     denyButton
                 }
             }
-            if (riskTier == .l1ScopedMutation && onApproveSessionLease != nil)
+            if !approval.requiresExplicitApproval, (riskTier == .l1ScopedMutation && onApproveSessionLease != nil)
                 || (riskTier != .l2HighRiskSupplyChain && canUpgradeToSandboxAuto && onApproveAndTrustSandbox != nil) {
                 DisclosureGroup("其他审批选项") {
                     if riskTier == .l1ScopedMutation, let onApproveSessionLease {
@@ -638,7 +638,7 @@ struct BottomApprovalDockView: View {
                     .buttonStyle(DSPressableButtonStyle())
                     .frame(minHeight: DS.Space.minTap)
 
-                    if !isL2 && approval.tool.lowercased() != "terminal_exec" {
+                    if !isL2 && approval.tool.lowercased() != "terminal_exec" && !approval.requiresExplicitApproval {
                         Menu {
                             if tier == .l1ScopedMutation {
                                 Button("本会话信任该工具（30 分钟）") {
@@ -676,7 +676,7 @@ struct BottomApprovalDockView: View {
                         showApprovalFeedback("已拒绝本次执行")
                         onRespondApproval(approval, false)
                     }
-                    if !isL2 && approval.tool.lowercased() != "terminal_exec" {
+                    if !isL2 && approval.tool.lowercased() != "terminal_exec" && !approval.requiresExplicitApproval {
                         Menu {
                             if tier == .l1ScopedMutation {
                                 Button("本会话信任该工具（30 分钟）") {

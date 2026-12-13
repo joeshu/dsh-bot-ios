@@ -1,6 +1,7 @@
 import Foundation
 
 enum ChatSessionAction: String, CaseIterable {
+    case memory, connectors, typography
     case search, capabilities, tasks, model, topics, branches, sideChat, settings, tools, files, browser, workbench, plugins
     case schedules, rules, skills, goal, profile, editBot, diagnostics, statistics, compact, export, rewind, clear, lock
     case attachFile, attachPhoto, attachClipboard, quote, plan, showCommands, summarize
@@ -34,9 +35,10 @@ enum ChatSessionMenu {
         var scope: String {
             switch action {
             case .settings, .editBot, .profile, .goal: return "此 Bot 默认"
-            case .plugins, .browser, .workbench, .files, .skills, .rules: return "共享工作区"
+            case .connectors, .terminal, .plugins, .browser, .workbench, .files, .skills, .rules: return "共享工作区"
             case .attachFile, .attachPhoto, .attachClipboard, .quote, .plan: return "当前消息"
-            case .tasks, .schedules: return "当前 Bot"
+            case .typography: return "应用显示"
+            case .memory, .tasks, .schedules: return "当前 Bot"
             default: return "当前话题"
             }
         }
@@ -113,17 +115,15 @@ enum ChatSessionMenu {
     }
 
     static func toolbar(in context: Context) -> [Group] {
-        // Keep the top-right session menu focused strictly on high-frequency, session-scoped actions.
-        // Global/workspace surfaces (plugins, workbench, schedules, browser, rules, diagnostics) live in
-        // their dedicated tabs or the "/" Spotlight command palette.
-        let common: [ChatSessionAction] = [.search, .trace, .compact, .export]
-        var sessionConfig: [ChatSessionAction] = [.settings, .tools, .statistics, .sideChat]
+        var sessionConfig: [ChatSessionAction] = [.typography, .sideChat, .editBot]
         if context.isGroup { sessionConfig.append(.goal) }
         if context.isPrivate { sessionConfig.append(.lock) }
         return groups([
-            ("本话题", nil, common),
+            ("本话题", nil, [.topics, .search, .export, .trace]),
+            ("上下文与用量", "chart.bar", [.statistics, .compact]),
+            ("会话环境", "desktopcomputer", [.capabilities, .files, .terminal, .browser]),
+            ("能力与权限", "wrench.and.screwdriver", [.tools, .settings, .skills, .connectors, .memory, .plugins]),
             ("会话设置", "slider.horizontal.3", sessionConfig),
-            ("Bot 与工作区", "square.grid.2x2", [.editBot, .files]),
             ("更改历史", "arrow.uturn.backward.circle", [.rewind, .clear]),
         ], in: context)
     }
@@ -143,7 +143,7 @@ enum ChatSessionMenu {
 
     static func entry(_ action: ChatSessionAction, in context: Context) -> Entry? {
         switch action {
-        case .tasks, .branches, .files, .browser, .workbench, .plugins, .schedules, .rules, .skills, .attachFile, .quote, .attachPhoto, .attachClipboard:
+        case .memory, .connectors, .terminal, .tasks, .branches, .files, .browser, .workbench, .plugins, .schedules, .rules, .skills, .attachFile, .quote, .attachPhoto, .attachClipboard:
             if context.isPrivate { return nil }
         case .lock:
             if !context.isPrivate { return nil }
@@ -159,7 +159,10 @@ enum ChatSessionMenu {
         switch action {
         case .search: spec = ("查找本话题", "magnifyingglass", "公开话题检索完整历史；私密话题仅查已加载记录", nil,
                               context.isPrivate ? context.hasHistory : true)
-        case .capabilities: spec = ("能力中心", "square.grid.2x2", "会话工具链、工具登记与授权方式", nil, true)
+        case .typography: spec = ("外观与字体", "textformat.size", "应用全局显示设置", nil, true)
+        case .memory: spec = ("Bot 记忆", "brain", "当前 Bot 的跨话题记忆", nil, true)
+        case .connectors: spec = ("MCP 与外部连接器", "network", "共享连接配置", nil, true)
+        case .capabilities: spec = ("环境与工具链", "square.grid.2x2", "会话工具链、工具登记与授权方式", nil, true)
         case .tasks: spec = ("任务中心", "calendar.badge.clock", "运行任务与定时规则按 Bot 隔离", nil, true)
         case .model: spec = ("切换模型", "cpu", "更改当前话题后续请求使用的模型与厂商", nil, true)
         case .topics: spec = ("切换或新建话题", "bubble.left.and.bubble.right", "保留其他话题的记录", nil, true)

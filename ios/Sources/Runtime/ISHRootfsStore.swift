@@ -333,6 +333,12 @@ public actor ISHRootfsStore {
     }
 
     /// Returns current installation metadata, backup count, and disk usage for UI diagnostics.
+    // The chat sheet only needs presence. Avoid walking the entire Alpine tree.
+    func hasRootDirectory() -> Bool {
+        var directory: ObjCBool = false
+        return fileManager.fileExists(atPath: rootfsURL.path, isDirectory: &directory) && directory.boolValue
+    }
+
     public func status() -> RootfsStatus {
         let installed = fileManager.fileExists(atPath: rootfsURL.path)
         var alpineVersion: String?

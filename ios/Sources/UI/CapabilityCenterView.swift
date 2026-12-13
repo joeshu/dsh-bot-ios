@@ -74,9 +74,14 @@ struct CapabilityCenterView: View {
     var sessionID: String? = nil
     var bot: BotProfile? = nil
     var onOpenToolchain: (() -> Void)? = nil
+    var turnReceipts: [DSHToolActivity] = []
+    var openSessionAction: ((ChatSessionAction) -> Void)? = nil
+    @State private var rootInstalled: Bool?
+    @State private var terminalUsage: String?
     @State private var tools: [CapabilityCatalogItem] = []
     @State private var nextCursor: String?
     @State private var totalCount = 0
+    @State private var catalogGeneration: UUID?
     @State private var appendPage = false
     @State private var displayedQuery = ""
     @State private var loading = false
@@ -89,17 +94,76 @@ struct CapabilityCenterView: View {
         let session: String?
         let query: String
         let revision: Int
+        let generation: UUID
+        let ready: Bool
     }
     private var request: Request {
-        .init(session: sessionID, query: String(String.UnicodeScalarView(query.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(120))), revision: revision)
+        .init(session: sessionID, query: String(String.UnicodeScalarView(query.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(120))), revision: revision, generation: host.runtimeGeneration, ready: host.state == .ready)
     }
     private func status(_ item: CapabilityCatalogItem) -> String {
         if liveBot?.disabledTools.contains(item.name) == true { return "此 Bot 已禁用" }
         if let sessionID, host.pendingApprovals.contains(where: { $0.sessionId == sessionID && $0.tool == item.name }) { return "等待本次审批" }
         return item.registrationLabel
     }
+    @ViewBuilder
+    private func sessionEnvironment(_ session: String) -> some View {
+        let calls = turnReceipts.filter { $0.sessionId == session }
+        let groups = Dictionary(grouping: calls, by: \.toolName)
+        Section("本轮工具记录 · \(calls.count)") {
+            if calls.isEmpty { Text("本轮暂无工具记录").foregroundStyle(.secondary) }
+            if !groups.isEmpty {
+                DisclosureGroup("按工具查看") {
+                    ForEach(groups.keys.sorted(), id: \.self) { name in
+                        let items = groups[name] ?? []
+                        let failed = ChatTurnToolSummary.failedReceipts(items).count
+                        let skipped = ChatTurnToolSummary.notExecutedReceipts(items).count
+                        LabeledContent {
+                            Text("\(items.count) 条" + (failed > 0 ? " · \(failed) 失败" : "") + (skipped > 0 ? " · \(skipped) 未执行" : ""))
+                        } label: { Text(name) }
+                    }
+                }
+            }
+            if let openSessionAction {
+                Button("工具状态与登记") { openSessionAction(.tools) }
+                Button("模式与审批") { openSessionAction(.settings) }
+            }
+        }
+        if !privateScope {
+            Section("本机运行环境") {
+                LabeledContent("DSH · Node", value: host.rpc() != nil ? "已连接" : "未就绪")
+                LabeledContent("原生 Python", value: EmbeddedPythonRunner.isAvailable ? "已内置" : "不可用")
+                #if DSBOT_ISH_RUNTIME_ENABLED
+                LabeledContent("iSH · Alpine ARM64", value: rootInstalled.map { $0 ? "已找到根目录" : "未找到根目录" } ?? "检查中")
+                    .task(id: revision) {
+                        let installed = await ISHRootfsStore.shared.hasRootDirectory()
+                        let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
+                        let persistent = await ARM64GuestPTYAgentSessions.shared.list(sessionID: session).count
+                        guard !Task.isCancelled else { return }
+                        rootInstalled = installed
+                        terminalUsage = "本话题持久终端 \(persistent) · 全机占用 \(slots.active)/\(slots.max)"
+                    }
+                if let terminalUsage {
+                    Text(terminalUsage).font(.footnote).foregroundStyle(.secondary)
+                }
+                #else
+                LabeledContent("iSH · Alpine ARM64", value: "此构建未启用")
+                #endif
+                if let openSessionAction {
+                    Button("工作区文件") { openSessionAction(.files) }
+                    Button("终端工作区") { openSessionAction(.terminal) }
+                    Button("内置浏览器") { openSessionAction(.browser) }
+                }
+                Text("安装和连接配置在工作区共享。可在工具链中验证命令，调用仍需遵守当前话题的审批规则。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
         List {
+            if let sessionID, query.isEmpty {
+                sessionEnvironment(sessionID)
+            }
             if !privateScope && liveBot?.isGroup != true {
                 if let onOpenToolchain {
                     Button("会话工具链 · 安装和试用", action: onOpenToolchain)
@@ -161,7 +225,7 @@ struct CapabilityCenterView: View {
             }
             if !privateScope {
                 Section("文件与知识") {
-                    NavigationLink("工作区文件") { WorkspaceFilesView(host: host) }
+                    if openSessionAction == nil { NavigationLink("工作区文件") { WorkspaceFilesView(host: host) } }
                     NavigationLink("本地技能") { SkillsManagerView(host: host) }
                     NavigationLink("记忆管理") { MemoryVaultView(host: host, botId: bot?.id ?? host.bots.first(where: { !$0.isPrivate })?.id ?? "main", allowsSwitchingBot: bot == nil) }
                 }
@@ -199,7 +263,7 @@ struct CapabilityCenterView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("计算与开发") {
-                    NavigationLink("终端工作区") { TerminalWorkspaceView(host: host) }
+                    if openSessionAction == nil { NavigationLink("终端工作区") { TerminalWorkspaceView(host: host) } }
                     NavigationLink("Git 变更与 PR") { GitWorktreeTrackerView(host: host) }
                 }
             } else {
@@ -212,19 +276,32 @@ struct CapabilityCenterView: View {
         }
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: "搜索全部工具目录")
-        .navigationTitle("能力中心")
+        .navigationTitle(sessionID == nil ? "能力中心" : "会话环境")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { appendPage = false; revision += 1 } label: { Label("刷新目录", systemImage: "arrow.clockwise") }.disabled(loading)
+                Button { appendPage = false; revision += 1 } label: { Label("刷新环境与目录", systemImage: "arrow.clockwise") }.disabled(loading)
             }
         }
         .task(id: request) { await load(request) }
     }
     @MainActor private func load(_ key: Request) async {
+        guard key == request, !Task.isCancelled else { return }
+        if catalogGeneration != key.generation || !key.ready {
+            tools = []
+            nextCursor = nil
+            totalCount = 0
+            appendPage = false
+            catalogGeneration = key.generation
+        }
+        guard key.ready else {
+            loading = false
+            error = "运行环境尚未就绪，连接后会自动刷新。"
+            return
+        }
         let append = appendPage && displayedQuery == key.query
         appendPage = false
-        if displayedQuery != key.query { tools = []; nextCursor = nil }
+        if displayedQuery != key.query { tools = []; nextCursor = nil; totalCount = 0 }
         displayedQuery = key.query
         loading = true
         error = nil
@@ -255,7 +332,10 @@ struct CapabilityCenterView: View {
             nextCursor = response["nextCursor"] as? String
             loading = false
         } catch {
-            if !Task.isCancelled && request == key { self.error = "未能读取目录；保留上次内容。登记发生变化时请刷新。"; loading = false }
+            if !Task.isCancelled && request == key {
+                self.error = tools.isEmpty ? "未能读取目录，请重试。" : "刷新失败，显示上次读取的内容。"
+                loading = false
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ const region = (start, end) => host.slice(host.indexOf(start), host.indexOf(end,
 
 test('a worker interruption retains a bounded checkpoint and never submits a new tool or chat action', () => {
   const finish = region('private func finishTurn(', 'private func registerUINotifications(')
-  assert.match(finish, /if runtimeInterrupted \{[\s\S]*?force: true, interrupted: true/)
+  assert.match(finish, /if runtimeInterrupted \|\| resumable \{[\s\S]*?force: true, interrupted: true/)
   assert.match(finish, /if terminalStatus == "completed" \{ retireInterruptedRecovery/)
   assert.doesNotMatch(finish, /chat\.send|regenerateLastReply/)
   const save = region('private func checkpointStreamingDraftIfNeeded(', 'private func retireInterruptedRecovery(')
@@ -23,7 +23,7 @@ test('a worker interruption retains a bounded checkpoint and never submits a new
 test('cold recovery does not consume the checkpoint and applies the original session scope', () => {
   const restore = region('private func restoreInterruptedStreamingDraftIfNeeded()', 'private func rememberInterruptedRecovery(')
   assert.match(restore, /guard resolveAddress\(record\.sessionId\) != nil else \{ continue \}/)
-  assert.match(restore, /guard !record\.content\.isEmpty \|\| !record\.reasoning\.isEmpty else \{[\s\S]*?removeItem\(at: url\)[\s\S]*?continue\s+\}/)
+  assert.match(restore, /guard record\.task != nil \|\| !record\.content\.isEmpty \|\| !record\.reasoning\.isEmpty else \{[\s\S]*?removeItem\(at: url\)[\s\S]*?continue\s+\}/)
   assert.match(restore, /rememberInterruptedRecovery\(record, at: url\)/)
   const remember = region('private func rememberInterruptedRecovery(', 'private func uncommittedTail(')
   assert.match(remember, /let address = resolveAddress\(record\.sessionId\)/)

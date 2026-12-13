@@ -45,7 +45,7 @@ enum ChatActiveSheet: Identifiable {
     case topicSearch
     case tools
     case capabilities
-    case toolchain
+    case toolchain, connectors, typography
     case tasks
     case branches
     case statistics
@@ -76,6 +76,8 @@ enum ChatActiveSheet: Identifiable {
         case .sessionConfig: return "sessionConfig"
         case .topicSearch: return "topicSearch"
         case .tools: return "tools"
+        case .typography: return "typography"
+        case .connectors: return "connectors"
         case .toolchain: return "toolchain"
         case .capabilities: return "capabilities"
         case .tasks: return "tasks"
@@ -344,7 +346,7 @@ public struct ChatView: View {
             installingChipIDs.removeAll()
             activeSectionTitle = ""
             measuredApprovalDockHeight = 0
-            sessionReadModel.bind(host: host, sessionId: nextId)
+            sessionReadModel.clearOutline()
         }
         .onChange(of: host.apiBaseURL) { _ in
             if host.sessionBoundRoutes[activeSessionId] == nil {
@@ -361,12 +363,12 @@ public struct ChatView: View {
                 threadStore.selectAddress(initialAddress)
             }
             host.visibleChatSessionId = activeSessionId
-            sessionReadModel.bind(host: host, sessionId: activeSessionId)
+            sessionReadModel.clearOutline()
             refreshRecentWorkspaceFiles()
         }
         .onDisappear {
             if host.visibleChatSessionId == activeSessionId { host.visibleChatSessionId = nil }
-            sessionReadModel.unbind()
+            sessionReadModel.clearOutline()
             if liveBot.isPrivate { lockPrivateConversation() }
             else { clearComposerForNewContext() }
         }
@@ -395,31 +397,6 @@ public struct ChatView: View {
                         .keyboardShortcut("i", modifiers: [.command, .option])
                         .accessibilityLabel(showsInspector ? "收起过程侧栏" : "展开过程侧栏")
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    let stepBadgeCount = sessionReadModel.sessionActivityCount
-                    Button {
-                        showsTrajectory = true
-                        DSHaptics.impact(.soft)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "list.bullet.indent")
-                                .font(.system(size: 14, weight: .medium))
-                            if stepBadgeCount > 0 {
-                                Text(stepBadgeCount > 99 ? "99+" : "\(stepBadgeCount)")
-                                    .font(DS.Font.microBadge)
-                                    .foregroundStyle(DS.Color.onAccent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1.5)
-                                    .background(DS.Color.accent, in: Capsule())
-                            }
-                        }
-                        .padding(.horizontal, stepBadgeCount > 0 ? 4 : 0)
-                        .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("运行轨迹")
-                    .accessibilityValue(stepBadgeCount > 0 ? "\(stepBadgeCount) 项工具操作" : "暂无工具操作")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -618,8 +595,6 @@ public struct ChatView: View {
                           apiBaseURL: host.sessionBoundRoutes[activeSessionId]?.baseUrl ?? host.effectiveApiBaseURL(for: liveBot))
         case .groupWorkspace:
             GroupWorkspaceSheet(host: host, groupId: bot.id)
-        case .memory:
-            NavigationStack { MemoryVaultView(host: host, botId: liveBot.id) }
         case .workspaceFiles:
             NavigationStack {
                 WorkspaceFilesView(host: host)
@@ -690,8 +665,36 @@ public struct ChatView: View {
                 .id(target)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
             }
+        case .typography:
+            NavigationStack {
+                TypographySettingsView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
+            }
+        case .memory, .connectors:
+            NavigationStack {
+                Group {
+                    if isLocked || liveBot.isPrivate {
+                        Label("内容已保护", systemImage: "lock.shield")
+                    } else if sheet.id == "memory" {
+                        MemoryVaultView(host: host, botId: liveBot.id, allowsSwitchingBot: false)
+                    } else {
+                        ConnectorMarketplaceView(host: host)
+                    }
+                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
+            }
         case .capabilities:
-            NavigationStack { CapabilityCenterView(host: host, sessionID: activeSessionId, bot: liveBot, onOpenToolchain: { activeSheet = .toolchain })
+            let target = activeSessionId
+            let snapshot = currentTimelineSnapshot
+            let receipts = snapshot.navigation.records
+            NavigationStack { CapabilityCenterView(host: host, sessionID: activeSessionId, bot: liveBot, onOpenToolchain: {
+                guard target == activeSessionId, !isLocked, !liveBot.isPrivate, !liveBot.isGroup else { return }
+                activeSheet = .toolchain
+            }, turnReceipts: receipts, openSessionAction: { action in
+                guard target == activeSessionId, !isLocked else { return }
+                dispatchSessionAction(action)
+            })
+                .id(target)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } } }
         case .tasks:
             NavigationStack { SessionTaskCenterView(host: host, bot: liveBot)
@@ -1075,14 +1078,18 @@ public struct ChatView: View {
                         if abs(measuredApprovalDockHeight - effective) > 1 { measuredApprovalDockHeight = effective }
                     }
                     .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
-                    if !isLocked, !composerFocused, topPill != .locating, sessionApprovals.isEmpty, sessionQuestions.isEmpty,
-                       let owner = sessionMessages.last(where: { $0.role == "user" })?.id,
-                       let records = timeline.toolReceiptsByUserMessage[owner], records.count >= 4,
-                       hiddenToolNavigation != activeSessionId + ":" + owner {
-                        toolRecordNavigator(records, owner: owner, timeline: timeline, proxy: proxy)
+                    if sessionApprovals.isEmpty && sessionQuestions.isEmpty {
+                        chatFlowStatus {
+                            if let suggestion = suggestedToolActivity {
+                                toolchainHint(suggestion)
+                            } else if !isLocked, !composerFocused, topPill != .locating,
+                               let owner = timeline.replyChrome.latestUserID,
+                               timeline.navigation.records.count >= 4 || timeline.navigation.failureCount > 0,
+                               hiddenToolNavigation != activeSessionId + ":" + owner {
+                                toolRecordNavigator(owner: owner, timeline: timeline, proxy: proxy)
+                            }
+                        }
                     }
-                    chatFlowStatus
-                    toolchainHint
                     composerBar(
                         jumpTitle: jumpTitle,
                         onJumpToLatest: jumpTitle == nil ? nil : { returnToLatest(using: proxy) }
@@ -1097,6 +1104,8 @@ public struct ChatView: View {
                         }
                         .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                 }
+
+                .background(ChatSurface.canvas)
 
                 // The optional telemetry peek is independent of the reading controls.
                 VStack(spacing: DS.Space.xs) {
@@ -1188,14 +1197,18 @@ public struct ChatView: View {
         }
     }
 
-    private func toolRecordNavigator(_ records: [DSHToolActivity], owner: String,
+    private func toolRecordNavigator(owner: String,
                                      timeline: ChatTranscriptProjection.Snapshot, proxy: ScrollViewProxy) -> some View {
         let session = activeSessionId
         let selected = followsLiveOutput ? nil : selectedTimelineStepID
-        let index = selected.flatMap { id in records.firstIndex { "tool-" + $0.id == id } } ?? (records.count - 1)
+        let navigation = timeline.navigation
+        let records = navigation.records
+        let index = selected.flatMap { navigation.positions[$0] } ?? (records.count - 1)
         let item = records[index]
-        let failures = records.filter { $0.phase == "failed" && !$0.wasBlockedByTextOnlyRetry }.count
-        let prefix = failures > 0 ? "\(failures) 项失败 · " : ""
+        let failures = navigation.failureCount
+        let nextFailure = navigation.nextFailure[index]
+        let blocked = navigation.blocked.contains(index)
+        let prefix = blocked ? "未执行 · " : (failures > 0 ? "\(failures) 项失败 · " : "")
         return ChatTimelineNavigator(
             position: index + 1, count: records.count,
             title: prefix + ToolIntentPresenter.present(item).title,
@@ -1215,7 +1228,9 @@ public struct ChatView: View {
             },
             onOpenTrajectory: { trajectoryShowsTools = true; showsTrajectory = true },
             onDismiss: { hiddenToolNavigation = session + ":" + owner; selectedTimelineStepID = nil },
-            isToolRecord: true
+            isToolRecord: true,
+            recordState: blocked ? .cancelled : ChatToolExecutionState(phase: item.phase),
+            nextFailure: nextFailure.map { $0 + 1 }
         )
         .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
         .padding(.horizontal, DS.Space.s12)
@@ -1378,9 +1393,10 @@ public struct ChatView: View {
                     guard activeSessionId == session, !isLocked, host.retryRequests[session] == nil else { return }
                     DSHaptics.impact(.soft)
                     showsTrajectory = false
-                    fillContinuationPrompt(after: continuation)
+                    if host.interruptedTask(for: session) != nil { continueInterruptedTask(session) }
+                    else { fillContinuationPrompt(after: continuation) }
                 } label: {
-                    Label("原执行已结束 · 填入续写提示", systemImage: "text.cursor")
+                    Label(host.interruptedTask(for: session) == nil ? "原执行已结束 · 填入续写提示" : "继续任务", systemImage: "play.circle")
                         .dsFont(.captionSemibold)
                         .foregroundStyle(DS.Color.accent)
                         .padding(.horizontal, DS.Space.md)
@@ -1802,7 +1818,8 @@ public struct ChatView: View {
             switch row {
             case .message(let msg):
                 messageRow(msg, stepNumbers: timeline.stepNumbers,
-                           showsIdentity: timeline.replyChrome.headerIDs.contains(msg.id),
+                           showsIdentity: timeline.replyChrome.headerIDs.contains(msg.id)
+                               && timeline.replyChrome.headerOwner[msg.id].flatMap { toolReceipts[$0]?.first } == nil,
                            showsReplyActions: timeline.replyChrome.footerIDs.contains(msg.id)
                                && !(host.isSessionStreaming(activeSessionId)
                                     && timeline.replyChrome.latestAssistantIDs.contains(msg.id)))
@@ -1813,6 +1830,7 @@ public struct ChatView: View {
                     }
                     .id(msg.id)
                 if msg.role == "user", let receipts = toolReceipts[msg.id], !receipts.isEmpty {
+                    ChatAssistantIdentity(name: liveBot.name, timestamp: receipts.first?.startedAt ?? receipts.first?.timestamp)
                     ChatTurnToolSummary(receipts: receipts) { activity in
                         guard activeSessionId == ownerSession, !isLocked else { return }
                         if let target = timeline.rows.first(where: { row in
@@ -1909,7 +1927,8 @@ public struct ChatView: View {
                 activeTurnActivities: timeline.liveActivities,
                 focusedToolRowID: selectedTimelineStepID,
                 toolFocusRequest: timeline.liveActivities.contains(where: { "tool-\($0.id)" == selectedTimelineStepID }) ? toolFocusRequest : nil,
-                showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant,
+                showsBotIdentity: !timeline.replyChrome.latestTurnHasAssistant
+                    && timeline.replyChrome.latestUserID.flatMap { toolReceipts[$0]?.first } == nil,
                 hasRunningTurnToolInTimeline: live.turnId.map { timeline.runningTurnIDs.contains($0) } ?? false,
                 awaitingRetry: host.retryRequests[activeSessionId] != nil,
                 onViewToolFull: { activity in
@@ -2046,25 +2065,27 @@ public struct ChatView: View {
             || (host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling))
     }
 
-    @ViewBuilder
-    private var toolchainHint: some View {
+    private var suggestedToolActivity: DSHToolActivity? {
         if !isLocked, !liveBot.isPrivate, !liveBot.isGroup, !host.isSessionStreaming(activeSessionId),
            let activity = host.dshToolActivities.last(where: { $0.sessionId == activeSessionId }),
            dismissedToolHint != activity.id, !EnvironmentTool.suggested(activity).isEmpty,
-           !host.messages(for: activeSessionId).contains(where: { $0.role == "user" && $0.timestamp > activity.timestamp }) {
-            HStack {
-                Button { activeSheet = .toolchain } label: {
-                    Label("缺少工具 · 查看推荐方案", systemImage: "wrench.and.screwdriver")
-                }
-                Spacer()
-                Button { dismissedToolHint = activity.id } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("忽略本次推荐")
-            }.font(.footnote).padding(.horizontal).frame(minHeight: 44)
-        }
+           !host.messages(for: activeSessionId).contains(where: { $0.role == "user" && $0.timestamp > activity.timestamp }) { return activity }
+        return nil
+    }
+
+    private func toolchainHint(_ activity: DSHToolActivity) -> some View {
+        HStack {
+            Button { activeSheet = .toolchain } label: {
+                Label("缺少工具 · 查看推荐方案", systemImage: "wrench.and.screwdriver")
+            }
+            Spacer()
+            Button { dismissedToolHint = activity.id } label: { Image(systemName: "xmark") }
+                .accessibilityLabel("忽略本次推荐")
+        }.font(.footnote).padding(.horizontal).frame(minHeight: 44)
     }
 
     @ViewBuilder
-    private var chatFlowStatus: some View {
+    private func chatFlowStatus<Fallback: View>(@ViewBuilder fallback: () -> Fallback) -> some View {
         let sessionId = activeSessionId
         let approvalCount = host.pendingApprovals.lazy.filter { $0.sessionId == sessionId }.count
         let questionCount = host.pendingDSHQuestions.lazy.filter { $0.sessionId == sessionId }.count
@@ -2093,21 +2114,25 @@ public struct ChatView: View {
                 action: { Task { await host.retryModelStep(sessionId: sessionId, requestId: requestId) } }
             )
         } else if running {
-            // Live phase, including the initial connection state, is rendered
-            // inline with the active turn instead of reserving space above the composer.
-            EmptyView()
+            fallback()
         } else if feedback == .expired || host.runtimeInterruptedSessions.contains(sessionId)
                     || host.streamErrorsBySession[sessionId] != nil {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
             let streamErr = host.streamErrorsBySession[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let explanation = feedback == .expired ? "原步骤已失效，请核对后续写"
-                : (streamErr != nil && !(streamErr?.isEmpty ?? true)) ? "本轮已中断，可从检查点继续"
-                : host.runtimeInterruptedSessions.contains(sessionId) ? "本轮已中断，原工具不会重跑"
-                : "本轮未完成"
-            flowStatusRow(explanation, icon: "exclamationmark.triangle", tint: DS.Color.statusWarning,
-                          detail: streamErr,
-                          title: previous == nil ? nil : "填入续写提示",
-                          action: { fillContinuationPrompt(after: previous) })
+            if let task = host.interruptedTask(for: sessionId) {
+                let detail = [streamErr, "原任务：" + String(task.goal.prefix(500)),
+                              "继续时将核对历史工具回执，敏感操作需审批。"].compactMap { $0 }.joined(separator: "\n")
+                flowStatusRow(task.cause.rawValue + " · 已保留进度", icon: "exclamationmark.triangle",
+                              tint: DS.Color.statusWarning, detail: detail,
+                              title: submittingSessionIDs.contains(sessionId) ? nil : "继续任务",
+                              action: { continueInterruptedTask(sessionId) })
+            } else {
+                let explanation = feedback == .expired ? "原步骤已失效，请核对后续写"
+                    : streamErr == nil ? "本轮未完成，请核对历史" : "本轮异常 · " + TaskInterruption.classify(streamErr, status: nil).rawValue
+                flowStatusRow(explanation, icon: "exclamationmark.triangle", tint: DS.Color.statusWarning,
+                              detail: streamErr, title: previous == nil ? nil : "填入续写提示",
+                              action: { fillContinuationPrompt(after: previous) })
+            }
         } else if host.deferredChatHistoryRepair[sessionId] != nil {
             flowStatusRow("部分会话历史待补读", icon: "arrow.clockwise", tint: DS.Color.statusWarning,
                           title: "补读历史", action: { host.retryChatHistoryRepair(sessionId) })
@@ -2124,6 +2149,25 @@ public struct ChatView: View {
                 withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
                     dismissedCancelledBannerSession = sessionId
                 }
+            }
+        } else {
+            fallback()
+        }
+    }
+
+    private func continueInterruptedTask(_ session: String) {
+        guard session == activeSessionId, !isLocked, !host.isSessionStreaming(session),
+              let task = host.interruptedTask(for: session), submittingSessionIDs.insert(session).inserted else { return }
+        let generation = composerGeneration
+        let model = selectedModel
+        Task { @MainActor in
+            defer { submittingSessionIDs.remove(session) }
+            guard activeSessionId == session, composerGeneration == generation, !isLocked,
+                  host.interruptedTask(for: session)?.latestID == task.latestID else { return }
+            followsLiveOutput = true
+            let sent = await host.sendMessage(sessionId: session, text: "继续任务", model: model)
+            if !sent && activeSessionId == session && composerGeneration == generation {
+                actionStatus = host.streamErrorsBySession[session] ?? "暂时无法恢复，请等待运行环境就绪。"
             }
         }
     }
@@ -2473,7 +2517,7 @@ public struct ChatView: View {
                 .padding(.horizontal, isUser ? (host.useBubbleLayout ? 14 : 4) : 0)
                 .padding(.vertical, isUser ? (host.useBubbleLayout ? 6 : 2) : 0)
                 .background(
-                    host.useBubbleLayout && isUser ? DS.Color.accent.opacity(0.14) : Color.clear
+                    host.useBubbleLayout && isUser ? ChatSurface.bubble : Color.clear
                 )
                 .clipShape(RoundedRectangle(cornerRadius: host.useBubbleLayout && isUser ? DS.Radius.lg : 0, style: .continuous))
                 .overlay {
@@ -2702,6 +2746,9 @@ public struct ChatView: View {
                     if let metrics = host.telemetryBySession[activeSessionId], metrics.totalTokens > 0 {
                         LabeledContent("未缓存输入", value: "\(metrics.uncachedInputTokens) tokens")
                         LabeledContent("缓存读取", value: "\(metrics.cacheReadTokens) tokens")
+                        if metrics.cacheReadTokens > 0 || metrics.inputTokens > 0 {
+                            LabeledContent("缓存命中", value: "\(metrics.cacheHitPercent)%")
+                        }
                         LabeledContent("输出", value: "\(metrics.outputTokens) tokens")
                         if let first = metrics.averageTtftMs {
                             LabeledContent("平均首响应", value: "\(first) ms")
@@ -2713,6 +2760,13 @@ public struct ChatView: View {
                         Text("这个话题暂无用量回执，不会按字数估算或显示固定上下文百分比。")
                             .foregroundStyle(.secondary)
                     }
+                }
+                Section {
+                    Button("压缩当前话题") {
+                        activeSheet = nil
+                        dispatchSessionAction(.compact)
+                    }
+                    .disabled(ChatSessionMenu.entry(.compact, in: menuContext)?.enabled != true)
                 }
                 if host.sessionDiagnosticsEnabled {
                     Section {
