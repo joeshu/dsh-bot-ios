@@ -1435,7 +1435,44 @@ public final class StreamingTurnState: ObservableObject {
     }
 }
 
+enum TaskInterruption: String, Codable, Sendable {
+    case network = "网络中断", model = "模型请求失败", context = "上下文超限", python = "Python 执行异常"
+    case ipc = "运行时连接中断", memory = "内存不足", stopped = "用户已停止", incomplete = "回复未完成"
+    case reasoning = "推理无进展", budget = "输出预算不足", restart = "运行中断"
+
+    static func classify(_ message: String?, status: String?) -> Self {
+        let text = (message ?? "").lowercased()
+        func has(_ terms: String...) -> Bool { terms.contains { text.contains($0) } }
+        if has("内存", "out of memory", "memory pressure") { return .memory }
+        if has("context_length", "context window", "maximum context", "上下文超", "上下文长度", "too many input tokens", "prompt is too long", "context length", "context overflow") { return .context }
+        if has("输出预算", "max_tokens", "output token limit") { return .budget }
+        if has("重复推理", "仅有思考") { return .reasoning }
+        if has("python", "traceback") { return .python }
+        if has("ipc", "channel closed", "channelclosed", "运行时连接", "引擎断开") { return .ipc }
+        if has("network", "connection", "timed out", "timeout", "网络", "超时", "无新数据") { return .network }
+        if status == "aborted" { return .stopped }
+        if status == "incomplete" { return .incomplete }
+        if has("model", "模型", "provider", "api key", "rate limit", "429", "401") { return .model }
+        return .restart
+    }
+}
+
+struct TaskCheckpoint: Codable, Sendable {
+    var goal: String
+    var sequence: Int?
+    var messageID: String?
+    var latestID: String?
+    var cause: TaskInterruption = .restart
+
+    var anchored: Bool { sequence != nil && messageID != nil && latestID != nil }
+    var payload: [String: Any] {
+        guard let sequence, let messageID, let latestID else { return [:] }
+        return ["sequence": sequence, "messageID": messageID, "latestID": latestID, "compact": cause == .context]
+    }
+}
+
 struct StreamingDraftRecord: Codable, Sendable {
+    var task: TaskCheckpoint? = nil
     let sessionId: String
     let content: String
     let reasoning: String

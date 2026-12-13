@@ -216,7 +216,49 @@ final class ChatTranscriptProjection {
         return groups
     }
 
+    /// Built once per transcript revision. The dock can redraw with each token.
+    struct ToolNavigation {
+        let records: [DSHToolActivity]
+        let positions: [String: Int]
+        let failureCount: Int
+        let nextFailure: [Int?]
+        let blocked: Set<Int>
+
+        init(_ items: [DSHToolActivity]) {
+            let ordered = ChatTimelineOrdering.ordered(items) {
+                .init(id: $0.id, sequence: $0.callSequence, timestamp: $0.startedAt ?? $0.timestamp)
+            }
+            records = ordered
+            var indices: [String: Int] = [:]
+            var skipped: Set<Int> = []
+            var failures = 0
+            var next = [Int?](repeating: nil, count: ordered.count)
+            var first: Int?
+            for i in ordered.indices.reversed() {
+                let item = ordered[i]
+                indices["tool-" + item.id] = i
+                next[i] = first
+                if item.wasBlockedByTextOnlyRetry { skipped.insert(i) }
+                else if item.phase == "failed" {
+                    first = i
+                    failures += 1
+                }
+            }
+            if let first {
+                for i in ordered.indices.reversed() {
+                    if next[i] != nil { break }
+                    next[i] = first
+                }
+            }
+            positions = indices
+            failureCount = failures
+            nextFailure = next
+            blocked = skipped
+        }
+    }
+
     struct Snapshot {
+        let navigation: ToolNavigation
         let rows: [ChatTranscriptRow]
         let sessionActivities: [DSHToolActivity]
         let sessionAudits: [DSHApprovalAudit]
@@ -238,6 +280,8 @@ final class ChatTranscriptProjection {
     /// leave the normal message actions on the final visible answer of each turn.
     struct ReplyChrome {
         var headerIDs: Set<String> = []
+        var headerOwner: [String: String] = [:]
+        var latestUserID: String?
         var footerIDs: Set<String> = []
         var latestAssistantIDs: Set<String> = []
         var latestTurnHasAssistant: Bool { !latestAssistantIDs.isEmpty }
@@ -255,12 +299,14 @@ final class ChatTranscriptProjection {
                     if item.role == "user" {
                         if let lastAnswerID { footerIDs.insert(lastAnswerID) }
                         lastAnswerID = nil
+                        latestUserID = item.id
                         hasAssistant = false
                         latestAssistantIDs.removeAll(keepingCapacity: true)
                     } else if item.role == "assistant" {
                         latestAssistantIDs.insert(item.id)
                         if !hasAssistant {
                             headerIDs.insert(item.id)
+                            headerOwner[item.id] = latestUserID
                             hasAssistant = true
                         }
                         if item.incomplete != true && item.historyPreview != true
@@ -368,9 +414,12 @@ final class ChatTranscriptProjection {
         let toolStepNumbers: [String: Int] = reusedStepLayout ? previous?.snapshot.toolStepNumbers ?? [:]
             : Dictionary(steps.compactMap { step in step.toolID.map { ($0, step.number) } },
                          uniquingKeysWith: { first, _ in first })
-        let result = Snapshot(rows: rows, sessionActivities: sessionActivities, sessionAudits: sessionAudits,
+        let chrome = reusedStepLayout ? previous?.snapshot.replyChrome ?? ReplyChrome(rows: rows) : ReplyChrome(rows: rows)
+        let receipts = Self.toolReceiptsByUserMessage(rows: rows, liveActivities: live)
+        let navigation = ToolNavigation(chrome.latestUserID.flatMap { receipts[$0] } ?? [])
+        let result = Snapshot(navigation: navigation, rows: rows, sessionActivities: sessionActivities, sessionAudits: sessionAudits,
                               liveActivities: live,
-                              toolReceiptsByUserMessage: Self.toolReceiptsByUserMessage(rows: rows, liveActivities: live),
+                              toolReceiptsByUserMessage: receipts,
                               linkedAuditsByToolID: linkedAudits,
                               approvalSummariesByToolID: approvalSummaries,
                               maxActivitySequence: maxSeq,
@@ -378,8 +427,7 @@ final class ChatTranscriptProjection {
                               dayDividerLabelsByRowID: dayDividers,
                               turnCount: count, steps: steps, stepNumbers: stepNumbers,
                               toolStepNumbers: toolStepNumbers,
-                              replyChrome: reusedStepLayout ? previous?.snapshot.replyChrome ?? .init(rows: rows)
-                                  : .init(rows: rows))
+                              replyChrome: chrome)
         // Never retain another copy of a private transcript past this render.
         prior = cache ? (input, settled, result) : nil
         return result

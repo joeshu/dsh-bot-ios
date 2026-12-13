@@ -4,6 +4,28 @@ import SwiftUI
 import UIKit
 #endif
 
+enum ChatSurface {
+    static func adaptive(_ light: Color, _ dark: Color) -> Color {
+        #if canImport(UIKit)
+        let daylight = UIColor(light)
+        let night = UIColor(dark)
+        return Color(uiColor: UIColor { traits in
+            let useNight = traits.userInterfaceStyle == .dark && traits.accessibilityContrast != .high
+            return (useNight ? night : daylight).resolvedColor(with: traits)
+        })
+        #else
+        return light
+        #endif
+    }
+    static let canvas = adaptive(DS.Color.canvas, .black)
+    static let thought = adaptive(DS.Color.accent.opacity(0.12), Color(red: 0.082, green: 0.094, blue: 0.125))
+    static let thoughtInk = adaptive(DS.Color.statusThinking, Color(red: 0.60, green: 0.71, blue: 0.94))
+    static let tool = adaptive(DS.Color.surface, Color(white: 0.13))
+    static let bubble = adaptive(DS.Color.accent.opacity(0.14), Color(white: 0.15))
+    static let composer = adaptive(DS.Color.surfaceElevated, Color(red: 0.11, green: 0.114, blue: 0.13))
+}
+
+
 /// DesignSystem 4.0: Zero left gutter in the main chat stream.
 /// Preserves the signature and passes step number via environment for expanded detail badges
 /// and trajectory inspection without stealing horizontal reading width.
@@ -109,7 +131,7 @@ struct ChatThinkingDisclosure: View, Equatable {
     private var disclosureTitle: some View {
         Text(isComplete ? "深度思考" : "正在思考")
             .conversationFont(.reasoningTitle)
-            .foregroundStyle(DS.Color.statusThinking)
+            .foregroundStyle(ChatSurface.thoughtInk)
     }
 
     private var disclosureChevron: some View {
@@ -140,11 +162,16 @@ struct ChatThinkingDisclosure: View, Equatable {
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Button(action: toggleExpanded) {
                 HStack(spacing: DS.Space.xs) {
-                    Image(systemName: "lightbulb")
-                        .conversationFont(.reasoningTitle)
-                        .foregroundStyle(DS.Color.statusThinking)
-                        .frame(width: 20, height: 20)
-                        .accessibilityHidden(true)
+                    if !isComplete && !reduceMotion {
+                        ProgressView().controlSize(.mini).tint(ChatSurface.thoughtInk)
+                            .frame(width: 16, height: 20).accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "lightbulb")
+                            .conversationFont(.reasoningTitle)
+                            .foregroundStyle(ChatSurface.thoughtInk)
+                            .frame(width: 16, height: 20)
+                            .accessibilityHidden(true)
+                    }
                     if dynamicType >= .xxLarge {
                         VStack(alignment: .leading, spacing: 4) {
                             disclosureTitle
@@ -161,14 +188,12 @@ struct ChatThinkingDisclosure: View, Equatable {
                     }
                     disclosureChevron
                 }
-                .padding(.horizontal, DS.Space.sm)
-                .frame(minHeight: DS.Space.minTap)
-                .background(DS.Color.accent.opacity(isComplete ? 0.13 : 0.20),
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minHeight: 32)
+                .background(expanded ? Color.clear : ChatSurface.thought,
                             in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .strokeBorder(DS.Color.accent.opacity(isComplete ? 0.22 : 0.42), lineWidth: DS.Border.hairline)
-                }
+                .frame(minHeight: DS.Space.minTap)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -224,13 +249,13 @@ struct ChatThinkingDisclosure: View, Equatable {
                     .accessibilityHint(isComplete ? "打开可选字与复制的完整思考" : "打开当前思考的完整快照，生成会继续")
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 10)
                 .padding(.bottom, 2)
-                .background(DS.Color.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .transition(reduceMotion ? .identity : .opacity)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(expanded ? ChatSurface.thought : Color.clear,
+                    in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
         .onReceive(ChatPresentationState.shared.programmaticExpansion) { key, value in
             if key.session == session && key.item == presentationID { localExpanded = value }
         }
@@ -360,7 +385,7 @@ struct CompactToolReceiptLabel: View {
         let first = (running ?? activities.first).map { ToolIntentPresenter.present($0) }
         let title = running != nil || activities.count == 1 ? (first?.title ?? "工具") : ToolIntentPresenter.receiptTitle(activities)
         let duration = running == nil ? ToolIntentPresenter.receiptDuration(activities) : nil
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Group {
                 if running != nil && !reduceMotion {
                     ProgressView().controlSize(.mini).tint(DS.Color.statusRunning)
@@ -369,10 +394,11 @@ struct CompactToolReceiptLabel: View {
                         .foregroundStyle(running == nil ? DS.Color.statusSuccess : DS.Color.statusRunning)
                 }
             }
-            .frame(width: 18, height: 18)
+            .font(.system(size: 12, weight: .medium))
+            .frame(width: 16, height: 16)
             .accessibilityHidden(true)
             Text(title)
-                .conversationFont(.toolTitle)
+                .conversationFont(.streamToolTitle)
                 .foregroundStyle(DS.Color.inkPrimary)
                 .lineLimit(type.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -387,9 +413,9 @@ struct CompactToolReceiptLabel: View {
                     .foregroundStyle(DS.Color.inkSecondary).fixedSize()
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         .frame(minHeight: DS.Space.minTap)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -631,7 +657,7 @@ struct ChatTimelineProcessTool: View {
     @ViewBuilder
     private func intentTextAndPill(intent: ToolIntentPresenter.IntentPresentation) -> some View {
         Text(intent.title)
-            .conversationFont(.toolTitle)
+            .conversationFont(.streamToolTitle)
             .foregroundStyle(DS.Color.inkPrimary)
             .lineLimit(dynamicType.isAccessibilitySize || expanded ? nil : 2)
             .lineSpacing(1.5)
@@ -1115,7 +1141,7 @@ struct ChatTimelineCompactTool: View {
             .accessibilityHidden(true)
 
             Text(intent.title)
-                .conversationFont(.toolTitle)
+                .conversationFont(.streamToolTitle)
                 .foregroundStyle(DS.Color.inkPrimary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                 .lineSpacing(1.5)
@@ -1406,7 +1432,7 @@ struct ChatParallelToolClusterView: View, Equatable {
             .accessibilityHidden(true)
 
             Text(collapsedSummary(counts: counts))
-                .conversationFont(.toolTitle)
+                .conversationFont(.streamToolTitle)
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
         }
@@ -1513,7 +1539,7 @@ private struct AggregatedSameFileReadRow: View {
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
             Text(title)
-                .conversationFont(.toolTitle)
+                .conversationFont(.streamToolTitle)
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
         }
@@ -1547,6 +1573,8 @@ struct ChatTimelineNavigator: View {
     let onOpenTrajectory: () -> Void
     let onDismiss: () -> Void
     var isToolRecord = false
+    var recordState: ChatToolExecutionState? = nil
+    var nextFailure: Int? = nil
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     var body: some View {
@@ -1554,21 +1582,37 @@ struct ChatTimelineNavigator: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(spacing: DS.Space.xs))
         layout {
-            Button(action: onOpenTrajectory) {
-                Label(title, systemImage: "list.bullet.indent")
+            Button {
+                if isToolRecord { onStep(position) } else { onOpenTrajectory() }
+            } label: {
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(systemName: recordState?.icon ?? "list.bullet.indent")
+                        .foregroundStyle(recordState == .failed ? DS.Color.statusDanger :
+                            (recordState == .succeeded ? DS.Color.statusSuccess : DS.Color.accent))
+                }
                     .conversationFont(.metadata)
                     .lineLimit(dynamicType.isAccessibilitySize ? 2 : 1)
                     .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .foregroundStyle(DS.Color.accent)
-            .accessibilityLabel("运行轨迹，\(title)")
+            .accessibilityLabel(isToolRecord ? "定位工具，\(title)" : "运行轨迹，\(title)")
+            .contextMenu {
+                Button("查看运行轨迹", action: onOpenTrajectory)
+                if let nextFailure {
+                    Button(nextFailure == position ? "定位当前失败" : "定位下一项失败") { onStep(nextFailure) }
+                }
+            }
+            .accessibilityHint(isToolRecord ? (nextFailure == nil ? "轻点定位，长按查看轨迹" : "轻点定位，长按查看轨迹或定位失败记录") : "打开运行轨迹")
+            .accessibilityAction(named: "查看运行轨迹") { onOpenTrajectory() }
 
             HStack(spacing: 0) {
                 if count > 1 {
                     stepButton("上一步", icon: "chevron.left", target: position - 1)
                 }
-                Text(isToolRecord ? "记录 \(position)/\(count)" : "\(position)/\(count)")
+                Text("\(position)/\(count)")
                     .conversationFont(.timing).monospacedDigit()
                     .foregroundStyle(DS.Color.inkSecondary)
                     .fixedSize()
@@ -1617,8 +1661,10 @@ struct ChatAssistantIdentity: View {
         HStack(spacing: DS.Space.xs) {
             Image(systemName: "sparkles")
                 .dsFont(.navMeta)
+                .padding(4)
+                .background(ChatSurface.thought, in: Circle())
                 .foregroundStyle(DS.Color.accent)
-                .frame(width: 14, height: 14)
+                .frame(width: 22, height: 22)
                 .accessibilityHidden(true)
             Text(name)
                 .dsFont(.navMeta)

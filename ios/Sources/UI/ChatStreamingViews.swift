@@ -800,7 +800,7 @@ public struct StreamingTurnRow: View, Equatable {
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
         let activitiesByID = indexedActivities
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 2) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
@@ -945,7 +945,6 @@ struct ChatSessionMetricsButton: View {
     let onOpen: () -> Void
     var jumpTitle: String? = nil
     var onJumpToLatest: (() -> Void)? = nil
-    @Environment(\.dynamicTypeSize) private var dynamicType
 
     private var phaseDotColor: Color {
         guard running && !awaitingRetry else { return DS.Color.inkTertiary.opacity(0.45) }
@@ -958,6 +957,13 @@ struct ChatSessionMetricsButton: View {
 
     private var rateLabel: String {
         if running && !awaitingRetry {
+            switch streamMetrics.phase {
+            case .cancelling: return "正在停止"
+            case .awaitingApproval: return "等待审批"
+            case .preparingTool: return "准备工具"
+            case .toolRunning: return "执行工具"
+            case .thinking, .generating, .connecting: break
+            }
             if streamMetrics.bytesPerSecond >= 1024 {
                 return String(format: "实时 %.1f KiB/s", Double(streamMetrics.bytesPerSecond) / 1024)
             }
@@ -978,7 +984,7 @@ struct ChatSessionMetricsButton: View {
 
     private var hasCache: Bool { (metrics?.cacheHitPercent ?? 0) > 0 }
 
-    private var hasVisibleMetrics: Bool { hasRate || contextTokens != nil || hasCache }
+    private var hasVisibleMetrics: Bool { running && (hasRate || contextTokens != nil || hasCache) }
 
     private var contextTokens: Int? {
         metrics?.latestRequestInputTokens
@@ -1007,36 +1013,36 @@ struct ChatSessionMetricsButton: View {
         return count.formatted()
     }
 
+    @ViewBuilder
+    private func metricLabels(showRate: Bool, showCache: Bool) -> some View {
+        if showRate && hasRate {
+            HStack(spacing: DS.Space.xs) {
+                Circle().fill(phaseDotColor).frame(width: 5, height: 5).accessibilityHidden(true)
+                Text(rateLabel)
+            }
+        }
+        if showCache, let hit = metrics?.cacheHitPercent, hit > 0 {
+            Text("缓存 \(hit)%")
+        }
+        if contextTokens != nil {
+            Label(contextLabel, systemImage: "text.alignleft")
+        }
+    }
+
     private var metricsButton: some View {
         Button(action: onOpen) {
-            let layout = dynamicType.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(spacing: DS.Space.sm))
-            layout {
-                if hasRate {
-                    HStack(spacing: DS.Space.xs) {
-                        Circle()
-                            .fill(phaseDotColor)
-                            .frame(width: 5, height: 5)
-                            .accessibilityHidden(true)
-                        Text(rateLabel)
-                            .font(.caption2.weight(.medium).monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                }
-                if let hit = metrics?.cacheHitPercent, hit > 0 {
-                    Text("缓存 \(hit)%")
-                        .font(.caption2.monospacedDigit())
-                        .lineLimit(1)
-                }
-                if !dynamicType.isAccessibilitySize { Spacer(minLength: 4) }
-                if contextTokens != nil {
-                    Label(contextLabel, systemImage: "text.alignleft")
-                        .font(.caption2.weight(.medium).monospacedDigit())
-                        .lineLimit(1)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: DS.Space.sm) {
+                    metricLabels(showRate: true, showCache: true)
+                }.fixedSize()
+                HStack(spacing: DS.Space.sm) {
+                    metricLabels(showRate: true, showCache: false)
+                }.fixedSize()
+                VStack(alignment: .leading, spacing: 2) {
+                    metricLabels(showRate: contextTokens == nil, showCache: contextTokens == nil && !hasRate)
                 }
             }
+            .font(.caption2.weight(.medium).monospacedDigit())
             .foregroundStyle(DS.Color.inkSecondary)
             .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
             .contentShape(Rectangle())
@@ -1070,26 +1076,12 @@ struct ChatSessionMetricsButton: View {
 
     var body: some View {
         if hasVisibleMetrics || (jumpTitle != nil && onJumpToLatest != nil) {
-            Group {
-                if dynamicType.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if hasVisibleMetrics { metricsButton }
-                        HStack {
-                            Spacer(minLength: 0)
-                            jumpButton
-                        }
-                    }
-                } else {
-                    HStack(spacing: 4) {
-                        if hasVisibleMetrics { metricsButton }
-                        else { Spacer(minLength: 0) }
-                        jumpButton
-                    }
-                }
+            HStack(spacing: 4) {
+                if hasVisibleMetrics { metricsButton }
+                else { Spacer(minLength: 0) }
+                jumpButton
             }
-            .padding(.horizontal, DS.Space.md)
-            .padding(.bottom, DS.Space.s4)
-            .background(DS.Color.canvas)
+            .padding(.horizontal, 4)
         }
     }
 }

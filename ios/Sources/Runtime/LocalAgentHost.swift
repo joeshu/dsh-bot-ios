@@ -29,6 +29,24 @@ public final class LocalAgentHost: ObservableObject {
     @Published public private(set) var state: LocalAgentState = .idle
     @Published public private(set) var runtimeRecovering = false
     @Published public private(set) var runtimeInterruptedSessions: Set<String> = []
+    private var taskCheckpoints: [String: TaskCheckpoint] = [:]
+
+    func interruptedTask(for session: String) -> TaskCheckpoint? {
+        guard runtimeInterruptedSessions.contains(session) else { return nil }
+        if let task = taskCheckpoints[session], task.anchored { return task }
+        // Legacy draft or a crash before the client received chat.userCommitted.
+        guard let last = messagesBySession[session]?.last(where: { $0.role == "user" }),
+              let sequence = last.sequence, !last.id.isEmpty else { return nil }
+        if let pending = taskCheckpoints[session] {
+            guard !pending.goal.isEmpty, last.content.hasPrefix(pending.goal) else { return nil }
+        } else {
+            guard let preview = recoveryPreviews[session], let turn = preview.checkpointTurn,
+                  last.checkpointTurn == turn else { return nil }
+        }
+        return TaskCheckpoint(goal: String(last.content.prefix(4096)), sequence: sequence, messageID: last.id,
+                              latestID: last.id, cause: taskCheckpoints[session]?.cause ?? .restart)
+    }
+
     private var recoveryPreviews: [String: ChatMessageItem] = [:]
     private var recoveryFiles: [String: Set<URL>] = [:]
     public var canSendChat: Bool { state == .ready && !runtimeRecovering }
@@ -169,6 +187,8 @@ public final class LocalAgentHost: ObservableObject {
         var lastDraftSavedByteCount: Int = 0
         var requestedModel: String?
         var routedModel: String?
+        var taskCheckpoint: TaskCheckpoint?
+        var restoringTask = false
         var checkpointTurn: Int?
         var pendingTitle: (botID: String, threadID: String, text: String, revision: UUID?)?
         var dispatchStarted = false
@@ -2940,9 +2960,13 @@ public final class LocalAgentHost: ObservableObject {
               !activeTurnsBySession.values.contains(where: { $0.effectiveApiBaseURL != effectiveURL }) else { return false }
         if lastCancelledSessionId == targetSessionId { lastCancelledSessionId = nil }
         let turnId = UUID().uuidString
+        let resume = (trimmed == "继续" || trimmed == "继续任务") && imagePaths.isEmpty
+            ? interruptedTask(for: targetSessionId) : nil
         messagesBySession[targetSessionId, default: []].append(ChatMessageItem(id: turnId, sessionId: targetSessionId, role: "user", content: trimmed))
         persistWorkspace()
         let ctx = ActiveTurnContext(sessionId: targetSessionId, turnId: turnId, effectiveApiBaseURL: effectiveURL, steerNote: nil)
+        ctx.restoringTask = resume != nil
+        ctx.taskCheckpoint = resume ?? TaskCheckpoint(goal: String(trimmed.prefix(4096)))
         if targetBot?.isPrivate == false, let threadID = address.threadID {
             ctx.pendingTitle = (address.botID, threadID, titleText ?? trimmed,
                                 BotThreadStore.shared.titleRevision(botId: address.botID, threadId: threadID))
@@ -3064,7 +3088,7 @@ public final class LocalAgentHost: ObservableObject {
         ctx.dispatchStarted = true
         checkpointStreamingDraftIfNeeded(for: ctx, force: true)
         do {
-            let receipt = try await channel.request("chat.send", params: [
+            var request: [String: Any] = [
                 "sessionId": targetSessionId, "turnId": turnId, "model": boundRoute?.model ?? model, "apiBaseURL": effectiveURL,
                 "endpointModels": endpointModels,
                 "systemPrompt": bot?.systemPrompt ?? "",
@@ -3082,7 +3106,10 @@ public final class LocalAgentHost: ObservableObject {
                 "redteamSensitiveDataEnabled": bot?.redteamSensitiveDataEnabled ?? false,
                 "imagePaths": imagePaths, "interactiveRetry": true,
                 "text": trimmed, "legacyHistory": legacyHistory
-            ])
+            ]
+            if let resume { request["recovery"] = resume.payload }
+            let receipt = try await channel.request("chat.send", params: request,
+                timeoutSeconds: resume?.cause == .context ? 75 : 15)
             if receipt["status"] as? String == "aborted" {
                 removeUnsubmittedMessage(sessionId: targetSessionId, turnId: turnId)
                 return false
@@ -3090,7 +3117,10 @@ public final class LocalAgentHost: ObservableObject {
             if receipt["status"] as? String == "accepted", receipt["turnId"] as? String == turnId {
                 commitPendingThreadTitle(for: ctx)
             }
-            retireInterruptedRecovery(for: targetSessionId)
+            // A short turn can finish before the IPC acceptance arrives.
+            if activeTurnsBySession[targetSessionId] === ctx, !ctx.interruptionRequested {
+                retireInterruptedRecovery(for: targetSessionId)
+            }
             return true
         } catch {
             if let frameError = error as? IPCFrameError,
@@ -4197,7 +4227,7 @@ public final class LocalAgentHost: ObservableObject {
         var params: [String: Any] = [
             "approvalId": id, "turnId": approval.turnId, "sessionId": approval.sessionId, "approved": approved
         ]
-        if sessionLease { params["outcome"] = "allowed-session" }
+        if sessionLease && !Self.requiresExplicitApproval(approval) { params["outcome"] = "allowed-session" }
         do {
             let receipt: [String: Any]
             if approval.isDSH {
@@ -6316,7 +6346,7 @@ public final class LocalAgentHost: ObservableObject {
         // Reopening the app without taking action must not consume the checkpoint.
         for (url, record) in drafts {
             guard resolveAddress(record.sessionId) != nil else { continue }
-            guard !record.content.isEmpty || !record.reasoning.isEmpty else {
+            guard record.task != nil || !record.content.isEmpty || !record.reasoning.isEmpty else {
                 persistQueue.async { try? FileManager.default.removeItem(at: url) }
                 continue
             }
@@ -6329,6 +6359,8 @@ public final class LocalAgentHost: ObservableObject {
         let sessionId = address.canonicalSessionId
         recoveryFiles[sessionId, default: []].insert(url)
         runtimeInterruptedSessions.insert(sessionId)
+        taskCheckpoints[sessionId] = record.task
+        if record.content.isEmpty && record.reasoning.isEmpty { recoveryPreviews.removeValue(forKey: sessionId) }
         guard !record.content.isEmpty || !record.reasoning.isEmpty,
               (recoveryPreviews[sessionId]?.timestamp ?? .distantPast) <= record.updatedAt else { return }
         var preview = ChatMessageItem(
@@ -6361,13 +6393,13 @@ public final class LocalAgentHost: ObservableObject {
         ctx.lastDraftSavedUptime = uptime
         ctx.lastDraftSavedByteCount = totalBytes
         let draft = StreamingDraftRecord(
-            sessionId: ctx.sessionId,
+            task: ctx.taskCheckpoint, sessionId: ctx.sessionId,
             content: ctx.recoveryContent.snapshot(maxBytes: ctx.streamState.contentByteCount - ctx.durability.content),
             reasoning: ctx.recoveryReasoning.snapshot(maxBytes: ctx.streamState.reasoningByteCount - ctx.durability.reasoning),
             updatedAt: Date(), checkpointTurn: ctx.checkpointTurn
         )
         let url = streamingDraftURL(turnId: ctx.turnId)
-        guard !draft.content.isEmpty || !draft.reasoning.isEmpty else {
+        guard draft.task != nil || !draft.content.isEmpty || !draft.reasoning.isEmpty else {
             clearStreamingDraft(turnId: ctx.turnId)
             return
         }
@@ -6387,6 +6419,7 @@ public final class LocalAgentHost: ObservableObject {
 
     private func retireInterruptedRecovery(for sessionId: String) {
         runtimeInterruptedSessions.remove(sessionId)
+        taskCheckpoints.removeValue(forKey: sessionId)
         recoveryPreviews.removeValue(forKey: sessionId)
         guard let files = recoveryFiles.removeValue(forKey: sessionId) else { return }
         persistQueue.async {
@@ -6540,7 +6573,18 @@ public final class LocalAgentHost: ObservableObject {
         } else if retryFeedbackBySession[targetSessionId] != nil {
             retryFeedbackBySession.removeValue(forKey: targetSessionId)
         }
-        if runtimeInterrupted {
+        let resumable = ctx.dispatchStarted && params["submitted"] as? Bool != false
+            && ["error", "aborted", "incomplete"].contains(terminalStatus ?? "")
+        if runtimeInterrupted || resumable {
+            if ctx.taskCheckpoint?.sequence == nil, let meta = params["userMessage"] as? [String: Any],
+               let seq = meta["seq"] as? Int, let id = meta["id"] as? String {
+                ctx.taskCheckpoint?.sequence = seq
+                ctx.taskCheckpoint?.messageID = id
+                ctx.taskCheckpoint?.latestID = id
+            }
+            let cause = TaskInterruption.classify(streamErrorsBySession[targetSessionId],
+                                                   status: ctx.sentCancellation || !runtimeInterrupted ? terminalStatus : nil)
+            ctx.taskCheckpoint?.cause = cause
             runtimeInterruptedSessions.insert(targetSessionId)
             checkpointStreamingDraftIfNeeded(for: ctx, force: true, interrupted: true)
         } else {
@@ -6551,9 +6595,9 @@ public final class LocalAgentHost: ObservableObject {
         for index in dshToolActivities.indices where dshToolActivities[index].sessionId == targetSessionId
             && dshToolActivities[index].turnId == turnId && dshToolActivities[index].phase == "started" {
             let wasAborted = params["status"] as? String == "aborted"
-            dshToolActivities[index].phase = wasAborted ? "cancelled" : "failed"
+            dshToolActivities[index].phase = runtimeInterrupted || resumable ? "unknown" : (wasAborted ? "cancelled" : "failed")
             if dshToolActivities[index].result.isEmpty {
-                dshToolActivities[index].result = wasAborted ? "会话已取消，工具执行已中止。" : "工具未返回完成结果。"
+                dshToolActivities[index].result = "未收到工具结果，请先核对实际状态。"
             }
         }
         var telemetry = telemetryBySession[targetSessionId] ?? SessionLiveTelemetry()
@@ -6873,6 +6917,12 @@ public final class LocalAgentHost: ObservableObject {
                         self.commitPendingThreadTitle(for: ctx)
                     }
                     if let checkpointTurn = message.checkpointTurn { ctx.checkpointTurn = checkpointTurn }
+                    if ctx.taskCheckpoint?.sequence == nil {
+                        ctx.taskCheckpoint?.sequence = sequence
+                        ctx.taskCheckpoint?.messageID = message.id
+                    }
+                    ctx.taskCheckpoint?.latestID = message.id
+                    self.checkpointStreamingDraftIfNeeded(for: ctx, force: true)
                     if self.unconfirmedSubmissionSessions.contains(sessionId) {
                         self.unconfirmedSubmissionSessions.remove(sessionId)
                     }
@@ -7061,7 +7111,7 @@ public final class LocalAgentHost: ObservableObject {
             || lowerTool.hasPrefix("redteam_") || lowerTool.hasPrefix("browser_")
 
         let approval = PendingApproval(id: id, sessionId: sessionId, turnId: turnId, tool: tool, summary: summary, isDSH: params["source"] as? String == "dsh", permissionMode: botMode,
-                                       requiresExplicitApproval: params["requiresExplicitApproval"] as? Bool == true)
+                                       requiresExplicitApproval: params["requiresExplicitApproval"] as? Bool == true || ctx.restoringTask)
 
         // Evaluate automatic policies BEFORE mutating `pendingApprovals` or `streamState.phase`
         // so auto-approved / auto-blocked tool calls never flash an approval card on screen.
@@ -7085,7 +7135,7 @@ public final class LocalAgentHost: ObservableObject {
             return
         }
 
-        if autoReviewEnabled && localRead && botMode != "ask" {
+        if autoReviewEnabled && localRead && botMode != "ask" && !ctx.restoringTask {
             autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 只读自动审查放行：\(tool)", at: 0)
             if autoReviewLog.count > 40 { autoReviewLog = Array(autoReviewLog.prefix(40)) }
             Task { _ = await settleApproval(approval, approved: true) }
@@ -7133,7 +7183,8 @@ public final class LocalAgentHost: ObservableObject {
 
     public func approveAndSwitchToAutoReview(id: String) async {
         guard let approval = pendingApprovals.first(where: { $0.id == id }) else { return }
-        guard await settleApproval(approval, approved: true) else { return }
+        guard !Self.requiresExplicitApproval(approval),
+              await settleApproval(approval, approved: true) else { return }
         let rootBotId = resolveAddress(approval.sessionId)?.botID ?? approval.sessionId
         if let index = bots.firstIndex(where: { $0.id == rootBotId }) {
             bots[index].permissionMode = "autoReview"

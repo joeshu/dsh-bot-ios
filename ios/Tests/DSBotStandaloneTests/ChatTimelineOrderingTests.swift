@@ -3,6 +3,26 @@ import XCTest
 @testable import DSBotStandalone
 
 final class ChatTimelineOrderingTests: XCTestCase {
+    func testNavigationUsesCallOrderAndWrapsOnlyRealFailures() {
+        func receipt(_ sequence: Int, _ phase: String, _ result: String = "") -> DSHToolActivity {
+            DSHToolActivity(id: String(sequence), callId: String(sequence), sessionId: "bot", turnId: "turn",
+                            toolName: "read", phase: phase, arguments: "", result: result,
+                            timestamp: Date(timeIntervalSince1970: Double(10 - sequence)), callSequence: sequence)
+        }
+        let blocked = receipt(2, "failed", "Error: 故障恢复只生成文字：本次工具未执行以防重复副作用。")
+        let navigation = ChatTranscriptProjection.ToolNavigation([
+            receipt(4, "completed"), blocked, receipt(3, "failed"), receipt(1, "failed")
+        ])
+        XCTAssertEqual(navigation.records.map(\.id), ["1", "2", "3", "4"])
+        XCTAssertEqual(navigation.positions["tool-3"], 2)
+        XCTAssertEqual(navigation.failureCount, 2)
+        XCTAssertEqual(navigation.blocked, [1])
+        XCTAssertEqual(navigation.nextFailure, [2, 2, 0, 0])
+        XCTAssertEqual(ChatTranscriptProjection.ToolNavigation([blocked]).nextFailure, [nil])
+        XCTAssertEqual(ChatTranscriptProjection.ToolNavigation([receipt(1, "failed")]).nextFailure, [0])
+        XCTAssertTrue(ChatTranscriptProjection.ToolNavigation([]).nextFailure.isEmpty)
+    }
+
     private func key(_ id: String, _ sequence: Int?, _ timestamp: TimeInterval) -> ChatTimelineOrdering.Key {
         .init(id: id, sequence: sequence, timestamp: Date(timeIntervalSince1970: timestamp))
     }

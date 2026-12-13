@@ -585,10 +585,21 @@ extension ChatView {
                         }
                     }
                 }
+                if !composerFocused || jumpTitle != nil {
+                    ChatSessionMetricsButton(
+                        streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
+                        metrics: host.telemetryBySession[activeSessionId],
+                        running: host.isSessionStreaming(activeSessionId),
+                        awaitingRetry: host.retryRequests[activeSessionId] != nil,
+                        onOpen: { activeSheet = .statistics },
+                        jumpTitle: jumpTitle,
+                        onJumpToLatest: onJumpToLatest
+                    )
+                }
             }
             .padding(.horizontal, DS.Space.s12)
             .padding(.vertical, 6)
-            .background(DS.Color.surfaceElevated)
+            .background(ChatSurface.composer)
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
@@ -602,17 +613,7 @@ extension ChatView {
             .padding(.horizontal, DS.Space.sm)
             .padding(.top, DS.Space.xs)
             .padding(.bottom, 2)
-            .background(DS.Color.canvas)
-
-            ChatSessionMetricsButton(
-                streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
-                metrics: host.telemetryBySession[activeSessionId],
-                running: host.isSessionStreaming(activeSessionId),
-                awaitingRetry: host.retryRequests[activeSessionId] != nil,
-                onOpen: { activeSheet = .statistics },
-                jumpTitle: jumpTitle,
-                onJumpToLatest: onJumpToLatest
-            )
+            .background(ChatSurface.canvas)
         }
     }
 

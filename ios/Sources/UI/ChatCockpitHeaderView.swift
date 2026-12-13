@@ -123,6 +123,9 @@ extension ChatView {
         case .settings: activeSheet = .sessionConfig
         case .search: activeSheet = .topicSearch
         case .tools: activeSheet = .tools
+        case .typography: activeSheet = .typography
+        case .memory: activeSheet = .memory
+        case .connectors: activeSheet = .connectors
         case .capabilities: activeSheet = .capabilities
         case .tasks: activeSheet = .tasks
         case .files: activeSheet = .workspaceFiles

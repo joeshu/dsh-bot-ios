@@ -537,7 +537,7 @@ public struct TypographySettingsView: View {
 // Observe inside each label so equatable timeline rows can stay cached while
 // typography changes, even when no new text is streaming.
 enum ConversationFontRole {
-    case toolTitle, reasoningTitle, reasoningBody, diagnostic, timing, metadata
+    case toolTitle, streamToolTitle, reasoningTitle, reasoningBody, diagnostic, timing, metadata
 }
 
 private struct ConversationFont: ViewModifier {
@@ -547,6 +547,7 @@ private struct ConversationFont: ViewModifier {
     func body(content: Content) -> some View {
         switch role {
         case .toolTitle: content.font(settings.toolCardFont)
+        case .streamToolTitle: content.font(settings.reasoningTitleFont.weight(.medium))
         case .reasoningTitle: content.font(settings.reasoningTitleFont)
         case .reasoningBody: content.font(settings.reasoningBodyFont)
         case .diagnostic: content.font(settings.diagnosticFont)
