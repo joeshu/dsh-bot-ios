@@ -660,6 +660,23 @@ public struct DSMarkdownText: View, Equatable {
         return false
     }
 
+    static func styleInlineMarkdown(_ attr: AttributedString, typography: DSTypographySettings) -> AttributedString {
+        guard attr.runs.contains(where: { $0.inlinePresentationIntent?.contains(.code) == true }) else {
+            return attr
+        }
+        var styled = AttributedString()
+        for run in attr.runs {
+            var segment = AttributedString(attr[run.range])
+            if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+                segment.font = typography.inlineCodeFont
+                segment.foregroundColor = ChatSurface.inlineCodeInk
+                segment.backgroundColor = ChatSurface.inlineCodeBg
+            }
+            styled.append(segment)
+        }
+        return styled
+    }
+
     let raw: String
     let headingMessageID: String?
     let compactSpacing: Bool
@@ -756,19 +773,23 @@ public struct DSMarkdownText: View, Equatable {
         case .list(_, let items):
             VStack(alignment: .leading, spacing: compactSpacing ? DS.Space.xxs : 4) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
                         if let checked = item.checked {
                             Image(systemName: checked ? "checkmark.square.fill" : "square")
                                 .font(.caption)
                                 .foregroundStyle(checked ? DSTheme.success : .secondary)
+                        } else if item.marker == "•" {
+                            Text(item.marker)
+                                .font(typography.chatBodyFont.weight(.bold))
+                                .foregroundStyle(DSTheme.brand)
                         } else {
                             Text(item.marker)
-                                .font(typography.metaCaptionFont.weight(.semibold))
+                                .font(typography.metaCaptionFont.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(DSTheme.brand)
                         }
                         inlineMarkdownText(item.text)
                     }
-                    .padding(.leading, CGFloat(min(item.indent, 4) * 12))
+                    .padding(.leading, CGFloat(4 + min(item.indent, 4) * 12))
                 }
             }
         case .table(_, let headers, let rows):
@@ -828,7 +849,7 @@ public struct DSMarkdownText: View, Equatable {
                 .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
                 .textSelection(.enabled)
         } else if let attr = DSMarkdownBlockCache.shared.attributedString(for: text, useSharedCache: !isPrivateSession) {
-            Text(attr)
+            Text(Self.styleInlineMarkdown(attr, typography: typography))
                 .font(typography.chatBodyFont)
                 .lineSpacing(compactSpacing ? 1 : typography.lineSpacing)
                 .textSelection(.enabled)

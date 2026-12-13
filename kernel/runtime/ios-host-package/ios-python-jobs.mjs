@@ -173,21 +173,24 @@ export function mountIOSPythonJobTool(ctx) {
       }
       const label = args.description.trim().replace(/[\r\n\t]+/g, ' ').slice(0, 160)
       const approvalService = getOptionalService(ctx, 'approval')
-      if (!approvalService || typeof approvalService.request !== 'function') {
-        throw new Error('Python background job approval service is unavailable.')
+      const needsApproval = bridgeCtx?.permissionMode !== 'autoReview'
+      if (needsApproval) {
+        if (!approvalService || typeof approvalService.request !== 'function') {
+          throw new Error('Python background job approval service is unavailable.')
+        }
+        const outcome = await approvalService.request({
+          agent: exec.agent,
+          toolName: 'python_job_start',
+          callId: exec.callId,
+          reason: 'Start a one-shot native CPython background calculation (up to 120 seconds).',
+          displayReason: {
+            zh: `允许运行本机 CPython 后台计算？任务最多运行 120 秒，App 进入后台后是否继续运行由 iOS 决定。完整代码：\n\n${args.code}`,
+            en: `Run this native CPython background calculation? It runs for at most 120 seconds. iOS decides whether it continues after the app enters the background. Full source:\n\n${args.code}`,
+          },
+          signal: exec.signal,
+        })
+        if (outcome !== 'allowed-once' && outcome !== 'allowed-session') throw new Error('Python background job was not approved.')
       }
-      const outcome = await approvalService.request({
-        agent: exec.agent,
-        toolName: 'python_job_start',
-        callId: exec.callId,
-        reason: 'Start a one-shot native CPython background calculation (up to 120 seconds).',
-        displayReason: {
-          zh: `允许运行本机 CPython 后台计算？任务最多运行 120 秒，App 进入后台后是否继续运行由 iOS 决定。完整代码：\n\n${args.code}`,
-          en: `Run this native CPython background calculation? It runs for at most 120 seconds. iOS decides whether it continues after the app enters the background. Full source:\n\n${args.code}`,
-        },
-        signal: exec.signal,
-      })
-      if (outcome !== 'allowed-once' && outcome !== 'allowed-session') throw new Error('Python background job was not approved.')
       exec.signal?.throwIfAborted?.()
 
       const jobsService = getOptionalService(ctx, 'jobs')

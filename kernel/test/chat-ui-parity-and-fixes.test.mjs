@@ -399,7 +399,7 @@ test('approval, recovery, tool suggestions and navigation share one priority ord
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
   assert.match(chat, /if sessionApprovals\.isEmpty && sessionQuestions\.isEmpty \{\s*chatFlowStatus \{\s*if let suggestion = suggestedToolActivity \{\s*toolchainHint\(suggestion\)\s*\} else if !isLocked/);
   assert.match(chat, /navigation\.nextFailure\[index\]/);
-  assert.match(chat, /timeline\.navigation\.records\.count >= 4 \|\| timeline\.navigation\.failureCount > 0/);
+  assert.match(chat, /selectedTimelineStepID\?\.hasPrefix\("tool-"\) == true[\s\S]*?!host\.isSessionStreaming\(activeSessionId\)\s*&& timeline\.navigation\.failureCount > 0/);
   assert.match(timeline, /if isToolRecord \{ onStep\(position\) \} else \{ onOpenTrajectory\(\) \}/);
   assert.match(timeline, /定位下一项失败.*onStep\(nextFailure\)/);
   assert.match(chat, /ChatAssistantIdentity\(name: liveBot.name, timestamp: receipts.*\n\s*ChatTurnToolSummary/);

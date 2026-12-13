@@ -12,11 +12,11 @@ final class ChatSessionMenuTests: XCTestCase {
     }
 
     private func context(privateChat: Bool = false, group: Bool = false, busy: Bool = false,
-                         botBusy: Bool = false, hasHistory: Bool = true, draft: Bool = false,
-                         plan: Bool = false) -> ChatSessionMenu.Context {
+                         streaming: Bool = false, botBusy: Bool = false, hasHistory: Bool = true,
+                         draft: Bool = false, plan: Bool = false) -> ChatSessionMenu.Context {
         .init(isPrivate: privateChat, isGroup: group, sessionBusy: busy, botBusy: botBusy,
               hasHistory: hasHistory, hasUserTurn: hasHistory, hasDraft: draft, planEnabled: plan,
-              canPickPhotos: true, canUseClipboard: true)
+              canPickPhotos: true, canUseClipboard: true, isStreaming: streaming)
     }
 
     func testOneDedicatedSurfaceForAttachmentsAndDestructiveHistory() {
@@ -148,5 +148,15 @@ final class ChatSessionMenuTests: XCTestCase {
         XCTAssertFalse(ChatSessionMenu.inlineDrilldownSupported(for: .model))
         XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .settings))
         XCTAssertTrue(ChatSessionMenu.inlineDrilldownSupported(for: .attachFile))
+    }
+
+    func testStreamingAllowsQueueableAttachmentsAndBlocksHistoryMutations() {
+        let streaming = context(streaming: true)
+        for action in [ChatSessionAction.attachFile, .attachPhoto, .attachClipboard, .quote, .plan, .reviewTemplate] {
+            XCTAssertEqual(ChatSessionMenu.entry(action, in: streaming)?.enabled, true)
+        }
+        for action in [ChatSessionAction.rules, .compact, .export, .rewind, .clear] {
+            XCTAssertEqual(ChatSessionMenu.entry(action, in: streaming)?.enabled, false)
+        }
     }
 }

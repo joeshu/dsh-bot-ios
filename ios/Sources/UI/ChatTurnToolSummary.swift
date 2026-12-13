@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatTurnToolSummary: View {
     let receipts: [DSHToolActivity]
+    var isStreaming: Bool = false
     let onLocate: (DSHToolActivity) -> Void
     @State private var expanded = false
     @State private var visibleCount = 8
@@ -40,7 +41,7 @@ struct ChatTurnToolSummary: View {
         let duration = receipts.compactMap(\.durationMs).filter { $0 >= 0 }.reduce(0) { sum, value in
             sum + min(value, Int.max - sum)
         }
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: DS.Space.xs) {
                     summaryButton(duration: duration, cancelled: cancelled, unknown: unknown)
@@ -72,7 +73,7 @@ struct ChatTurnToolSummary: View {
                             Label("后续成功 · \(ToolIntentPresenter.present(laterSuccess).title)", systemImage: "arrow.turn.down.right")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(DS.Color.accent)
-                                .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                                .frame(minHeight: 32, alignment: .leading)
                         }
                         .accessibilityHint("定位这条后续工具记录，请核实是否为复验")
                     }
@@ -83,7 +84,7 @@ struct ChatTurnToolSummary: View {
                 }
                 if visibleCount < receipts.count {
                     Button("显示更多工具") { visibleCount += 8 }
-                        .frame(minHeight: DS.Space.minTap)
+                        .frame(minHeight: 32)
                 }
             }
         }
@@ -101,7 +102,7 @@ struct ChatTurnToolSummary: View {
             Label(stats.compactMap { $0 }.joined(separator: " · "), systemImage: expanded ? "chevron.down" : "chevron.right")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DS.Color.inkSecondary)
-                .frame(minHeight: DS.Space.minTap, alignment: .leading)
+                .frame(minHeight: 30, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .accessibilityValue(expanded ? "已展开" : "已折叠")
@@ -111,10 +112,10 @@ struct ChatTurnToolSummary: View {
     private func failureButton(_ failed: [DSHToolActivity]) -> some View {
         if let first = failed.first {
             Button { onLocate(first) } label: {
-                Label("\(failed.count) 项失败 · 复验需核实", systemImage: "exclamationmark.circle")
+                Label(isStreaming ? "\(failed.count) 项失败" : "\(failed.count) 项失败 · 复验需核实", systemImage: "exclamationmark.circle")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DS.Color.statusDanger)
-                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                    .frame(minWidth: DS.Space.minTap, minHeight: 30)
                     .contentShape(Rectangle())
             }
             .accessibilityHint("定位第一项失败工具")
@@ -128,7 +129,7 @@ struct ChatTurnToolSummary: View {
                 Label("\(items.count) 项未执行 · 文字重试", systemImage: "minus.circle")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DS.Color.statusWarning)
-                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                    .frame(minWidth: DS.Space.minTap, minHeight: 30)
                     .contentShape(Rectangle())
             }
             .accessibilityHint("定位一项被安全文字重试拦截、没有执行的工具记录")

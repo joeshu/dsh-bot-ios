@@ -227,7 +227,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
         ) {
-            return Text(attr)
+            return Text(DSMarkdownText.styleInlineMarkdown(attr, typography: typography))
         }
         return Text(raw)
     }
@@ -655,7 +655,7 @@ public struct StreamingTurnRow: View, Equatable {
                                    activitiesByID: [String: DSHToolActivity],
                                    hasMultipleTextSegments: Bool,
                                    focusedToolRowID: String?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(group.segments) { segment in
                 segmentView(segment, activitiesByID: activitiesByID,
                             hasMultipleTextSegments: hasMultipleTextSegments,
@@ -737,6 +737,7 @@ public struct StreamingTurnRow: View, Equatable {
         case .toolGroup(let callIds):
             LiveToolGroup(
                 ids: callIds, receipts: activitiesByID, session: liveStream.sessionId ?? "",
+                isTailSegment: segment.id == liveStream.segments.last?.id,
                 focus: focusedToolRowID, request: toolFocusRequest, open: onViewToolFull, openFile: onOpenFile
             ).equatable()
         }
@@ -748,13 +749,16 @@ public struct StreamingTurnRow: View, Equatable {
         let ids: [String]
         let receipts: [String: DSHToolActivity]
         let session: String
+        let isTailSegment: Bool
         let focus: String?
         let request: UUID?
         let open: ((DSHToolActivity) -> Void)?
         let openFile: ((String) -> Void)?
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.ids == rhs.ids && lhs.session == rhs.session && lhs.focus == rhs.focus &&
+            lhs.ids == rhs.ids && lhs.session == rhs.session &&
+            lhs.isTailSegment == rhs.isTailSegment &&
+            lhs.focus == rhs.focus &&
             lhs.request == rhs.request && (lhs.open == nil) == (rhs.open == nil) &&
             (lhs.openFile == nil) == (rhs.openFile == nil) &&
             lhs.ids.allSatisfy { id in
@@ -769,9 +773,11 @@ public struct StreamingTurnRow: View, Equatable {
 
         var body: some View {
             let items = ids.compactMap { receipts[$0] }
-            ForEach(ChatTranscriptProjection.groupReceipts(items)) { group in
+            let groups = ChatTranscriptProjection.groupReceipts(items)
+            ForEach(groups) { group in
                 ChatParallelToolClusterView(
                     activities: group.items, sessionID: session, isCurrentTurn: true,
+                    autoExpandFailure: isTailSegment && group.id == groups.last?.id,
                     focusedToolRowID: focus, toolFocusRequest: request,
                     onOpen: { activity in open?(activity) }, onOpenFile: openFile
                 )
@@ -843,7 +849,9 @@ public struct StreamingTurnRow: View, Equatable {
                 switch liveStream.phase {
                 case .awaitingApproval, .cancelling:
                     EmptyView()
-                case .toolRunning where runningReceiptIsVisible:
+                case .toolRunning where runningReceiptIsVisible,
+                     .preparingTool where runningReceiptIsVisible,
+                     .connecting where runningReceiptIsVisible:
                     EmptyView()
                 default:
                     ChatStreamStatusRow(

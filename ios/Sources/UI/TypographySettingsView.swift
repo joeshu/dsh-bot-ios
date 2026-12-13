@@ -87,12 +87,12 @@ public final class DSTypographySettings: ObservableObject {
             return v.isFinite ? min(max(v, range.lowerBound), range.upperBound) : fallback
         }
         self.chatBodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
-        self.codeBlockSize = load(Keys.codeBlockSize, 13.5, 10.0...18.0)
-        self.toolCardSize = load(Keys.toolCardSize, 13.0, 10.0...16.0)
+        self.codeBlockSize = load(Keys.codeBlockSize, 12.5, 10.0...18.0)
+        self.toolCardSize = load(Keys.toolCardSize, 12.5, 10.0...16.0)
         self.composerSize = load(Keys.composerSize, 14.5, 13.0...20.0)
         self.headingSize = load(Keys.headingSize, 15.5, 14.0...22.0)
         self.metaCaptionSize = load(Keys.metaCaptionSize, 11.0, 9.0...14.0)
-        self.lineSpacing = load(Keys.lineSpacing, 3.5, 1.0...9.0)
+        self.lineSpacing = load(Keys.lineSpacing, 3.0, 1.0...9.0)
         let rawDesign = d.string(forKey: Keys.fontDesign) ?? DSFontDesignOption.default.rawValue
         self.fontDesign = DSFontDesignOption(rawValue: rawDesign) ?? .default
         self.followDynamicType = d.object(forKey: Keys.followDynamicType) as? Bool ?? true
@@ -121,6 +121,10 @@ public final class DSTypographySettings: ObservableObject {
 
     public var codeBlockFont: Font {
         .system(size: scaledPointSize(codeBlockSize, for: .footnote), weight: .regular, design: .monospaced)
+    }
+
+    public var inlineCodeFont: Font {
+        .system(size: scaledPointSize(max(10.5, chatBodySize - 1.5), for: .body), weight: .medium, design: .monospaced)
     }
 
     public var toolCardFont: Font {
@@ -187,12 +191,12 @@ public final class DSTypographySettings: ObservableObject {
 
     public func applyPrecisionPreset() {
         chatBodySize = 14.5
-        codeBlockSize = 13.5
-        toolCardSize = 13.0
+        codeBlockSize = 12.5
+        toolCardSize = 12.5
         composerSize = 14.5
         headingSize = 15.5
         metaCaptionSize = 11.0
-        lineSpacing = 3.5
+        lineSpacing = 3.0
         fontDesign = .default
     }
 

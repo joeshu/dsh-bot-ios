@@ -14,9 +14,9 @@ struct ChatStreamStatusPresentation: Equatable {
         let title: String
         switch phase {
         case .connecting:
-            // A committed step can be followed immediately by chat.done. Avoid
-            // briefly inserting a new connection card after the final answer.
-            if resumed && elapsed < 1 && !delayed { return nil }
+            // A committed step can be followed immediately by chat.done or the next tool.
+            // Avoid briefly inserting a connection pill between steps.
+            if resumed && elapsed < 3 && !delayed { return nil }
             title = delayed ? "连接耗时较长" : resumed ? "正在继续处理" : "正在连接"
         case .thinking:
             title = delayed ? "仍在思考" : "正在思考"

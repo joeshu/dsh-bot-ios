@@ -515,12 +515,9 @@ final class ChatTranscriptProjection {
     }
 
     static func canGroup(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {
-        guard lhs.sessionId == rhs.sessionId, lhs.turnId == rhs.turnId,
-              lhs.parentCallId == rhs.parentCallId else { return false }
-        if lhs.intent != nil || rhs.intent != nil { return lhs.intent?.summary == rhs.intent?.summary }
-        if lhs.toolName == rhs.toolName { return true }
-        let files: Set<String> = ["read", "workspace_read", "edit", "workspace_edit", "write", "workspace_write", "apply_patch", "patch"]
-        return files.contains(lhs.toolName) && files.contains(rhs.toolName)
+        lhs.sessionId == rhs.sessionId
+            && lhs.turnId == rhs.turnId
+            && lhs.parentCallId == rhs.parentCallId
     }
 
     struct ReceiptGroup: Identifiable {

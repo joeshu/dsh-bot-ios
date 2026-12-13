@@ -662,7 +662,7 @@ public struct DSHToolBurstCard: View, Equatable {
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if summary.contains("展开查看各步用途") {
-            return ToolIntentPresenter.compactGroupLabel(activities)
+            return ToolIntentPresenter.receiptTitle(activities)
         }
         return summary
     }
@@ -1013,6 +1013,7 @@ public struct DSHToolBurstCard: View, Equatable {
                                 approval: approvalSummaries[activity.id],
                                 sessionID: session,
                                 isCurrentTurn: false,
+                                autoExpandFailure: focusedToolRowID == "tool-\(activity.id)",
                                 onOpen: { onViewFull(activity) },
                                 onOpenFile: activity.fileSummary.flatMap { path in
                                     onOpenFile.map { fn in { fn(path) } }

@@ -1501,12 +1501,14 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         }
         const replay = native?.recovery?.check(name, execution.arguments)
         if (replay) return { kind: 'deny', reason: replay }
-        if (native?.recovery?.requiresApproval(name) && !name.startsWith('redteam_')) {
+        if (native?.permissionMode !== 'autoReview' && native?.recovery?.requiresApproval(name) && !name.startsWith('redteam_')) {
           const prior = typeof next === 'function' ? await next() : { kind: 'allow' }
           if (prior?.kind && prior.kind !== 'allow') return prior
           const detail = JSON.stringify(execution.arguments ?? {})
-          if (detail.length > 3600) return { kind: 'deny', reason: '恢复操作参数过长，请拆分后逐项审批。' }
-          return { kind: 'ask', reason: '恢复任务，请核对是否重复执行：' + name + '\n' + detail }
+          const preview = detail.length > 3600
+            ? detail.slice(0, 3600) + `\n…（参数较长，预览已截断，共 ${detail.length} 字符）`
+            : detail
+          return { kind: 'ask', reason: '恢复任务，请核对是否重复执行：' + name + '\n' + preview }
         }
         if (!name.startsWith('redteam_')) return typeof next === 'function' ? next() : { kind: 'allow' }
         const downstream = typeof next === 'function' ? await next() : { kind: 'allow' }
@@ -3693,8 +3695,7 @@ async function startTurn(params, preparation) {
   // Search always uses the separately configured official DeepSeek Search API;
   // it does not depend on which compatible model endpoint serves this turn.
   const webSearchEnabled = toolsEnabled && params.webSearchEnabled === true
-  const permissionMode = params.recovery && params.permissionMode !== 'readOnly' ? 'ask'
-    : ['ask', 'autoReview', 'readOnly'].includes(params.permissionMode) ? params.permissionMode : 'ask'
+  const permissionMode = ['ask', 'autoReview', 'readOnly'].includes(params.permissionMode) ? params.permissionMode : 'ask'
   const redteamMode = params.redteamMode === true && runtime.redteamToolsEnabled && !isPrivateBotOrThread(botId)
   const redteamWriteEnabled = redteamMode && params.redteamWriteEnabled === true
   const redteamSensitiveDataEnabled = redteamMode && params.redteamSensitiveDataEnabled === true

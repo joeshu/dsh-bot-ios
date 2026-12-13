@@ -137,6 +137,10 @@ function apply(ctx) {
         return { kind: 'deny', reason: 'Use 1–5 non-empty web search queries, each at most 300 characters.' }
       }
 
+      if (active.permissionMode === 'autoReview') {
+        return { kind: 'allow' }
+      }
+
       const exactQueries = JSON.stringify(queries, null, 2)
       return {
         kind: 'ask',
@@ -194,8 +198,7 @@ function apply(ctx) {
           rpc.notify('approval.request', {
             source, approvalId, sessionId, turnId,
             tool: toolName || 'DSH 工具', summary,
-            requiresExplicitApproval: toolName === 'python_pkg' || toolName === 'node_job_start'
-              || (toolName === 'node_exec' && summary.split('\n', 1)[0].includes('开启联网 fetch')),
+            requiresExplicitApproval: toolName === 'python_pkg',
           })
         }
         return answer.finally(cleanup)

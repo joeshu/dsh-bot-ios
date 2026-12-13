@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { recoverTask, ReasoningGuard } from '../runtime/task-recovery.mjs'
@@ -80,3 +80,10 @@ test('only a confirmed todo update advances the durable plan', () => {
   assert.deepEqual(task.context.remainingSteps, [['in_progress','b'],['pending','c']])
   assert.equal(task.context.pendingCount,1)
 })
+
+test('autoReview keeps permissionMode on recovery and does not hard-deny large recovery payloads', () => {
+  const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(entry, /params\.recovery \? 'ask' :/)
+  assert.doesNotMatch(entry, /恢复操作参数过长，请拆分后逐项审批/)
+})
+
