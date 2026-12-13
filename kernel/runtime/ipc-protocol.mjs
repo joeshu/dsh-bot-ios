@@ -169,6 +169,7 @@ export class IPCRpcEndpoint {
   #pending = new Map()
   #handlers = new Map()
   #notificationListeners = new Set()
+  #closeListeners = new Set()
   #closed = false
 
   /**
@@ -187,6 +188,15 @@ export class IPCRpcEndpoint {
    */
   handle(method, handler) {
     this.#handlers.set(method, handler)
+  }
+
+  onClose(listener) {
+    if (this.#closed) {
+      queueMicrotask(() => listener(new Error('IPC endpoint closed')))
+      return () => {}
+    }
+    this.#closeListeners.add(listener)
+    return () => this.#closeListeners.delete(listener)
   }
 
   /**
@@ -257,6 +267,11 @@ export class IPCRpcEndpoint {
       reject(reason)
     }
     this.#pending.clear()
+    for (const listener of this.#closeListeners) {
+      try { listener(reason) } catch {}
+    }
+    this.#closeListeners.clear()
+    this.#notificationListeners.clear()
   }
 
   #send(message) {

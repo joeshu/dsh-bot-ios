@@ -45,6 +45,7 @@ enum ChatActiveSheet: Identifiable {
     case topicSearch
     case tools
     case capabilities
+    case toolchain
     case tasks
     case branches
     case statistics
@@ -75,6 +76,7 @@ enum ChatActiveSheet: Identifiable {
         case .sessionConfig: return "sessionConfig"
         case .topicSearch: return "topicSearch"
         case .tools: return "tools"
+        case .toolchain: return "toolchain"
         case .capabilities: return "capabilities"
         case .tasks: return "tasks"
         case .branches: return "branches"
@@ -101,6 +103,7 @@ public struct ChatView: View {
     private let initialTargetSequence: Int?
     private let initialAddress: SessionAddress?
     @State var input = ""
+    @State private var dismissedToolHint: String?
     @State var selectedModel: String
     @State var showsTrajectory = false
     @State var trajectoryShowsTools = false
@@ -197,12 +200,13 @@ public struct ChatView: View {
 
     @MainActor
     public init(bot: BotProfile, host: LocalAgentHost, targetMessageID: String? = nil,
-                targetSequence: Int? = nil, initialAddress: SessionAddress? = nil) {
+                targetSequence: Int? = nil, initialAddress: SessionAddress? = nil, toolDraft: String? = nil) {
         self.bot = bot
         self.host = host
         self.searchResultMessageID = targetMessageID
         self.initialTargetSequence = targetSequence
         self.initialAddress = initialAddress
+        _input = State(initialValue: bot.isPrivate ? "" : (toolDraft ?? ""))
         let resolvedThread = (initialAddress?.botID == bot.id ? initialAddress?.threadID : nil)
             ?? BotThreadStore.shared.activeThread(for: bot.id).id
         let initialSessionId: String
@@ -666,8 +670,27 @@ public struct ChatView: View {
                     activeSheet = nil
                 }.toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
             }
+        case .toolchain:
+            let target = activeSessionId
+            let owner = composerGeneration
+            NavigationStack {
+                ConversationToolchainView(host: host, bot: liveBot, sessionID: target, onUse: { prompt, resume in
+                    guard owner == composerGeneration, activeSessionId == target, !isLocked,
+                          !liveBot.isPrivate, !liveBot.isGroup, !host.isSessionStreaming(target),
+                          activeSheet?.id == "toolchain" else { return false }
+                    if resume {
+                        guard await host.sendMessage(sessionId: target, text: prompt, model: selectedModel) else { return false }
+                    } else {
+                        input = input.isEmpty ? prompt : input + "\n\n" + prompt
+                    }
+                    if owner == composerGeneration, activeSessionId == target, activeSheet?.id == "toolchain" { activeSheet = nil }
+                    return true
+                })
+                .id(target)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } }
+            }
         case .capabilities:
-            NavigationStack { CapabilityCenterView(host: host, sessionID: activeSessionId, bot: liveBot)
+            NavigationStack { CapabilityCenterView(host: host, sessionID: activeSessionId, bot: liveBot, onOpenToolchain: { activeSheet = .toolchain })
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { activeSheet = nil } } } }
         case .tasks:
             NavigationStack { SessionTaskCenterView(host: host, bot: liveBot)
@@ -1052,6 +1075,7 @@ public struct ChatView: View {
                     }
                     .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                     chatFlowStatus
+                    toolchainHint
                     composerBar(
                         jumpTitle: jumpTitle,
                         onJumpToLatest: jumpTitle == nil ? nil : { returnToLatest(using: proxy) }
@@ -1963,6 +1987,23 @@ public struct ChatView: View {
     }
 
     @ViewBuilder
+    private var toolchainHint: some View {
+        if !isLocked, !liveBot.isPrivate, !liveBot.isGroup, !host.isSessionStreaming(activeSessionId),
+           let activity = host.dshToolActivities.last(where: { $0.sessionId == activeSessionId }),
+           dismissedToolHint != activity.id, !EnvironmentTool.suggested(activity).isEmpty,
+           !host.messages(for: activeSessionId).contains(where: { $0.role == "user" && $0.timestamp > activity.timestamp }) {
+            HStack {
+                Button { activeSheet = .toolchain } label: {
+                    Label("缺少工具 · 查看推荐方案", systemImage: "wrench.and.screwdriver")
+                }
+                Spacer()
+                Button { dismissedToolHint = activity.id } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("忽略本次推荐")
+            }.font(.footnote).padding(.horizontal).frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder
     private var chatFlowStatus: some View {
         let sessionId = activeSessionId
         let approvalCount = host.pendingApprovals.lazy.filter { $0.sessionId == sessionId }.count
@@ -2469,7 +2510,7 @@ public struct ChatView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: isUser && host.useBubbleLayout ? .trailing : .leading)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, isUser ? 8 : 0)
         .padding(.vertical, 2)
         .background {
             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
@@ -2511,13 +2552,13 @@ public struct ChatView: View {
                         if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             ChatTimelineRail(number: stepNumbers[part.id]) {
                                 DSMarkdownText(visible, headingMessageID: part.id).equatable()
+                                    .padding(.horizontal, DS.Space.sm)
                             }
                             .id(part.id)
                         }
                     }
                 }
             }
-            .padding(.horizontal, groupsThoughtAndReply ? DS.Space.xs : 0)
             .padding(.vertical, groupsThoughtAndReply ? DS.Space.xs : 0)
             .background {
                 if groupsThoughtAndReply {
@@ -2540,6 +2581,7 @@ public struct ChatView: View {
                 DSMarkdownText(DSChatControlText.assistantDisplay(message.content),
                                headingMessageID: message.id)
                     .equatable()
+                    .padding(.horizontal, DS.Space.sm)
             }
         }
     }

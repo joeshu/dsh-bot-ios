@@ -716,6 +716,12 @@ public struct ToolsHubTabView: View {
                 }
 
                 NavigationLink {
+                    ConversationToolchainView(host: host)
+                } label: {
+                    toolRow(icon: "wrench.and.screwdriver.fill", color: DS.Color.accent,
+                            title: "会话工具链", subtitle: "选择、安装和试用 iSH 命令与原生 Python 包", selected: false)
+                }
+                NavigationLink {
                     WorkbenchDestinationView(host: host, destination: .capabilities)
                         .onAppear { activeCardRoute = nil; recordNavigation("capabilities", haptic: .soft) }
                 } label: {

@@ -25,7 +25,7 @@ import {
   mountIOSPythonTool,
 } from '@dsbot/dsh-ios-host/ios-python-tool'
 import { mountIOSPythonJobTool } from '@dsbot/dsh-ios-host/ios-python-jobs'
-import { mountIOSPythonPkgTool } from '@dsbot/dsh-ios-host/ios-python-pkg-tool'
+import { mountIOSPythonPkgTool, registerWorkbenchPackages } from '@dsbot/dsh-ios-host/ios-python-pkg-tool'
 import { mountIOSNodeTools, terminateAllActiveNodeWorkers } from '@dsbot/dsh-ios-host/ios-node-tool'
 import { mountIOSTerminalJobTool, dispatchTerminalJobChunk } from '@dsbot/dsh-ios-host/ios-terminal-jobs'
 import { mountIOSScheduleTools, iosSchedulePublicTask, iosScheduleTaskVisible } from '@dsbot/dsh-ios-host/ios-schedule-tools'
@@ -3019,6 +3019,8 @@ async function runPostReadyMaintenance({ profile, safeMode }) {
     }
   }
 }
+
+registerWorkbenchPackages(rpc)
 
 rpc.handle('session.tools.provision', async (params = {}) => {
   requireV4Services()
