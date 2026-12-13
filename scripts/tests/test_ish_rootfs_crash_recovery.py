@@ -72,7 +72,10 @@ import Foundation
         let store = ISHRootfsStore(bundle: bundle, supportDirectory: support) { destination in
             let promoted = destination.lastPathComponent == "AlpineRootfs"
             if (mode == "rotate" && !promoted) || (mode == "promote" && promoted) {
-                kill(getpid(), SIGKILL)
+                // Darwin can return from kill before the process has stopped.
+                // Never allow this worker to reach the next directory move.
+                guard kill(getpid(), SIGKILL) == 0 else { _exit(70) }
+                while true { _ = pause() }
             }
         }
         if mode == "schedule" {
