@@ -71,7 +71,26 @@ final class ChatPublicReadingPositions {
     }
 }
 
+private struct PauseChatFollowKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var pauseChatFollow: () -> Void {
+        get { self[PauseChatFollowKey.self] }
+        set { self[PauseChatFollowKey.self] = newValue }
+    }
+}
+
 extension ChatView {
+    func pauseChatFollow() {
+        pendingFollowResume?.cancel()
+        pendingFollowResume = nil
+        pendingTailScroll?.cancel()
+        pendingTailScroll = nil
+        if followsLiveOutput { followsLiveOutput = false }
+    }
+
     func locateTimelineRow(_ target: String, partID: String? = nil, using proxy: ScrollViewProxy) {
         if partID?.hasPrefix("tool-") == true { toolFocusRequest = UUID() }
         offsetRestoration = nil

@@ -32,6 +32,11 @@ enum StreamingMarkdownPresentation {
     static func classify(_ text: String) -> Tail {
         // A stable fence is rendered by the Markdown renderer. Here a fence at
         // the head of the tail may still be open, including split opener tokens.
+        // Avoid walking a megabyte of unbroken prose just to rule out a fence.
+        let prefix = text.utf8.prefix(4).drop(while: { $0 == 32 || $0 == 9 })
+        guard prefix.first == 96 || prefix.first == 126 else {
+            return text.utf8.count <= maxInlineParseBytes ? .inline(text) : .plain(text)
+        }
         let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         if let opening = lines.first {
             let header = opening.trimmingCharacters(in: .whitespaces)

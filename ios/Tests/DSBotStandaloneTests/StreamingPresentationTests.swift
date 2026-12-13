@@ -140,3 +140,38 @@ final class StreamingPresentationTests: XCTestCase {
         XCTAssertTrue(state.segments.isEmpty)
     }
 }
+
+final class LongConversationPresentationTests: XCTestCase {
+    @MainActor
+    func testEscapedAndInlinePipesAreNotExtraTableColumns() {
+        XCTAssertEqual(DSMarkdownText.splitTableRow(#"| 字段 | a\|b | `x|y` |"#), ["字段", "a|b", "`x|y`"])
+        XCTAssertEqual(DSMarkdownText.splitTableRow("名称 || 数值 |"), ["名称", "", "数值"])
+        XCTAssertEqual(DSMarkdownText.splitTableRow(#"| 结尾\|"#), ["结尾|"])
+        XCTAssertTrue(DSMarkdownText.isTableSeparator("| :--- | ---: |"))
+        XCTAssertFalse(DSMarkdownText.isTableSeparator("| x | --- |"))
+    }
+
+    @MainActor
+    func testRepeatWarningIsBoundedAndNeverRemovesReasoning() {
+        let state = StreamingTurnState()
+        state.begin(sessionId: "s", turnId: "t")
+        let repeated = String(repeating: String(repeating: "检查", count: 32) + "\n", count: 1024)
+        state.appendReasoning(repeated)
+        XCTAssertTrue(state.segments.last?.possibleRepetition == true)
+        XCTAssertEqual(state.reasoning, repeated)
+        state.recordToolCall(callId: "read")
+        state.appendReasoning("下一阶段")
+        XCTAssertFalse(state.segments.last?.possibleRepetition == true)
+        XCTAssertEqual(state.reasoning, repeated + "下一阶段")
+        XCTAssertFalse(StreamingTurnState.repetitiveReasoningTail(String(repeating: "长段文字", count: 6000)))
+    }
+
+    func testLongProseAndOpenFenceRemainDistinct() {
+        let paragraph = String(repeating: "完整文本🙂", count: 12000)
+        XCTAssertEqual(StreamingMarkdownPresentation.classify(paragraph), .plain(paragraph))
+        guard case .code(let code) = StreamingMarkdownPresentation.classify("   ~~~swift\n" + paragraph)
+        else { return XCTFail("Expected an indented code fence") }
+        XCTAssertTrue(code.hasOmittedPrefix)
+        XCTAssertEqual(code.language, "swift")
+    }
+}

@@ -82,7 +82,8 @@ private struct StableMarkdownBlocksView: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+            ForEach(blocks.indices, id: \.self) { index in
+                let block = blocks[index]
                 DSMarkdownText(block, compactSpacing: false).equatable()
             }
         }
@@ -266,6 +267,19 @@ private struct StreamingTextSegmentCard: View, Equatable {
         return value
     }
 
+    // Only commit complete table rows. A partially received row must not resize earlier cells.
+    private var tableTail: (complete: String, pending: String)? {
+        guard !controlTextFiltered, liveTail.utf8.count <= 32_768,
+              liveTail.utf8.prefix(256).contains(124),
+              let first = liveTail.firstIndex(of: "\n"), let last = liveTail.lastIndex(of: "\n"),
+              first < last, liveTail[..<first].contains("|"),
+              !liveTail[..<first].contains("```"), !liveTail[..<first].contains("~~~") else { return nil }
+        let rest = liveTail[liveTail.index(after: first)...]
+        guard let second = rest.firstIndex(of: "\n"),
+              DSMarkdownText.isTableSeparator(String(rest[..<second])) else { return nil }
+        return (String(liveTail[..<last]), String(liveTail[liveTail.index(after: last)...]))
+    }
+
     @ViewBuilder
     private var evolvingTail: some View {
         switch controlTextFiltered ? StreamingMarkdownPresentation.Tail.plain(liveTail)
@@ -408,7 +422,17 @@ private struct StreamingTextSegmentCard: View, Equatable {
                 StableMarkdownBlocksView(blocks: stableBlocks).equatable()
             }
             if !liveTail.isEmpty {
-                evolvingTail
+                Group {
+                    if let table = tableTail {
+                        DSMarkdownText(table.complete).equatable()
+                        if !table.pending.isEmpty {
+                            Text(verbatim: table.pending).font(typography.chatBodyFont)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        evolvingTail
+                    }
+                }
                     .foregroundStyle(DS.Color.inkPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -544,6 +568,8 @@ public struct StreamingTurnRow: View, Equatable {
     let botName: String
     @ObservedObject var liveStream: StreamingTurnState
     let activeTurnActivities: [DSHToolActivity]
+    private let indexedActivities: [String: DSHToolActivity]
+    private let activityFingerprint: Int
     let focusedToolRowID: String?
     let toolFocusRequest: UUID?
     let showsBotIdentity: Bool
@@ -577,6 +603,8 @@ public struct StreamingTurnRow: View, Equatable {
         self.botName = botName
         self.liveStream = liveStream
         self.activeTurnActivities = activeTurnActivities
+        self.indexedActivities = Dictionary(activeTurnActivities.lazy.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        self.activityFingerprint = Self.fingerprint(activeTurnActivities)
         self.focusedToolRowID = focusedToolRowID
         self.toolFocusRequest = toolFocusRequest
         self.showsBotIdentity = showsBotIdentity
@@ -590,7 +618,9 @@ public struct StreamingTurnRow: View, Equatable {
         self.onStreamGrowth = onStreamGrowth
     }
 
-    private var activeTurnActivityFingerprint: Int {
+    private var activeTurnActivityFingerprint: Int { activityFingerprint }
+
+    private static func fingerprint(_ activeTurnActivities: [DSHToolActivity]) -> Int {
         var hasher = Hasher()
         hasher.combine(activeTurnActivities.count)
         for item in activeTurnActivities {
@@ -625,33 +655,11 @@ public struct StreamingTurnRow: View, Equatable {
                                    activitiesByID: [String: DSHToolActivity],
                                    hasMultipleTextSegments: Bool,
                                    focusedToolRowID: String?) -> some View {
-        let hasThought = group.segments.contains { segment in
-            if case .thinking = segment.kind { return true }
-            return false
-        }
-        let hasReply = group.segments.contains { segment in
-            if case .text = segment.kind { return true }
-            return false
-        }
-        let combinesThoughtAndReply = hasThought && hasReply
-        VStack(alignment: .leading, spacing: DS.Space.xxs) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(group.segments) { segment in
                 segmentView(segment, activitiesByID: activitiesByID,
                             hasMultipleTextSegments: hasMultipleTextSegments,
                             focusedToolRowID: focusedToolRowID)
-            }
-        }
-        .padding(.vertical, combinesThoughtAndReply ? DS.Space.xs : 0)
-        .background {
-            if combinesThoughtAndReply {
-                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                    .fill(DS.Color.surface.opacity(0.34))
-            }
-        }
-        .overlay {
-            if combinesThoughtAndReply {
-                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                    .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
             }
         }
     }
@@ -691,6 +699,7 @@ public struct StreamingTurnRow: View, Equatable {
                 contentRevision: segment.revision,
                 contentByteCount: segment.utf8ByteCount,
                 contentCharacterCount: segment.characterCount,
+                possibleRepetition: segment.possibleRepetition,
                 onOpenReader: onOpenThinking
             )
             .equatable()
@@ -724,21 +733,50 @@ public struct StreamingTurnRow: View, Equatable {
                     onSelectGeneratedText: onSelectGeneratedText
                 )
                 .equatable()
-                .padding(.horizontal, DS.Space.sm)
             }
         case .toolGroup(let callIds):
-            let items = callIds.compactMap { activitiesByID[$0] }
-            if !items.isEmpty {
+            LiveToolGroup(
+                ids: callIds, receipts: activitiesByID, session: liveStream.sessionId ?? "",
+                focus: focusedToolRowID, request: toolFocusRequest, open: onViewToolFull, openFile: onOpenFile
+            ).equatable()
+        }
+    }
+
+    // A token flush changes the observed stream, not the tool receipts. Compare revisions
+    // before reconstructing groups or inspecting large arguments and results.
+    private struct LiveToolGroup: View, Equatable {
+        let ids: [String]
+        let receipts: [String: DSHToolActivity]
+        let session: String
+        let focus: String?
+        let request: UUID?
+        let open: ((DSHToolActivity) -> Void)?
+        let openFile: ((String) -> Void)?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.ids == rhs.ids && lhs.session == rhs.session && lhs.focus == rhs.focus &&
+            lhs.request == rhs.request && (lhs.open == nil) == (rhs.open == nil) &&
+            (lhs.openFile == nil) == (rhs.openFile == nil) &&
+            lhs.ids.allSatisfy { id in
+                let old = lhs.receipts[id]
+                let new = rhs.receipts[id]
+                return old?.presentationRevision == new?.presentationRevision &&
+                    old?.timestamp == new?.timestamp && old?.startedAt == new?.startedAt &&
+                    old?.finishedAt == new?.finishedAt && old?.sequence == new?.sequence &&
+                    old?.callSequence == new?.callSequence
+            }
+        }
+
+        var body: some View {
+            let items = ids.compactMap { receipts[$0] }
+            ForEach(ChatTranscriptProjection.groupReceipts(items)) { group in
                 ChatParallelToolClusterView(
-                    activities: items,
-                    sessionID: liveStream.sessionId ?? "",
-                    isCurrentTurn: true,
-                    focusedToolRowID: focusedToolRowID,
-                    toolFocusRequest: toolFocusRequest,
-                    onOpen: { activity in onViewToolFull?(activity) },
-                    onOpenFile: onOpenFile
+                    activities: group.items, sessionID: session, isCurrentTurn: true,
+                    focusedToolRowID: focus, toolFocusRequest: request,
+                    onOpen: { activity in open?(activity) }, onOpenFile: openFile
                 )
                 .equatable()
+                .transaction { $0.animation = nil }
             }
         }
     }
@@ -761,14 +799,8 @@ public struct StreamingTurnRow: View, Equatable {
 
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
-        let needsActivityLookup = !activeTurnActivities.isEmpty && liveStream.segments.contains {
-            if case .toolGroup = $0.kind { return true }
-            return false
-        }
-        let activitiesByID: [String: DSHToolActivity] = needsActivityLookup
-            ? Dictionary(activeTurnActivities.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-            : [:]
-        return VStack(alignment: .leading, spacing: DS.Space.xxs) {
+        let activitiesByID = indexedActivities
+        return VStack(alignment: .leading, spacing: 10) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")

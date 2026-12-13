@@ -123,7 +123,7 @@ public enum ToolIntentPresenter {
         case "terminal_exec", "terminal_session", "terminal_job_start":
             icon = "terminal"
             if let cmd = extractStringField(["command", "cmd"], from: boundedArgs) {
-                let shortCmd = truncateSingleLine(cmd, limit: 36)
+                let shortCmd = truncateSingleLine(SecretRedactor.redactCommonTokens(cmd), limit: 36)
                 title = isRunning ? "正在运行 `\(shortCmd)`" : "执行终端命令 `\(shortCmd)`"
             } else {
                 title = isRunning ? "正在执行终端命令" : "执行终端命令"
@@ -180,11 +180,17 @@ public enum ToolIntentPresenter {
         let argumentPurpose = extractStringField(purposeKeys, from: boundedArgs).flatMap(validPurpose)
         let commentPurpose = explicitCommentPurpose(from: boundedArgs, tool: lowerTool)
         let supplied = argumentPurpose ?? commentPurpose
-        let purpose = activity.intent.flatMap { validPurpose($0.summary) } ?? supplied
-        if let purpose { title = purpose }
+        let purpose = (activity.intent.flatMap { validPurpose($0.summary) } ?? supplied).map { SecretRedactor.redactCommonTokens($0) }
+        if let purpose {
+            title = purpose
+        } else if ["terminal_exec", "terminal_job_start", "terminal_session"].contains(lowerTool),
+                  let cmd = extractStringField(["command", "cmd"], from: boundedArgs),
+                  let action = terminalAction(cmd) {
+            title = isRunning ? "正在" + action : action
+        }
 
         let outcome = outcomeMetric(for: activity, state: state)
-        let err = (state == .failed && !activity.wasBlockedByTextOnlyRetry) ? extractErrorSnippet(from: activity.result) : nil
+        let err = (state == .failed && !activity.wasBlockedByTextOnlyRetry) ? extractErrorSnippet(from: activity.result).map { SecretRedactor.redactCommonTokens($0) } : nil
         let diffCounts: (added: Int, removed: Int)
         if state == .succeeded,
            (lowerTool == "edit" || lowerTool == "workspace_edit" || lowerTool == "apply_patch" || lowerTool == "patch"),
@@ -206,6 +212,56 @@ public enum ToolIntentPresenter {
             addedLines: diffCounts.added,
             removedLines: diffCounts.removed
         )
+    }
+
+    private static func terminalAction(_ command: String) -> String? {
+        guard command.rangeOfCharacter(from: CharacterSet(charactersIn: "|;&\n<>$\u{60}")) == nil else { return nil }
+        let words = command.split(whereSeparator: { $0.isWhitespace })
+        guard let first = words.first else { return nil }
+        switch first {
+        case "ls": return "列出目录内容"
+        case "pwd": return "确认工作目录"
+        case "which": return "检查命令路径"
+        case "file": return "识别文件类型"
+        case "git" where words.dropFirst().first == "status": return "检查 Git 工作区状态"
+        case "git" where words.dropFirst().first == "diff": return "查看 Git 变更"
+        case "unzip" where words.dropFirst().first == "-l": return "查看压缩包目录"
+        case "python", "python3":
+            if words.dropFirst().prefix(2).elementsEqual(["-m", "py_compile"]) { return "检查 Python 语法" }
+            return nil
+        default: return nil
+        }
+    }
+
+    static func receiptTitle(_ items: [DSHToolActivity]) -> String {
+        guard let first = items.first else { return "工具记录" }
+        let summary = groupSummary(items)
+        guard summary.hasSuffix("项工具操作 · 展开查看各步用途") else { return summary }
+        if items.allSatisfy({ $0.toolName == first.toolName }) {
+            if items.allSatisfy({ present($0).title == present(first).title }) {
+                return "\(present(first).title) · \(items.count) 次"
+            }
+            return compactGroupLabel(items)
+        }
+        var labels: [String] = []
+        for item in items {
+            let label = localizedToolBadge(for: item.toolName).label
+            if !labels.contains(label) { labels.append(label) }
+            if labels.count == 3 { break }
+        }
+        return labels.prefix(2).joined(separator: "、") + (labels.count > 2 ? "等" : "") + " · \(items.count) 项"
+    }
+
+    static func receiptDuration(_ items: [DSHToolActivity]) -> String? {
+        guard !items.isEmpty else { return nil }
+        var total = 0
+        for item in items {
+            guard let ms = item.durationMs, ms >= 0, ms <= Int.max - total else { return nil }
+            total += ms
+        }
+        guard total >= 1000 else { return nil }
+        let label = (10_000..<60_000).contains(total) ? "\(total / 1000)s" : formatCompactDuration(ms: total)
+        return items.count > 1 ? "累计 " + label : label
     }
 
     static func compactGroupLabel(_ activities: [DSHToolActivity]) -> String {
@@ -684,6 +740,14 @@ public enum ToolIntentPresenter {
 
     private static func extractErrorSnippet(from result: String) -> String? {
         let prefix = utf8Prefix(result, maxBytes: 1024)
+        let end = String(decoding: result.utf8.suffix(2048), as: UTF8.self)
+        if prefix.contains("Traceback") || prefix.contains("[Python Error") || prefix.contains("IPC error (-32000)") {
+            if let cause = end.split(separator: "\n").last(where: { $0.contains("ModuleNotFoundError: No module named") }),
+               let module = cause.split(separator: "'").dropFirst().first,
+               String(module).range(of: #"^[A-Za-z_][A-Za-z0-9_.]{0,79}$"#, options: .regularExpression) != nil {
+                return "Python 缺少模块 \(module)，请检查当前环境中的依赖。"
+            }
+        }
         // DSH may wrap the receipt in "Error:" or "Tool failed:".
         if let marker = prefix.range(of: #"^(?:(?:Error|Tool failed):\s*)?\[exit -?\d+\]"#, options: .regularExpression) {
             let code = prefix[marker].split(separator: "[").last?.dropFirst(5).dropLast() ?? ""

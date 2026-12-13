@@ -816,6 +816,7 @@ public struct StreamingSegment: Identifiable, Equatable {
     public var revision: Int
     public var utf8ByteCount: Int
     public var characterCount: Int
+    var possibleRepetition = false
     public var containsControlMarkers: Bool
     public var hasVisibleCharacters: Bool
 
@@ -1063,6 +1064,15 @@ public final class StreamingTurnState: ObservableObject {
         }
     }
 
+    /// A warning only. Never trim model deltas based on similarities in natural text.
+    nonisolated static func repetitiveReasoningTail(_ text: String) -> Bool {
+        guard text.utf8.count >= 16_384 else { return false }
+        let recent = String(decoding: text.utf8.suffix(8192), as: UTF8.self)
+        let lines = recent.split(separator: "\n").suffix(6)
+        guard lines.count == 6, let last = lines.last, last.utf8.count >= 64 else { return false }
+        return lines.allSatisfy { $0 == last }
+    }
+
     /// Appends reasoning delta in exact chronological order.
     public func appendReasoning(_ delta: String) {
         guard !delta.isEmpty else { return }
@@ -1080,17 +1090,23 @@ public final class StreamingTurnState: ObservableObject {
                 segment.revision += 1
                 segment.utf8ByteCount += delta.utf8.count
                 segment.characterCount += delta.count
+                if !segment.possibleRepetition, segment.utf8ByteCount >= 16_384,
+                   segment.utf8ByteCount / 2048 != (segment.utf8ByteCount - delta.utf8.count) / 2048 {
+                    segment.possibleRepetition = Self.repetitiveReasoningTail(existing)
+                }
                 segments[lastIndex] = segment
             } else {
                 sealLastSegmentIfNeeded()
                 activeThinkingStartedAt = Date()
-                segments.append(StreamingSegment(
+                var thinking = StreamingSegment(
                     id: makeSegmentId("think"),
                     kind: .thinking(text: delta, isComplete: false, durationSeconds: nil),
                     revision: 1,
                     utf8ByteCount: delta.utf8.count,
                     characterCount: delta.count
-                ))
+                )
+                thinking.possibleRepetition = Self.repetitiveReasoningTail(delta)
+                segments.append(thinking)
             }
         }
     }

@@ -454,6 +454,7 @@ public struct DSHToolActivityCard: View {
 // MARK: - 2b. Collapsed Consecutive Tool Burst Card
 
 public struct DSHToolBurstCard: View, Equatable {
+    @Environment(\.pauseChatFollow) private var pauseFollow
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.activities == rhs.activities
             && lhs.approvalSummaries == rhs.approvalSummaries
@@ -657,7 +658,7 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     private var compactBurstTitle: String {
-        if runningActivity != nil { return "正在执行 · 第 \(activities.count) 步" }
+        if let runningActivity { return ToolIntentPresenter.present(runningActivity).title }
         if activities.count == 1 { return ToolIntentPresenter.present(activities[0]).title }
         let summary = ToolIntentPresenter.groupSummary(activities)
         if summary.contains("展开查看各步用途") {
@@ -728,19 +729,19 @@ public struct DSHToolBurstCard: View, Equatable {
         HStack(spacing: 6) {
             if failedCount > 0 {
                 Text("\(failedCount) 项失败")
-                    .font(.caption2.weight(.medium))
+                    .conversationFont(.metadata)
                     .foregroundStyle(DS.Color.statusDanger)
                     .lineLimit(1)
             }
             if notExecutedCount > 0 {
                 Text("\(notExecutedCount) 项未执行")
-                    .font(.caption2.weight(.medium))
+                    .conversationFont(.metadata)
                     .foregroundStyle(DS.Color.statusWarning)
                     .lineLimit(1)
             }
             if failedCount == 0 && notExecutedCount == 0 && !allCompleted && !outcomeSummary.isEmpty {
                 Text(outcomeSummary)
-                    .font(.caption2.weight(.medium))
+                    .conversationFont(.metadata)
                     .foregroundStyle(statusTint)
                     .lineLimit(1)
             }
@@ -799,16 +800,40 @@ public struct DSHToolBurstCard: View, Equatable {
     }
 
     public var body: some View {
+        Group {
+            if compact && !isExpanded && allCompleted {
+                Button {
+                    pauseFollow()
+                    isExpanded = true
+                    DSHaptics.impact(.soft)
+                } label: {
+                    CompactToolReceiptLabel(activities: activities)
+                }.buttonStyle(.plain).accessibilityHint("展开工具记录")
+            } else {
+                detailedCard
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: focusedToolRowID) { id in
+            if id != nil { isExpanded = true }
+        }
+        .onChange(of: toolFocusRequest) { _ in
+            if focusedToolRowID != nil { isExpanded = true }
+        }
+    }
+
+    private var detailedCard: some View {
         let preview = collapsedPreviewSteps
-        VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
+        return VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 8) {
             Button {
+                pauseFollow()
                 isExpanded.toggle()
                 DSHaptics.impact(.soft)
             } label: {
                 VStack(alignment: .leading, spacing: compact ? DS.Space.xxs : 7) {
                     if compact {
                         compactHeader
-                        if !isExpanded && allCompleted && localizedToolPills.count > 1 {
+                        if isExpanded && localizedToolPills.count > 1 {
                             compactCategoryStrip
                         }
                     } else {
@@ -1023,12 +1048,6 @@ public struct DSHToolBurstCard: View, Equatable {
                 .strokeBorder((runningActivity != nil || failedCount > 0) ? statusTint.opacity(0.42) : DS.Color.hairline, lineWidth: DS.Border.hairline)
         )
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        .onChange(of: focusedToolRowID) { id in
-            if id != nil { isExpanded = true }
-        }
-        .onChange(of: toolFocusRequest) { _ in
-            if focusedToolRowID != nil { isExpanded = true }
-        }
     }
 
     private var visibleActivities: [DSHToolActivity] {

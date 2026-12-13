@@ -615,13 +615,11 @@ extension EnvironmentValues {
 }
 
 private struct ReportTableCell: ViewModifier {
-    let column: Int
-    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 90
-    @ScaledMetric(relativeTo: .body) private var valueWidth: CGFloat = 224
+    @ScaledMetric(relativeTo: .body) private var width: CGFloat
     let compact: Bool
 
-    init(column: Int, compact: Bool) {
-        self.column = column
+    init(width: CGFloat, compact: Bool) {
+        _width = ScaledMetric(wrappedValue: width, relativeTo: .body)
         self.compact = compact
     }
 
@@ -629,13 +627,14 @@ private struct ReportTableCell: ViewModifier {
         content
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(width: column == 0 ? labelWidth : valueWidth, alignment: .topLeading)
+            .frame(width: width, alignment: .topLeading)
             .padding(.horizontal, DS.Space.sm)
             .padding(.vertical, compact ? DS.Space.xs : DS.Space.sm)
     }
 }
 
 public struct DSMarkdownText: View, Equatable {
+    @Environment(\.pauseChatFollow) private var pauseFollow
     public static func == (lhs: DSMarkdownText, rhs: DSMarkdownText) -> Bool {
         lhs.raw == rhs.raw && lhs.headingMessageID == rhs.headingMessageID
             && lhs.compactSpacing == rhs.compactSpacing
@@ -773,18 +772,26 @@ public struct DSMarkdownText: View, Equatable {
                 }
             }
         case .table(_, let headers, let rows):
+            // Freeze widths from the header and first completed row. Later rows wrap in place.
+            let widths = headers.indices.map { column -> CGFloat in
+                let sample = rows.first.flatMap { $0.indices.contains(column) ? $0[column] : nil } ?? ""
+                let units = max(Self.tableUnits(headers[column]), Self.tableUnits(sample))
+                let minimum: CGFloat = column == 0 ? 76 : (headers.count == 2 ? 200 : 96)
+                return min(column == 0 ? 156 : 248, max(minimum, CGFloat(units) * 8 + 8))
+            }
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(headers.enumerated()), id: \.offset) { column, cell in
-                            Text(cell)
+                            Text(verbatim: cell)
                                 .font(.caption.weight(.semibold))
                                 .accessibilityAddTraits(.isHeader)
-                                .modifier(ReportTableCell(column: column, compact: compactSpacing))
+                                .modifier(ReportTableCell(width: widths[column], compact: compactSpacing))
                         }
                     }
                     .background(DS.Color.surface)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                    ForEach(rows.indices, id: \.self) { rowIndex in
+                        let row = rows[rowIndex]
                         Rectangle()
                             .fill(DS.Color.hairline)
                             .frame(height: DS.Border.hairline)
@@ -792,7 +799,7 @@ public struct DSMarkdownText: View, Equatable {
                         HStack(alignment: .top, spacing: 0) {
                             ForEach(headers.indices, id: \.self) { column in
                                 inlineMarkdownText(column < row.count ? row[column] : "")
-                                    .modifier(ReportTableCell(column: column, compact: compactSpacing))
+                                    .modifier(ReportTableCell(width: widths[column], compact: compactSpacing))
                             }
                         }
                         .background(rowIndex.isMultiple(of: 2) ? DS.Color.canvas : DS.Color.surface.opacity(0.46))
@@ -834,7 +841,7 @@ public struct DSMarkdownText: View, Equatable {
     }
 
     private func codeBlockView(id: Int, lang: String, body: String) -> some View {
-        let lines = body.components(separatedBy: .newlines)
+        let lines = body.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).map(String.init)
         let isLong = lines.count > 42
         let isExpanded = expandedCodeIds.contains(id)
         let isWrapped = wrapsCode
@@ -845,7 +852,8 @@ public struct DSMarkdownText: View, Equatable {
         @ViewBuilder
         func codeLinesStack() -> some View {
             VStack(alignment: .leading, spacing: 1) {
-                ForEach(Array(displayedLines.enumerated()), id: \.offset) { idx, line in
+                ForEach(displayedLines.indices, id: \.self) { idx in
+                    let line = displayedLines[idx]
                     let diffBg: Color = {
                         guard isDiff else { return .clear }
                         if line.hasPrefix("+") && !line.hasPrefix("+++") { return Color.green.opacity(0.10) }
@@ -890,6 +898,7 @@ public struct DSMarkdownText: View, Equatable {
         func codeActions(compact: Bool) -> some View {
             HStack(spacing: 2) {
                 Button {
+                    pauseFollow()
                     wrapsCode.toggle()
                     DSHaptics.impact(.light)
                 } label: {
@@ -1022,6 +1031,7 @@ public struct DSMarkdownText: View, Equatable {
             if isLong {
                 Button {
                     withAnimation(reduceMotion ? nil : DS.Motion.expand) {
+                        pauseFollow()
                         if isExpanded { expandedCodeIds.remove(id) } else { expandedCodeIds.insert(id) }
                     }
                 } label: {
@@ -1109,7 +1119,8 @@ public struct DSMarkdownText: View, Equatable {
     }
 
     private static func highlightCodeLineCached(_ line: String, lang: String, useSharedCache: Bool) -> AttributedString {
-        DSCodeLineHighlightCache.shared.highlightedLine(for: line, lang: lang, useSharedCache: useSharedCache) {
+        guard line.utf8.count <= 8192 else { return AttributedString(line) }
+        return DSCodeLineHighlightCache.shared.highlightedLine(for: line, lang: lang, useSharedCache: useSharedCache) {
             highlightCodeLine(line, lang: lang)
         }
     }
@@ -1148,14 +1159,37 @@ public struct DSMarkdownText: View, Equatable {
         return (String(trimmed[..<afterDot]), String(trimmed[bodyStart...]))
     }
 
-    private static func splitTableRow(_ line: String) -> [String] {
-        var trimmed = line.trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
-        if trimmed.hasSuffix("|") { trimmed.removeLast() }
-        return trimmed.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    private static func tableUnits(_ value: String) -> Int {
+        value.unicodeScalars.prefix(32).reduce(0) { $0 + ($1.isASCII ? 1 : 2) }
     }
 
-    private static func isTableSeparator(_ line: String) -> Bool {
+    static func splitTableRow(_ line: String) -> [String] {
+        var remaining = line.trimmingCharacters(in: .whitespaces)[...]
+        if remaining.first == "|" { remaining.removeFirst() }
+        var cells: [String] = []
+        var cell = ""
+        var fence = 0
+        while let c = remaining.popFirst() {
+            if c == "\\", let next = remaining.first, next == "|" || next == "\\" {
+                cell.append(next)
+                remaining.removeFirst()
+            } else if c == "`" {
+                let run = 1 + remaining.prefix(while: { $0 == "`" }).count
+                remaining.removeFirst(run - 1)
+                if fence == 0 { fence = run } else if fence == run { fence = 0 }
+                cell += String(repeating: "`", count: run)
+            } else if c == "|" && fence == 0 {
+                cells.append(cell.trimmingCharacters(in: .whitespaces))
+                cell = ""
+            } else {
+                cell.append(c)
+            }
+        }
+        if !cell.isEmpty || cells.isEmpty { cells.append(cell.trimmingCharacters(in: .whitespaces)) }
+        return cells
+    }
+
+    static func isTableSeparator(_ line: String) -> Bool {
         let cells = splitTableRow(line)
         guard !cells.isEmpty else { return false }
         return cells.allSatisfy { cell in

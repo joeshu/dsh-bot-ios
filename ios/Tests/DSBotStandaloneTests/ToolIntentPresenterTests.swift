@@ -285,3 +285,59 @@ final class ToolIntentPresenterTests: XCTestCase {
     }
 
 }
+
+final class ConversationReceiptTests: XCTestCase {
+    private func item(_ id: String, turn: String = "t", name: String = "terminal_exec",
+                      duration: Int? = 500) -> DSHToolActivity {
+        DSHToolActivity(id: id, callId: id, sessionId: "s", turnId: turn,
+                        toolName: name, phase: "completed", arguments: #"{"command":"git status"}"#,
+                        result: "", timestamp: .distantPast, durationMs: duration)
+    }
+
+    func testIntentAndCumulativeTiming() {
+        let first = item("a")
+        let second = item("b")
+        XCTAssertEqual(ToolIntentPresenter.present(first).title, "检查 Git 工作区状态")
+        XCTAssertTrue(ToolIntentPresenter.present(first).operation.contains("git status"))
+        XCTAssertEqual(ToolIntentPresenter.receiptTitle([first, second]), "检查 Git 工作区状态 · 2 次")
+        XCTAssertNil(ToolIntentPresenter.receiptDuration([first]))
+        XCTAssertEqual(ToolIntentPresenter.receiptDuration([first, second]), "累计 1.0s")
+        XCTAssertNil(ToolIntentPresenter.receiptDuration([first, item("c", duration: nil)]))
+        XCTAssertEqual(ToolIntentPresenter.receiptDuration([item("d", duration: 92_000)]), "1m 32s")
+        var mixed = first
+        mixed.arguments = #"{"command":"git status && pwd"}"#
+        XCTAssertNotEqual(ToolIntentPresenter.present(mixed).title, ToolIntentPresenter.present(first).title)
+    }
+
+    func testGroupsHaveStableAnchorsAndRespectParentPurposeAndTurn() {
+        let a = item("a")
+        let b = item("b")
+        var child = item("c")
+        child.parentCallId = "parent"
+        var named = item("d")
+        named.intent = DSHToolIntent(summary: "检查依赖", source: "argument")
+        var other = item("e")
+        other.intent = DSHToolIntent(summary: "生成报告", source: "argument")
+        let groups = ChatTranscriptProjection.groupReceipts([a, b, child, named, other, item("f", turn: "next")])
+        XCTAssertEqual(groups.map(\.id), ["a", "c", "d", "e", "f"])
+        XCTAssertEqual(groups.flatMap(\.items).map(\.id), ["a", "b", "c", "d", "e", "f"])
+        XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("g", turn: "next")))
+        XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("h", name: "workspace_read")))
+    }
+
+    func testOutputPreviewIsBoundedAndUsesResultStreams() {
+        let json = #"{"stdout":"one\ntwo","stderr":"three"}"#
+        XCTAssertEqual(ChatOutputPreview.render(json, complete: true, lineLimit: 2), "two\nthree")
+        let source = String(repeating: "中文\n", count: 3000) + "\u{1B}[31mfinal\u{1B}[0m"
+        XCTAssertEqual(ChatOutputPreview.render(source, complete: false, lineLimit: 2), "中文\nfinal")
+        XCTAssertEqual(ChatOutputPreview.render("done\n", complete: false, lineLimit: 1), "done")
+    }
+
+    func testWrappedPythonFailureShowsMissingModule() {
+        var receipt = item("a", name: "python_exec")
+        receipt.phase = "failed"
+        receipt.result = "Tool failed: IPC error (-32000): Traceback (most recent call last):\nModuleNotFoundError: No module named 'tabulate'"
+        let snippet = ToolIntentPresenter.present(receipt).errorSnippet
+        XCTAssertEqual(snippet, "Python 缺少模块 tabulate，请检查当前环境中的依赖。")
+    }
+}

@@ -106,6 +106,7 @@ public struct ChatView: View {
     @State private var dismissedToolHint: String?
     @State var selectedModel: String
     @State var showsTrajectory = false
+    @State private var hiddenToolNavigation: String?
     @State var trajectoryShowsTools = false
     @State var showsInspector = false
     @State var showsTopicSidebar = false
@@ -1074,6 +1075,12 @@ public struct ChatView: View {
                         if abs(measuredApprovalDockHeight - effective) > 1 { measuredApprovalDockHeight = effective }
                     }
                     .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+                    if !isLocked, !composerFocused, topPill != .locating, sessionApprovals.isEmpty, sessionQuestions.isEmpty,
+                       let owner = sessionMessages.last(where: { $0.role == "user" })?.id,
+                       let records = timeline.toolReceiptsByUserMessage[owner], records.count >= 4,
+                       hiddenToolNavigation != activeSessionId + ":" + owner {
+                        toolRecordNavigator(records, owner: owner, timeline: timeline, proxy: proxy)
+                    }
                     chatFlowStatus
                     toolchainHint
                     composerBar(
@@ -1179,6 +1186,39 @@ public struct ChatView: View {
                 }
             }
         }
+    }
+
+    private func toolRecordNavigator(_ records: [DSHToolActivity], owner: String,
+                                     timeline: ChatTranscriptProjection.Snapshot, proxy: ScrollViewProxy) -> some View {
+        let session = activeSessionId
+        let selected = followsLiveOutput ? nil : selectedTimelineStepID
+        let index = selected.flatMap { id in records.firstIndex { "tool-" + $0.id == id } } ?? (records.count - 1)
+        let item = records[index]
+        let failures = records.filter { $0.phase == "failed" && !$0.wasBlockedByTextOnlyRetry }.count
+        let prefix = failures > 0 ? "\(failures) 项失败 · " : ""
+        return ChatTimelineNavigator(
+            position: index + 1, count: records.count,
+            title: prefix + ToolIntentPresenter.present(item).title,
+            onStep: { ordinal in
+                guard session == activeSessionId, !isLocked, records.indices.contains(ordinal - 1) else { return }
+                let target = records[ordinal - 1]
+                let part = "tool-" + target.id
+                if let step = timeline.steps.first(where: { $0.toolID == target.id }) {
+                    selectedTimelineStepID = part
+                    locateTimelineRow(step.targetID, partID: part, using: proxy)
+                } else if timeline.liveActivities.contains(where: { $0.id == target.id }) {
+                    selectedTimelineStepID = part
+                    locateTimelineRow("stream-\(session)-\(target.turnId)", partID: part, using: proxy)
+                } else {
+                    activeSheet = .history(.tool(target))
+                }
+            },
+            onOpenTrajectory: { trajectoryShowsTools = true; showsTrajectory = true },
+            onDismiss: { hiddenToolNavigation = session + ":" + owner; selectedTimelineStepID = nil },
+            isToolRecord: true
+        )
+        .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+        .padding(.horizontal, DS.Space.s12)
     }
 
     @ViewBuilder
@@ -1398,6 +1438,10 @@ public struct ChatView: View {
             }
             return .handled
         })
+        .environment(\.pauseChatFollow, {
+            guard activeSessionId == targetId else { return }
+            pauseChatFollow()
+        })
         .environment(\.requestedChatHeading, pendingHeadingTarget)
         .onPreferenceChange(DSRenderedHeadingPreference.self) { rendered in
             guard let rendered, rendered == pendingHeadingTarget, activeSessionId == targetId else { return }
@@ -1408,7 +1452,11 @@ public struct ChatView: View {
             GeometryReader { viewport in
                 Color.clear
                     .onAppear { updateChatViewport(viewport.size, session: targetId) }
-                    .onChange(of: viewport.size) { updateChatViewport($0, session: targetId) }
+                    .onChange(of: viewport.size) { size in
+                        guard activeSessionId == targetId else { return }
+                        updateChatViewport(size, session: targetId)
+                        if followsLiveOutput { requestTailScroll(using: proxy) }
+                    }
             }
         }
         .environment(\.chatParagraphReader, ChatParagraphReader(
@@ -1429,6 +1477,10 @@ public struct ChatView: View {
                 bottomDistance = next
             default:
                 bottomDistance = value
+            }
+            // A delta can arrive while geometry still describes the previous pinned frame.
+            if followsLiveOutput, let value, value > 4, !scrollPosition.isUserInteracting {
+                requestTailScroll(using: proxy, streaming: true)
             }
         }
         .onPreferenceChange(ChatVisibleMessage.self) { candidate in
@@ -1462,10 +1514,18 @@ public struct ChatView: View {
                     pendingFollowResume?.cancel()
                     pendingFollowResume = Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 210_000_000)
+                        // Fast flings often reach the bottom well after the gesture ends.
+                        for _ in 0..<24 {
+                            guard !Task.isCancelled, activeSessionId == session else { return }
+                            if !scrollPosition.isUserInteracting { break }
+                            try? await Task.sleep(nanoseconds: 80_000_000)
+                        }
                         guard !Task.isCancelled, activeSessionId == session, !isLocked,
-                              !showsTrajectory,
+                              !showsTrajectory, !scrollPosition.isUserInteracting,
                               !restoringReaderPosition, let distance = bottomDistance, distance < 36 else { return }
                         followsLiveOutput = true
+                        newProgressWhileReading = false
+                        requestTailScroll(using: proxy, streaming: true)
                     }
                 }
                 .onChanged { value in
@@ -2529,9 +2589,7 @@ public struct ChatView: View {
         let readerSession = activeSessionId
         let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
-            let groupsThoughtAndReply = slices.contains { $0.kind == .thinking }
-                && slices.contains { $0.kind == .text }
-            VStack(alignment: .leading, spacing: DS.Space.xxs) {
+            VStack(alignment: .leading, spacing: 12) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
@@ -2552,24 +2610,10 @@ public struct ChatView: View {
                         if !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             ChatTimelineRail(number: stepNumbers[part.id]) {
                                 DSMarkdownText(visible, headingMessageID: part.id).equatable()
-                                    .padding(.horizontal, DS.Space.sm)
                             }
                             .id(part.id)
                         }
                     }
-                }
-            }
-            .padding(.vertical, groupsThoughtAndReply ? DS.Space.xs : 0)
-            .background {
-                if groupsThoughtAndReply {
-                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .fill(DS.Color.surface.opacity(0.34))
-                }
-            }
-            .overlay {
-                if groupsThoughtAndReply {
-                    RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                        .strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline)
                 }
             }
         } else if isUser {
@@ -2581,7 +2625,6 @@ public struct ChatView: View {
                 DSMarkdownText(DSChatControlText.assistantDisplay(message.content),
                                headingMessageID: message.id)
                     .equatable()
-                    .padding(.horizontal, DS.Space.sm)
             }
         }
     }
