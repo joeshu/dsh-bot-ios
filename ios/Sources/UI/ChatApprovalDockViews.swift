@@ -562,7 +562,7 @@ struct BottomApprovalDockView: View {
                 if isCodeLike {
                     HStack {
                         Text(approval.tool.lowercased() == "terminal_exec"
-                             ? "终端命令需逐条批准（免打扰不会跳过）"
+                             ? "Linux 终端命令 · 请核对下方完整指令"
                              : "隔离 Python Worker 执行 · 请核对源码")
                             .dsFont(.captionRegular)
                             .foregroundStyle(DS.Color.inkSecondary)

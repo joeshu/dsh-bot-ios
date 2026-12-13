@@ -1,6 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { iosHost } from './index.mjs'
 import { getOptionalService, isPrivateSession, resolveSessionBridgeContext } from './turn-context.mjs'
+import { assessVirtualTerminalSafety } from './virtual-terminal-policy.mjs'
 
 const MAX_COMMAND_CHARS = 8_000
 const MAX_OUTPUT_BYTES = 131_072
@@ -160,23 +161,30 @@ export function mountIOSTerminalJobTool(ctx) {
         ? Object.fromEntries(Object.entries(args.env).map(([k, v]) => [String(k), String(v ?? '')]))
         : undefined
 
-      const approvalService = getOptionalService(ctx, 'approval')
-      if (!approvalService || typeof approvalService.request !== 'function') {
-        throw new Error('Terminal background job approval service is unavailable.')
+      const safety = assessVirtualTerminalSafety(args.command)
+      if (safety.blocked) {
+        throw new Error(`[safety-net:${safety.ruleId}] ${safety.reason}`)
       }
-      const outcome = await approvalService.request({
-        agent: exec.agent,
-        toolName: 'terminal_job_start',
-        callId: exec.callId,
-        reason: `Start background Alpine Linux shell job (${timeoutSeconds}s timeout): ${label}\n${args.command}`,
-        displayReason: {
-          zh: `允许启动 Alpine Linux 后台终端任务（超时 ${timeoutSeconds} 秒）？\n用途：${label}\n命令：\n${args.command}`,
-          en: `Start background Alpine Linux shell job (timeout ${timeoutSeconds}s)?\nPurpose: ${label}\nCommand:\n${args.command}`,
-        },
-        signal: exec.signal,
-      })
-      if (outcome !== 'allowed-once' && outcome !== 'allowed-session') {
-        throw new Error('Terminal background job was not approved.')
+      const approvalService = getOptionalService(ctx, 'approval')
+      const needsApproval = bridgeCtx?.permissionMode !== 'autoReview'
+      if (needsApproval) {
+        if (!approvalService || typeof approvalService.request !== 'function') {
+          throw new Error('Terminal background job approval service is unavailable.')
+        }
+        const outcome = await approvalService.request({
+          agent: exec.agent,
+          toolName: 'terminal_job_start',
+          callId: exec.callId,
+          reason: `Start background Alpine Linux shell job (${timeoutSeconds}s timeout): ${label}\n${args.command}`,
+          displayReason: {
+            zh: `允许启动 Alpine Linux 后台终端任务（超时 ${timeoutSeconds} 秒）？\n用途：${label}\n命令：\n${args.command}`,
+            en: `Start background Alpine Linux shell job (timeout ${timeoutSeconds}s)?\nPurpose: ${label}\nCommand:\n${args.command}`,
+          },
+          signal: exec.signal,
+        })
+        if (outcome !== 'allowed-once' && outcome !== 'allowed-session') {
+          throw new Error('Terminal background job was not approved.')
+        }
       }
       exec.signal?.throwIfAborted?.()
 

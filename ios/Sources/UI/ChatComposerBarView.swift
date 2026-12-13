@@ -92,7 +92,7 @@ extension ChatView {
 
     func attachClipboardText() {
         #if canImport(UIKit)
-        guard !liveBot.isPrivate, !host.isSessionStreaming(activeSessionId) else { return }
+        guard !liveBot.isPrivate, !historyChangeInFlight.contains(activeSessionId) else { return }
         let text = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !text.isEmpty else { actionStatus = "剪贴板里没有可附加的文字。"; return }
         guard text.utf8.prefix(262_145).count <= 262_144 else {
@@ -451,13 +451,18 @@ extension ChatView {
                             } label: {
                                 HStack(spacing: 4) {
                                     Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 13, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                     if !dynamicType.isAccessibilitySize {
                                         Text("排队发送").dsFont(.microBadge).lineLimit(1)
                                     }
                                 }
                                 .foregroundStyle(DS.Color.accent)
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 28)
+                                .background(DS.Color.accent.opacity(0.11), in: Capsule())
+                                .overlay {
+                                    Capsule().strokeBorder(DS.Color.accent.opacity(0.28), lineWidth: DS.Border.hairline)
+                                }
                                 .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                                 .contentShape(Rectangle())
                             }
@@ -490,7 +495,12 @@ extension ChatView {
                                         }
                                     }
                                     .foregroundStyle(DS.Color.statusWarning)
-                                    .padding(.horizontal, 7)
+                                    .padding(.horizontal, 8)
+                                    .frame(minHeight: 28)
+                                    .background(DS.Color.statusWarning.opacity(0.12), in: Capsule())
+                                    .overlay {
+                                        Capsule().strokeBorder(DS.Color.statusWarning.opacity(0.30), lineWidth: DS.Border.hairline)
+                                    }
                                     .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                                 }
@@ -746,7 +756,7 @@ extension ChatView {
 
     func presentAttachmentPicker() {
         #if canImport(UIKit)
-        guard !isLocked, !liveBot.isPrivate, !host.isSessionStreaming(activeSessionId) else { return }
+        guard !isLocked, !liveBot.isPrivate, !historyChangeInFlight.contains(activeSessionId) else { return }
         composerFocused = false
         let sessionId = activeSessionId
         let generation = composerGeneration

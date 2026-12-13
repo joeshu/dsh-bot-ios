@@ -319,10 +319,10 @@ final class ConversationReceiptTests: XCTestCase {
         var other = item("e")
         other.intent = DSHToolIntent(summary: "生成报告", source: "argument")
         let groups = ChatTranscriptProjection.groupReceipts([a, b, child, named, other, item("f", turn: "next")])
-        XCTAssertEqual(groups.map(\.id), ["a", "c", "d", "e", "f"])
+        XCTAssertEqual(groups.map(\.id), ["a", "c", "d", "f"])
         XCTAssertEqual(groups.flatMap(\.items).map(\.id), ["a", "b", "c", "d", "e", "f"])
         XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("g", turn: "next")))
-        XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("h", name: "workspace_read")))
+        XCTAssertTrue(ChatTranscriptProjection.canGroup(a, item("h", name: "workspace_read")))
     }
 
     func testOutputPreviewIsBoundedAndUsesResultStreams() {

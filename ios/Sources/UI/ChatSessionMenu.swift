@@ -22,6 +22,7 @@ enum ChatSessionMenu {
         let planEnabled: Bool
         let canPickPhotos: Bool
         let canUseClipboard: Bool
+        var isStreaming: Bool = false
     }
 
     struct Entry: Identifiable, Equatable {
@@ -155,6 +156,7 @@ enum ChatSessionMenu {
         if action == .attachPhoto && !context.canPickPhotos { return nil }
         if action == .attachClipboard && !context.canUseClipboard { return nil }
 
+        let historyOrStreamBusy = context.sessionBusy || context.isStreaming
         let spec: (String, String, String?, String?, Bool)
         switch action {
         case .search: spec = ("查找本话题", "magnifyingglass", "公开话题检索完整历史；私密话题仅查已加载记录", nil,
@@ -175,7 +177,7 @@ enum ChatSessionMenu {
         case .workbench: spec = ("DSH 工作台", "macwindow.on.rectangle", nil, nil, true)
         case .plugins: spec = ("插件管理", "puzzlepiece.extension", nil, nil, true)
         case .schedules: spec = ("定时任务", "clock", nil, "/schedule", true)
-        case .rules: spec = ("工作区规则", "doc.badge.gearshape", "查看或编辑 AGENTS.md", "/rules", !context.sessionBusy)
+        case .rules: spec = ("工作区规则", "doc.badge.gearshape", "查看或编辑 AGENTS.md", "/rules", !historyOrStreamBusy)
         case .skills: spec = ("本地技能", "sparkles", "浏览本地技能", "/skills", !context.sessionBusy && !context.hasDraft)
         case .goal: spec = (context.isGroup ? "群目标与待办" : "撰写目标",
                             "target", context.isGroup ? nil : "填入目标提示，不会自动发送",
@@ -184,10 +186,10 @@ enum ChatSessionMenu {
         case .editBot: spec = ("Bot 默认设置", "slider.horizontal.3", "修改智能体默认配置", nil, !context.botBusy)
         case .diagnostics: spec = ("会话诊断", "waveform.path.ecg", nil, nil, true)
         case .statistics: spec = ("会话统计", "chart.bar.xaxis", "查看已加载记录和实际用量", "/stats", true)
-        case .compact: spec = ("压缩上下文", "arrow.down.right.and.arrow.up.left", "压缩模型上下文，不清空历史", "/compact", !context.sessionBusy && context.hasHistory)
-        case .export: spec = ("导出 Markdown", "square.and.arrow.up", context.isPrivate ? "导出前需再次确认" : "导出当前话题", "/export", !context.sessionBusy && context.hasHistory)
-        case .rewind: spec = ("撤回上一轮", "arrow.uturn.backward", "确认后截断上一轮并回填原问题", "/rewind", !context.sessionBusy && context.hasUserTurn && !context.hasDraft)
-        case .clear: spec = ("清空当前话题", "trash", "需再次确认，其他话题不受影响", "/clear", !context.sessionBusy && context.hasHistory)
+        case .compact: spec = ("压缩上下文", "arrow.down.right.and.arrow.up.left", "压缩模型上下文，不清空历史", "/compact", !historyOrStreamBusy && context.hasHistory)
+        case .export: spec = ("导出 Markdown", "square.and.arrow.up", context.isPrivate ? "导出前需再次确认" : "导出当前话题", "/export", !historyOrStreamBusy && context.hasHistory)
+        case .rewind: spec = ("撤回上一轮", "arrow.uturn.backward", "确认后截断上一轮并回填原问题", "/rewind", !historyOrStreamBusy && context.hasUserTurn && !context.hasDraft)
+        case .clear: spec = ("清空当前话题", "trash", "需再次确认，其他话题不受影响", "/clear", !historyOrStreamBusy && context.hasHistory)
         case .lock: spec = ("锁定私密会话", "lock", nil, nil, true)
         case .attachFile: spec = ("添加文件", "paperclip", "选择本地文件作为附件", "/file", !context.sessionBusy)
         case .attachPhoto: spec = ("添加照片", "photo", nil, nil, !context.sessionBusy)
@@ -207,7 +209,7 @@ enum ChatSessionMenu {
         let reason: String?
         if spec.4 { reason = nil }
         else if action == .editBot && context.botBusy { reason = "此 Bot 仍有话题运行，请等待结束" }
-        else if context.sessionBusy { reason = "当前话题正在运行或处理历史变更" }
+        else if historyOrStreamBusy { reason = "当前话题正在运行或处理历史变更" }
         else if context.hasDraft && [.skills, .summarize, .rewind, .showCommands, .goal, .reviewTemplate, .fixTemplate, .explainTemplate].contains(action) { reason = "请先发送或清空当前草稿" }
         else { reason = "当前话题尚无此操作所需的记录" }
         return Entry(action: action, title: spec.0, icon: spec.1, subtitle: spec.2,

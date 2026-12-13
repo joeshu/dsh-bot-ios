@@ -376,6 +376,8 @@ public struct ChatView: View {
             if phase == .background && liveBot.isPrivate { lockPrivateConversation() }
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(ChatSurface.canvas.opacity(0.96), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if !isLocked {
@@ -509,11 +511,12 @@ public struct ChatView: View {
         let canUseClipboard = false
         #endif
         return .init(isPrivate: liveBot.isPrivate, isGroup: liveBot.isGroup,
-                     sessionBusy: host.isSessionStreaming(activeSessionId) || historyChangeInFlight.contains(activeSessionId),
+                     sessionBusy: historyChangeInFlight.contains(activeSessionId),
                      botBusy: host.isBotStreaming(liveBot.id),
                      hasHistory: !sessionMessages.isEmpty, hasUserTurn: sessionMessages.contains { $0.role == "user" },
                      hasDraft: hasDraft, planEnabled: isPlanMode, canPickPhotos: canPickPhotos,
-                     canUseClipboard: canUseClipboard)
+                     canUseClipboard: canUseClipboard,
+                     isStreaming: host.isSessionStreaming(activeSessionId))
     }
 
     #if canImport(PhotosUI)
@@ -1084,7 +1087,11 @@ public struct ChatView: View {
                                 toolchainHint(suggestion)
                             } else if !isLocked, !composerFocused, topPill != .locating,
                                let owner = timeline.replyChrome.latestUserID,
-                               timeline.navigation.records.count >= 4 || timeline.navigation.failureCount > 0,
+                               !timeline.navigation.records.isEmpty,
+                               (selectedTimelineStepID?.hasPrefix("tool-") == true
+                                   || (!host.isSessionStreaming(activeSessionId)
+                                       && timeline.navigation.failureCount > 0
+                                       && ChatTurnToolSummary.laterSuccessfulCall(in: timeline.navigation.records) == nil)),
                                hiddenToolNavigation != activeSessionId + ":" + owner {
                                 toolRecordNavigator(owner: owner, timeline: timeline, proxy: proxy)
                             }
@@ -1205,10 +1212,9 @@ public struct ChatView: View {
         let records = navigation.records
         let index = selected.flatMap { navigation.positions[$0] } ?? (records.count - 1)
         let item = records[index]
-        let failures = navigation.failureCount
         let nextFailure = navigation.nextFailure[index]
         let blocked = navigation.blocked.contains(index)
-        let prefix = blocked ? "未执行 · " : (failures > 0 ? "\(failures) 项失败 · " : "")
+        let prefix = blocked ? "未执行 · " : (item.phase == "failed" ? "失败 · " : "")
         return ChatTimelineNavigator(
             position: index + 1, count: records.count,
             title: prefix + ToolIntentPresenter.present(item).title,
@@ -1831,7 +1837,7 @@ public struct ChatView: View {
                     .id(msg.id)
                 if msg.role == "user", let receipts = toolReceipts[msg.id], !receipts.isEmpty {
                     ChatAssistantIdentity(name: liveBot.name, timestamp: receipts.first?.startedAt ?? receipts.first?.timestamp)
-                    ChatTurnToolSummary(receipts: receipts) { activity in
+                    ChatTurnToolSummary(receipts: receipts, isStreaming: host.isSessionStreaming(ownerSession)) { activity in
                         guard activeSessionId == ownerSession, !isLocked else { return }
                         if let target = timeline.rows.first(where: { row in
                             switch row {
@@ -1865,6 +1871,7 @@ public struct ChatView: View {
                             approval: timeline.approvalSummariesByToolID[activity.id],
                             sessionID: ownerSession,
                             isCurrentTurn: true,
+                            autoExpandFailure: !host.isSessionStreaming(ownerSession) && timeline.steps.last?.toolID == activity.id,
                             onOpen: {
                                 guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                                 activeSheet = .history(.tool(activity))
@@ -1945,8 +1952,14 @@ public struct ChatView: View {
                     }
                 },
                 onSelectToSteer: { snippet in
-                    presentChatText(.quote, text: snippet, sessionID: ownerSession,
-                                    generation: quoteComposerGeneration)
+                    guard activeSessionId == ownerSession,
+                          composerGeneration == quoteComposerGeneration,
+                          !isLocked else { return }
+                    let clean = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else { return }
+                    let quoteLine = "> \(clean)\n"
+                    input = input.isEmpty ? quoteLine : input + "\n\n" + quoteLine
+                    composerFocused = true
                 },
                 onSelectGeneratedText: { snapshot in
                     presentChatText(.generatedText, text: snapshot, sessionID: ownerSession,
@@ -2120,8 +2133,11 @@ public struct ChatView: View {
             let previous = host.interruptedRecoveryMessage(for: sessionId) ?? sessionMessages.last
             let streamErr = host.streamErrorsBySession[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
             if let task = host.interruptedTask(for: sessionId) {
-                let detail = [streamErr, "原任务：" + String(task.goal.prefix(500)),
-                              "继续时将核对历史工具回执，敏感操作需审批。"].compactMap { $0 }.joined(separator: "\n")
+                let resumePolicy = liveBot.permissionMode == "autoReview"
+                    ? "继续时将自动放行常规操作，并核对历史回执防重放。"
+                    : "继续时将核对历史工具回执，敏感操作需审批。"
+                let detail = [streamErr, "原任务：" + String(task.goal.prefix(500)), resumePolicy]
+                    .compactMap { $0 }.joined(separator: "\n")
                 flowStatusRow(task.cause.rawValue + " · 已保留进度", icon: "exclamationmark.triangle",
                               tint: DS.Color.statusWarning, detail: detail,
                               title: submittingSessionIDs.contains(sessionId) ? nil : "继续任务",
@@ -2633,7 +2649,7 @@ public struct ChatView: View {
         let readerSession = activeSessionId
         let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {

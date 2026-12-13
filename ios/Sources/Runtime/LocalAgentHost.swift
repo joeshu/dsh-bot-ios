@@ -7111,7 +7111,7 @@ public final class LocalAgentHost: ObservableObject {
             || lowerTool.hasPrefix("redteam_") || lowerTool.hasPrefix("browser_")
 
         let approval = PendingApproval(id: id, sessionId: sessionId, turnId: turnId, tool: tool, summary: summary, isDSH: params["source"] as? String == "dsh", permissionMode: botMode,
-                                       requiresExplicitApproval: params["requiresExplicitApproval"] as? Bool == true || ctx.restoringTask)
+                                       requiresExplicitApproval: params["requiresExplicitApproval"] as? Bool == true)
 
         // Evaluate automatic policies BEFORE mutating `pendingApprovals` or `streamState.phase`
         // so auto-approved / auto-blocked tool calls never flash an approval card on screen.
@@ -7135,7 +7135,7 @@ public final class LocalAgentHost: ObservableObject {
             return
         }
 
-        if autoReviewEnabled && localRead && botMode != "ask" && !ctx.restoringTask {
+        if autoReviewEnabled && localRead && botMode != "ask" {
             autoReviewLog.insert("[\(Date().formatted(date: .omitted, time: .shortened))] 只读自动审查放行：\(tool)", at: 0)
             if autoReviewLog.count > 40 { autoReviewLog = Array(autoReviewLog.prefix(40)) }
             Task { _ = await settleApproval(approval, approved: true) }
@@ -7177,8 +7177,7 @@ public final class LocalAgentHost: ObservableObject {
 
     private static func requiresExplicitApproval(_ approval: PendingApproval) -> Bool {
         let tool = approval.tool.lowercased()
-        return approval.requiresExplicitApproval || tool == "python_pkg" || tool == "node_job_start"
-            || (tool == "node_exec" && approval.summary.contains("开启联网 fetch"))
+        return approval.requiresExplicitApproval || tool == "python_pkg"
     }
 
     public func approveAndSwitchToAutoReview(id: String) async {

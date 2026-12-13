@@ -87,3 +87,38 @@ test('Task #6: composer left + button uses icon-only chrome without the 添加 t
   assert.match(bar, /Image\(systemName:\s*"plus"\)/)
   assert.match(bar, /\.accessibilityLabel\("添加附件或引用"\)/)
 })
+
+test('autoReview bypasses recovery, web_search, python_job_start, node_exec, and terminal_job_start while keeping python_pkg explicit', () => {
+  const entry = read('kernel/runtime/dsh-ios-entry.mjs')
+  const approval = read('kernel/runtime/ios-host-package/approval.mjs')
+  const pyJobs = read('kernel/runtime/ios-host-package/ios-python-jobs.mjs')
+  const nodeTool = read('kernel/runtime/ios-host-package/ios-node-tool.mjs')
+  const termJobs = read('kernel/runtime/ios-host-package/ios-terminal-jobs.mjs')
+  const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
+
+  assert.doesNotMatch(entry, /恢复操作参数过长，请拆分后逐项审批/)
+  assert.match(entry, /native\?\.permissionMode !== 'autoReview'/)
+  assert.match(entry, /\['ask', 'autoReview', 'readOnly'\]\.includes\(params\.permissionMode\)/)
+  assert.match(approval, /if \(active\.permissionMode === 'autoReview'\)\s*\{\s*return \{ kind: 'allow' \}\s*\}/)
+  assert.match(approval, /requiresExplicitApproval: toolName === 'python_pkg'/)
+  assert.match(pyJobs, /bridgeCtx\?\.permissionMode !== 'autoReview'/)
+  assert.match(nodeTool, /bridgeCtx\?\.permissionMode !== 'autoReview'/)
+  assert.match(termJobs, /assessVirtualTerminalSafety/)
+  assert.match(termJobs, /bridgeCtx\?\.permissionMode !== 'autoReview'/)
+  assert.doesNotMatch(host, /requiresExplicitApproval \|\| ctx\.restoringTask/)
+  assert.doesNotMatch(host, /let trustBypass = botMode == "autoReview" && !ctx\.restoringTask/)
+})
+
+test('streaming UI hides duplicate connecting status row, quotes inline into composer, and styles inline code', () => {
+  const streaming = read('ios/Sources/UI/ChatStreamingViews.swift')
+  const chat = read('ios/Sources/UI/ChatView.swift')
+  const design = read('ios/Sources/UI/DesignSystem.swift')
+  const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift')
+
+  assert.match(streaming, /\.preparingTool where runningReceiptIsVisible,\s*\.connecting where runningReceiptIsVisible:/)
+  assert.match(chat, /onSelectToSteer:\s*\{[\s\S]*?composerFocused = true/)
+  assert.match(chat, /\.toolbarBackground\(ChatSurface\.canvas\.opacity\(0\.96\), for: \.navigationBar\)/)
+  assert.match(design, /static func styleInlineMarkdown\(/)
+  assert.match(timeline, /maxWidth: expanded \? \.infinity : nil/)
+})
+
