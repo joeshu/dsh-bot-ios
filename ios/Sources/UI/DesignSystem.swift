@@ -615,7 +615,7 @@ extension EnvironmentValues {
 }
 
 private struct ReportTableCell: ViewModifier {
-    @ScaledMetric(relativeTo: .body) private var width: CGFloat
+    @ScaledMetric private var width: CGFloat
     let compact: Bool
 
     init(width: CGFloat, compact: Bool) {
