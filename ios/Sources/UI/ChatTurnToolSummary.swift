@@ -45,12 +45,12 @@ struct ChatTurnToolSummary: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: DS.Space.xs) {
                     summaryButton(duration: duration, cancelled: cancelled, unknown: unknown)
-                    failureButton(failed)
+                    failureButton(failed, hasLaterSuccess: Self.laterSuccessfulCall(in: ordered) != nil)
                     notExecutedButton(notExecuted)
                 }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 0) {
                     summaryButton(duration: duration, cancelled: cancelled, unknown: unknown)
-                    failureButton(failed)
+                    failureButton(failed, hasLaterSuccess: Self.laterSuccessfulCall(in: ordered) != nil)
                     notExecutedButton(notExecuted)
                 }
             }
@@ -109,10 +109,11 @@ struct ChatTurnToolSummary: View {
     }
 
     @ViewBuilder
-    private func failureButton(_ failed: [DSHToolActivity]) -> some View {
+    private func failureButton(_ failed: [DSHToolActivity], hasLaterSuccess: Bool) -> some View {
         if let first = failed.first {
             Button { onLocate(first) } label: {
-                Label(isStreaming ? "\(failed.count) 项失败" : "\(failed.count) 项失败 · 复验需核实", systemImage: "exclamationmark.circle")
+                let text = (isStreaming || hasLaterSuccess) ? "\(failed.count) 项失败" : "\(failed.count) 项失败 · 需核实"
+                Label(text, systemImage: "exclamationmark.circle")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(DS.Color.statusDanger)
                     .frame(minWidth: DS.Space.minTap, minHeight: 30)

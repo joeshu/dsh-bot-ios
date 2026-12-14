@@ -130,6 +130,7 @@ public struct ChatView: View {
     @State var activeSectionTitle = ""
     @State var isPrivateUnlocked = false
     @State var historyError: String?
+    @State var loadingOlderHistory = false
     @Environment(\.accessibilityReduceMotion) var reduceScrollMotion
     @State var followsLiveOutput = true
     @State var transcriptProjection = ChatTranscriptProjection()
@@ -806,10 +807,14 @@ public struct ChatView: View {
         let targetId = activeSessionId
         historyError = nil
         if older { followsLiveOutput = false }
+        if older { loadingOlderHistory = true }
         let anchor = older ? (visibleReaderMessageID ?? sessionMessages.first?.id) : nil
         if older, anchor != nil { restoringReaderPosition = true }
         defer {
-            if older, activeSessionId == targetId { restoringReaderPosition = false }
+            if older, activeSessionId == targetId {
+                restoringReaderPosition = false
+                loadingOlderHistory = false
+            }
         }
         do {
             try await host.loadSessionHistory(targetId, older: older)
@@ -1722,7 +1727,7 @@ public struct ChatView: View {
                 )
                 .padding(.vertical, DS.Space.xs)
                 .transition(.opacity)
-            } else {
+            } else if loadingOlderHistory {
                 HStack {
                     Spacer()
                     HStack(spacing: DS.Space.xs) {
@@ -2118,7 +2123,7 @@ public struct ChatView: View {
             let retryReason = host.retryErrorReasons[sessionId]?.trimmingCharacters(in: .whitespacesAndNewlines)
             let retryPrompt: String = submitting ? "正在确认文字重试…"
                 : feedback == .unconfirmed ? "文字重试回执未到，可核对同一步"
-                : "模型请求中断；文字重试不会调用工具"
+                : "请求中断 · 文字重试不调用工具"
             flowStatusRow(
                 retryPrompt,
                 icon: "arrow.clockwise", tint: DS.Color.statusWarning,
@@ -2649,7 +2654,7 @@ public struct ChatView: View {
         let readerSession = activeSessionId
         let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {

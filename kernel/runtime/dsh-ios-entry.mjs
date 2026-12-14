@@ -4886,12 +4886,17 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
       events = chunk.events
       visibleMessages = eventMessages(events, sessionId)
     } else {
-      while (start > 0 && visibleMessages.length < minVisible && (end - start) < maxScan) {
-        const nextStart = Math.max(0, start - 50)
+      let visibleCount = 0
+      const visibleTypes = new Set(['user/message', 'assistant/message', 'assistant/attempt', 'system/notice'])
+      while (start > 0 && visibleCount < minVisible && (end - start) < maxScan) {
+        const batchSize = events.length === 0 ? 200 : Math.min(300, maxScan - (end - start))
+        const nextStart = Math.max(0, start - batchSize)
         const chunk = await handle.read(nextStart, start - nextStart)
-        events = [...chunk.events, ...events]
+        events = events.length === 0 ? chunk.events : [...chunk.events, ...events]
         start = nextStart
-        visibleMessages = [...eventMessages(chunk.events, sessionId), ...visibleMessages]
+        for (const ev of chunk.events) {
+          if (visibleTypes.has(ev.type)) visibleCount += 1
+        }
       }
     }
     // Reconstruct retried steps across chunk boundaries; a bounded look-ahead only

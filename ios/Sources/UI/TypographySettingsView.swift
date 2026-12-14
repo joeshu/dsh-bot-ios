@@ -128,7 +128,7 @@ public final class DSTypographySettings: ObservableObject {
     }
 
     public var toolCardFont: Font {
-        .system(size: scaledPointSize(toolCardSize, for: .subheadline), weight: .semibold, design: fontDesign.swiftUIDesign)
+        .system(size: scaledPointSize(toolCardSize, for: .subheadline), weight: .medium, design: fontDesign.swiftUIDesign)
     }
 
     // Keep the original 12 / 11.5 pt hierarchy at the default card and caption sizes.

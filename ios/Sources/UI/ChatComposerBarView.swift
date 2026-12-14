@@ -50,7 +50,7 @@ extension ChatView {
             .contentShape(Rectangle())
         }
         .buttonStyle(DSPressableButtonStyle())
-        .frame(maxWidth: iconOnly ? DS.Space.minTap : 120)
+        .frame(maxWidth: iconOnly ? DS.Space.minTap : (isPlanMode ? 104 : 116))
         .layoutPriority(1)
         .disabled(historyChangeInFlight.contains(activeSessionId))
         .accessibilityLabel("选择会话模型")
@@ -80,8 +80,8 @@ extension ChatView {
                 }
             }
             .foregroundStyle(DS.Color.inkSecondary)
-            .padding(.horizontal, 4)
-            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 34, minHeight: DS.Space.minTap)
             .contentShape(Rectangle())
         }
         .buttonStyle(DSPressableButtonStyle())
@@ -367,13 +367,13 @@ extension ChatView {
                                 } label: {
                                     HStack(spacing: 2) {
                                         Text("/").font(.system(size: 13, weight: .semibold, design: .rounded).monospaced())
-                                        if !dynamicType.isAccessibilitySize {
+                                        if !dynamicType.isAccessibilitySize && !isPlanMode {
                                             Text("命令").dsFont(.microBadge)
                                         }
                                     }
                                     .foregroundStyle(DS.Color.inkSecondary)
                                     .padding(.horizontal, 4)
-                                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                    .frame(minWidth: 32, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle())
@@ -397,14 +397,14 @@ extension ChatView {
                                         Image(systemName: isPlanMode ? "list.bullet.clipboard.fill" : "list.bullet.clipboard")
                                             .font(.system(size: 11, weight: .semibold))
                                         if isPlanMode && !dynamicType.isAccessibilitySize {
-                                            Text("计划").dsFont(.microBadge)
+                                            Text("计划").dsFont(.microBadge).lineLimit(1)
                                         }
                                     }
                                     .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
-                                    .padding(.horizontal, 6)
-                                    .frame(minHeight: 28)
+                                    .padding(.horizontal, isPlanMode ? 7 : 6)
+                                    .frame(minHeight: 26)
                                     .background(isPlanMode ? DS.Color.accent : .clear, in: Capsule())
-                                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                    .frame(minWidth: 34, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle())

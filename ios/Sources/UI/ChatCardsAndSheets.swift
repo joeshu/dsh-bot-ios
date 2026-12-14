@@ -162,6 +162,14 @@ extension EnvironmentValues {
 }
 
 struct ToolIntentExplanation: View {
+    private static let genericOperations: Set<String> = [
+        "运行 Python 脚本", "后台运行 Python 脚本", "运行 Node 脚本", "后台运行 Node 脚本",
+        "执行终端命令", "后台执行终端命令", "读取文件", "写入文件", "编辑文件"
+    ]
+    private static func isRedundantGenericOperation(_ op: String) -> Bool {
+        genericOperations.contains(op.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     @Environment(\.toolParentLocator) private var locateParent
     let activity: DSHToolActivity
     var precomputedIntent: ToolIntentPresenter.IntentPresentation? = nil
@@ -178,7 +186,7 @@ struct ToolIntentExplanation: View {
                         .padding(.vertical, 2)
                         .background(DS.Color.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                    if !cleanOp.isEmpty && cleanOp != intent.title {
+                    if !cleanOp.isEmpty && cleanOp != intent.title && !Self.isRedundantGenericOperation(cleanOp) {
                         Text(cleanOp)
                             .foregroundStyle(DS.Color.inkSecondary)
                             .lineLimit(2)
