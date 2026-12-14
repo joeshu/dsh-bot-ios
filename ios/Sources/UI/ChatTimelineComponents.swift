@@ -1852,39 +1852,7 @@ struct ChatProcessWorklogCard: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(group.rows) { inner in
-                            switch inner {
-                            case .message(let msg) where msg.role == "assistant" && !msg.reasoning.isEmpty:
-                                ChatThinkingDisclosure(
-                                    content: msg.reasoning,
-                                    presentationID: "worklog-\(msg.id)",
-                                    isComplete: true,
-                                    isCurrentTurn: false,
-                                    onOpenReader: onOpenThinking
-                                )
-                                .equatable()
-                            case .tool(let activity):
-                                ChatTimelineCompactTool(
-                                    activity: activity,
-                                    approval: approvalSummaries[activity.id],
-                                    onOpen: { onViewToolFull(activity) },
-                                    onOpenFile: onOpenFile.map { open in
-                                        { if let path = ToolIntentPresenter.present(activity).targetPath { open(path) } }
-                                    }
-                                )
-                                .equatable()
-                            case .toolBurst(let burst):
-                                DSHToolBurstCard(
-                                    activities: burst,
-                                    approvalSummaries: approvalSummaries,
-                                    onViewFull: onViewToolFull,
-                                    onOpenFile: onOpenFile,
-                                    focusedToolRowID: focusedToolRowID,
-                                    toolFocusRequest: toolFocusRequest
-                                )
-                                .equatable()
-                            default:
-                                EmptyView()
-                            }
+                            worklogRow(inner)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1902,6 +1870,48 @@ struct ChatProcessWorklogCard: View {
             if containsFocusedTool {
                 isExpanded = true
             }
+        }
+    }
+
+    @ViewBuilder
+    private func worklogRow(_ inner: ChatTranscriptRow) -> some View {
+        switch inner {
+        case .message(let msg) where msg.role == "assistant" && !msg.reasoning.isEmpty:
+            ChatThinkingDisclosure(
+                content: msg.reasoning,
+                presentationID: "worklog-\(msg.id)",
+                isComplete: true,
+                isCurrentTurn: false,
+                onOpenReader: onOpenThinking
+            )
+            .equatable()
+        case .tool(let activity):
+            let fileAction: (() -> Void)? = {
+                guard let open = onOpenFile,
+                      activity.phase == "completed",
+                      let path = activity.fileSummary ?? activity.actionSummary,
+                      !path.isEmpty else { return nil }
+                return { open(path) }
+            }()
+            ChatTimelineCompactTool(
+                activity: activity,
+                approval: approvalSummaries[activity.id],
+                onOpen: { onViewToolFull(activity) },
+                onOpenFile: fileAction
+            )
+            .equatable()
+        case .toolBurst(let burst):
+            DSHToolBurstCard(
+                activities: burst,
+                approvalSummaries: approvalSummaries,
+                onViewFull: onViewToolFull,
+                onOpenFile: onOpenFile,
+                focusedToolRowID: focusedToolRowID,
+                toolFocusRequest: toolFocusRequest
+            )
+            .equatable()
+        default:
+            EmptyView()
         }
     }
 }
