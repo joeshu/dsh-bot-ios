@@ -4898,6 +4898,23 @@ rpc.handle('session.history.page', async ({ sessionId, beforeSeq, aroundSeq } = 
           if (visibleTypes.has(ev.type)) visibleCount += 1
         }
       }
+      if (visibleCount > minVisible) {
+        let seen = 0
+        let cutIdx = 0
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          if (visibleTypes.has(events[i].type)) {
+            seen += 1
+            if (seen >= minVisible) {
+              cutIdx = i
+              break
+            }
+          }
+        }
+        if (cutIdx > 0) {
+          events = events.slice(cutIdx)
+          start = events[0].seq
+        }
+      }
     }
     // Reconstruct retried steps across chunk boundaries; a bounded look-ahead only
     // enriches this page, never adds newer rows or changes its cursor.
