@@ -585,6 +585,7 @@ public struct StreamingTurnRow: View, Equatable {
     let onStreamGrowth: () -> Void
 
     @State private var expandedStreamingWorklog: Bool = false
+    @State private var manualFoldInCurrentTurn: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -659,8 +660,17 @@ public struct StreamingTurnRow: View, Equatable {
         Self.splitStreamingWorklog(
             segments: liveStream.segments,
             activitiesByID: indexedActivities,
-            enabled: foldProcessDuringStreaming
+            enabled: foldProcessDuringStreaming || manualFoldInCurrentTurn
         )
+    }
+
+    private var manualFoldableStepCount: Int {
+        guard !foldProcessDuringStreaming && !manualFoldInCurrentTurn else { return 0 }
+        return Self.splitStreamingWorklog(
+            segments: liveStream.segments,
+            activitiesByID: indexedActivities,
+            enabled: true
+        ).folded.count
     }
 
     private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
@@ -885,6 +895,29 @@ public struct StreamingTurnRow: View, Equatable {
                         hasMultipleTextSegments: hasMultipleTextSegments,
                         focusedToolRowID: focusedToolRowID
                     )
+                } else if manualFoldableStepCount >= 4 {
+                    let foldable = manualFoldableStepCount
+                    Button {
+                        DSHaptics.impact(.soft)
+                        withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                            manualFoldInCurrentTurn = true
+                            expandedStreamingWorklog = false
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "rectangle.compress.vertical")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("收起已完成前序 \(foldable) 步")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, 9)
+                        .frame(minHeight: 24)
+                        .background(DS.Color.surface.opacity(0.65), in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.75), lineWidth: DS.Border.hairline))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起本轮已完成的 \(foldable) 步思考与工具")
                 }
                 ForEach(groupedTimelineSegments) { group in
                     timelineGroupView(group, activitiesByID: activitiesByID,
@@ -940,6 +973,10 @@ public struct StreamingTurnRow: View, Equatable {
         }
         .onChange(of: activeTurnActivityFingerprint) { _ in
             onStreamGrowth()
+        }
+        .onChange(of: liveStream.turnId) { _ in
+            manualFoldInCurrentTurn = false
+            expandedStreamingWorklog = false
         }
     }
 

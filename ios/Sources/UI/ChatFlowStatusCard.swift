@@ -56,15 +56,23 @@ struct ChatFlowStatusCard: View {
         .font(.footnote)
         .foregroundStyle(DS.Color.inkSecondary)
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
-        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                .strokeBorder(tint.opacity(0.16), lineWidth: DS.Border.hairline)
+        .background {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(tint.opacity(0.07))
+                )
         }
-        .padding(.horizontal, DS.Space.s12)
-        .padding(.vertical, DS.Space.xs)
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(tint.opacity(0.24), lineWidth: DS.Border.hairline)
+        }
+        .dsElevation(.card)
+        .padding(.horizontal, DS.Space.sm)
+        .padding(.bottom, 5)
         .sheet(isPresented: $showsDetail) {
             SelectableMessageTextSheet(content: detailSnapshot, reasoning: "")
         }

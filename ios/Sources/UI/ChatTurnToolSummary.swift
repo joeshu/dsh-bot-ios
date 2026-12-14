@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatTurnToolSummary: View {
     let receipts: [DSHToolActivity]
     var isStreaming: Bool = false
+    var supersededByWorklog: Bool = false
     let onLocate: (DSHToolActivity) -> Void
     @State private var expanded = false
     @State private var visibleCount = 8
@@ -32,7 +33,17 @@ struct ChatTurnToolSummary: View {
         }
     }
 
+    @ViewBuilder
     var body: some View {
+        if supersededByWorklog {
+            EmptyView()
+        } else {
+            summaryContent
+        }
+    }
+
+    @ViewBuilder
+    private var summaryContent: some View {
         let ordered = Self.orderedReceipts(receipts)
         let failed = Self.failedReceipts(ordered)
         let notExecuted = Self.notExecutedReceipts(ordered)

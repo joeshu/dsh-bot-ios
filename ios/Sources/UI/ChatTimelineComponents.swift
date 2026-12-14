@@ -153,7 +153,7 @@ struct ChatThinkingDisclosure: View, Equatable {
             if isHistoryExcerpt && contentCharacterCount == nil {
                 Text("预览")
             } else if resolvedCharacterCount > 0 {
-                Text((isComplete && !isHistoryExcerpt ? "" : "约 ") + ChatThinkingPresentation.inlineCount(resolvedCharacterCount))
+                Text((isComplete ? "" : "约 ") + ChatThinkingPresentation.inlineCount(resolvedCharacterCount))
             }
         }
         .conversationFont(.timing)
@@ -205,7 +205,7 @@ struct ChatThinkingDisclosure: View, Equatable {
             .accessibilityLabel(isComplete ? "思考已结束" : "正在思考")
             .accessibilityValue([expanded ? "已展开" : "已折叠",
                                  isHistoryExcerpt && contentCharacterCount == nil ? "预览" :
-                                    (isComplete && !isHistoryExcerpt ? "" : "约 ") + ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
+                                    (isComplete ? "" : "约 ") + ChatThinkingPresentation.exactCount(resolvedCharacterCount)]
                 .joined(separator: "，"))
             .accessibilityHint(expanded ? "双击收起思考预览" : "双击展开思考预览，可查看完整内容")
 
@@ -948,10 +948,10 @@ struct ChatTimelineProcessTool: View {
                 }
                 .foregroundStyle(DS.Color.inkSecondary)
                 .padding(.horizontal, DS.Space.xs)
-                .padding(.vertical, 5)
+                .padding(.vertical, 3.5)
                 .background(DS.Color.surface, in: Capsule())
                 .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                .frame(minHeight: 30)
+                .frame(minHeight: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -966,9 +966,9 @@ struct ChatTimelineProcessTool: View {
                 }
                 .foregroundStyle(DS.Color.accent)
                 .padding(.horizontal, DS.Space.xs)
-                .padding(.vertical, 5)
+                .padding(.vertical, 3.5)
                 .background(DS.Color.accentSoft, in: Capsule())
-                .frame(minHeight: 30)
+                .frame(minHeight: 26)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -982,9 +982,9 @@ struct ChatTimelineProcessTool: View {
             }
             .foregroundStyle(DS.Color.accent)
             .padding(.horizontal, DS.Space.xs)
-            .padding(.vertical, 5)
+            .padding(.vertical, 3.5)
             .background(DS.Color.accentSoft, in: Capsule())
-            .frame(minHeight: 30)
+            .frame(minHeight: 26)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1776,6 +1776,9 @@ struct ChatProcessWorklogCard: View {
         var parts: [String] = []
         if group.thinkingCount > 0 { parts.append("思考 \(group.thinkingCount)") }
         if group.toolCount > 0 { parts.append("工具 \(group.toolCount)") }
+        if group.totalDurationMs > 0 {
+            parts.append(ToolIntentPresenter.formatCompactDuration(ms: group.totalDurationMs))
+        }
         let base = parts.isEmpty ? "过程记录 \(group.rows.count) 步" : parts.joined(separator: " · ")
         if group.hasUnresolvedFailure {
             return "\(base) · \(group.failedCount) 项失败"
@@ -1842,6 +1845,40 @@ struct ChatProcessWorklogCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(summaryTitle)，\(effectiveExpanded ? "点按收起" : "点按展开查看明细")")
 
+            if !effectiveExpanded && !group.unresolvedFailedActivities.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(DS.Color.statusDanger.opacity(0.45))
+                        .frame(width: 1.5)
+                        .padding(.leading, 8)
+                        .padding(.vertical, 2)
+                        .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(group.unresolvedFailedActivities) { failedActivity in
+                            let fileAction: (() -> Void)? = {
+                                guard let open = onOpenFile,
+                                      let path = failedActivity.fileSummary ?? failedActivity.actionSummary,
+                                      !path.isEmpty else { return nil }
+                                return { open(path) }
+                            }()
+                            ChatTimelineProcessTool(
+                                activity: failedActivity,
+                                approval: approvalSummaries[failedActivity.id],
+                                sessionID: sessionID,
+                                isCurrentTurn: true,
+                                autoExpandFailure: true,
+                                onOpen: { onViewToolFull(failedActivity) },
+                                onOpenFile: fileAction
+                            )
+                            .equatable()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 2)
+            }
+
             if effectiveExpanded {
                 HStack(alignment: .top, spacing: 8) {
                     RoundedRectangle(cornerRadius: 1)
@@ -1862,7 +1899,7 @@ struct ChatProcessWorklogCard: View {
             }
         }
         .onAppear {
-            if containsFocusedTool || group.hasUnresolvedFailure {
+            if containsFocusedTool {
                 isExpanded = true
             }
         }

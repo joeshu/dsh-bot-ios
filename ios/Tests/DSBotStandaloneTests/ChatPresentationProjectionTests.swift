@@ -337,4 +337,34 @@ final class ChatPresentationProjectionTests: XCTestCase {
         )
     }
 
+    func testInterruptedTurnPreambleFoldsIntoWorklogWithDurationAndUnresolvedFailures() {
+        let user1 = ChatMessageItem(id: "u1", sessionId: "current", role: "user", content: "Run script", sequence: 1)
+        let t1 = ChatMessageItem(id: "th1", sessionId: "current", role: "assistant", content: "", reasoning: "先查目录", sequence: 2)
+        var tool1 = activity("exec1", turn: "u1")
+        tool1.callSequence = 3; tool1.sequence = 3; tool1.phase = "completed"; tool1.durationMs = 1200
+        let t2 = ChatMessageItem(id: "th2", sessionId: "current", role: "assistant", content: "", reasoning: "再执行补丁", sequence: 4)
+        var tool2 = activity("exec2", turn: "u1")
+        tool2.callSequence = 5; tool2.sequence = 5; tool2.phase = "failed"; tool2.durationMs = 800
+
+        // No final assistant answer (interrupted turn at EOF)
+        let snapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user1, t1, t2], tools: [tool1, tool2], active: nil),
+            cache: false
+        )
+        XCTAssertEqual(snapshot.rows.count, 2, "Expected user row plus single folded worklog for interrupted turn")
+        guard case .worklog(let group) = snapshot.rows[1] else {
+            return XCTFail("Expected interrupted preamble to fold into .worklog")
+        }
+        XCTAssertEqual(group.totalDurationMs, 2000)
+        XCTAssertTrue(group.hasUnresolvedFailure)
+        XCTAssertEqual(group.unresolvedFailedActivities.map(\.id), ["exec2"])
+        XCTAssertTrue(
+            ChatTranscriptProjection.singleWorklogCoversTurn(
+                userMessageID: "u1",
+                receipts: [tool1, tool2],
+                in: snapshot.rows
+            )
+        )
+    }
+
 }

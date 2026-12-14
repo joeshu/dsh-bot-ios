@@ -283,17 +283,51 @@ public struct UnifiedConversationsTabView: View {
         DSHaptics.notify(.success)
     }
 
+    private func liveStreamPreview(for sessionId: String) -> String? {
+        guard host.isSessionStreaming(sessionId) else { return nil }
+        let stream = host.liveStream(for: sessionId)
+        switch stream.phase {
+        case .thinking:
+            return "正在深度思考…"
+        case .preparingTool(let name, _), .toolRunning(let name):
+            let label = ToolIntentPresenter.localizedToolBadge(for: name).label
+            return "正在执行：\(label)…"
+        case .awaitingApproval:
+            return "等待审批确认…"
+        case .cancelling:
+            return "正在停止…"
+        case .connecting:
+            return "正在连接模型…"
+        case .generating:
+            let tail = stream.content
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty {
+                return String(tail.suffix(80))
+            }
+            return "正在生成回复…"
+        }
+    }
+
     private func previewText(for bot: BotProfile) -> String {
         if bot.isPrivate { return "私密会话 · 需要 Face ID / 密码解锁" }
         let activeAddr = threadStore.activeAddress(for: bot.id)
-        if host.isSessionStreaming(activeAddr.canonicalSessionId) || host.isBotStreaming(bot.id) {
+        if let live = liveStreamPreview(for: activeAddr.canonicalSessionId) {
+            return live
+        }
+        if host.isBotStreaming(bot.id) {
             return "正在生成回复…"
+        }
+        if let last = host.sessionPreview(for: activeAddr.canonicalSessionId)?
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !last.isEmpty {
+            return last
         }
         let role = bot.roleLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         if !role.isEmpty { return role }
-        if let last = host.sessionPreview(for: activeAddr.canonicalSessionId), !last.isEmpty {
-            return last
-        }
         return "通用智能体"
     }
 
@@ -726,32 +760,6 @@ public struct UnifiedConversationsTabView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Menu {
-                ForEach(ConversationFilter.visibleCases) { item in
-                    Button {
-                        selectFilter(item)
-                    } label: {
-                        if filter == item {
-                            Label(item.rawValue, systemImage: "checkmark")
-                        } else {
-                            Label(item.rawValue, systemImage: item.icon)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: DS.Space.s4) {
-                    Text(filter.rawValue)
-                        .dsFont(.navTitle)
-                        .foregroundStyle(DS.Color.inkPrimary)
-                    Image(systemName: "chevron.down")
-                        .dsFont(.navMeta)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                }
-            }
-            .accessibilityLabel("切换对话筛选视图")
-        }
-
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button {
                 DSHaptics.impact(.soft)
@@ -1257,18 +1265,27 @@ public struct UnifiedConversationsTabView: View {
         let isStreaming = host.isSessionStreaming(thread.sessionId)
         let avatarTint = DS.Style.botAvatarColor(bot)
         let headline = cleanConversationHeadline(for: thread, bot: bot)
+        let livePreview = isStreaming ? liveStreamPreview(for: thread.sessionId) : nil
         let preview = host.sessionPreview(for: thread.sessionId)?
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return HStack(spacing: DS.Space.s12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
-                    .fill(avatarTint.opacity(0.14))
-                    .frame(width: 38, height: 38)
-                Image(systemName: thread.isPinned ? "pin.fill" : (isStreaming ? "waveform" : "bubble.left.and.text.bubble.right.fill"))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(avatarTint)
+            ZStack(alignment: .bottomTrailing) {
+                DSBotAvatar(initials: bot.name, color: avatarTint, isPrivate: bot.isPrivate, size: 40)
+                if isStreaming {
+                    Circle()
+                        .fill(DS.Color.statusRunning)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(DS.Color.canvas, lineWidth: 2))
+                } else if thread.isPinned {
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 15, height: 15)
+                        .background(DS.Color.accent, in: Circle())
+                        .overlay(Circle().stroke(DS.Color.canvas, lineWidth: 1.5))
+                }
             }
             .accessibilityHidden(true)
 
@@ -1289,7 +1306,12 @@ public struct UnifiedConversationsTabView: View {
                             .foregroundStyle(DS.Color.inkTertiary)
                     }
                 }
-                if let preview, !preview.isEmpty {
+                if let livePreview, !livePreview.isEmpty {
+                    Text(livePreview)
+                        .dsFont(.captionRegular)
+                        .foregroundStyle(DS.Color.accent)
+                        .lineLimit(dynamicType.isAccessibilitySize ? 3 : 1)
+                } else if let preview, !preview.isEmpty {
                     Text(preview)
                         .dsFont(.captionRegular)
                         .foregroundStyle(DS.Color.inkSecondary)
@@ -1582,8 +1604,6 @@ public struct UnifiedConversationsTabView: View {
                             Text(threads.count > 1 ? "\(threads.count) 话题" : (activeTitle ?? "话题"))
                                 .dsFont(.navMeta)
                                 .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
                         }
                         .foregroundStyle(DS.Color.accent)
                         .padding(.horizontal, DS.Space.xs)

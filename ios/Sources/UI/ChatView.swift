@@ -115,6 +115,7 @@ public struct ChatView: View {
     @State var conversationWidth: CGFloat = 0
     // Shared with ChatView extensions split across UI source files.
     @Environment(\.horizontalSizeClass) var horizontalSize
+    @Environment(\.verticalSizeClass) var verticalSize
     @Environment(\.dynamicTypeSize) var dynamicType
     @State var trajectoryFullTool: DSHToolActivity?
     @State var selectedTimelineStepID: String?
@@ -161,6 +162,7 @@ public struct ChatView: View {
     @State var recentWorkspaceFilePaths: [String] = []
     @State var quickPaletteSkills: [ChatSessionQuickPalette.QuickSkillOption] = []
     @State var quickPaletteModels: [ChatSessionQuickPalette.QuickModelOption] = []
+    @State var dismissedBackgroundStreamingID: String? = nil
     @State var quickPaletteRecentActions: [ChatSessionAction] = ChatSessionQuickPalette.loadRecentActions()
     @StateObject var sessionReadModel = ChatSessionReadModel()
     struct ChatReference {
@@ -1060,21 +1062,60 @@ public struct ChatView: View {
             let jumpTitle = jumpToLatestTitle()
             ZStack(alignment: .top) {
                 VStack(spacing: 0) {
-                    if let activeId = host.activeStreamingSessionIds.first(where: { $0 != activeSessionId }),
+                    if let activeId = host.activeStreamingSessionIds.first(where: { $0 != activeSessionId && $0 != dismissedBackgroundStreamingID }),
                        let activeAddress = host.resolveAddress(activeId),
                        let activeBot = host.bot(for: activeAddress) {
+                        let sameBotThread = (!activeBot.isPrivate && activeBot.id == liveBot.id)
+                            ? threadStore.threads(for: liveBot.id).first(where: { $0.sessionId == activeId })
+                            : nil
+                        let threadSuffix = (!activeBot.isPrivate ? threadStore.threadTitle(for: activeAddress).map { " · \($0)" } : nil) ?? ""
                         HStack(spacing: 8) {
-                            ProgressView().scaleEffect(0.7)
-                            let threadSuffix = (!activeBot.isPrivate ? threadStore.threadTitle(for: activeAddress).map { " · \($0)" } : nil) ?? ""
-                            Text("「\(activeBot.isPrivate ? "私密会话" : activeBot.name)\(threadSuffix)」正在后台流式生成中（当前会话可并发发送）")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
+                            Button {
+                                DSHaptics.impact(.soft)
+                                if let targetThread = sameBotThread {
+                                    currentThreadId = targetThread.id
+                                    threadStore.selectThread(targetThread)
+                                } else {
+                                    activeSheet = .threads
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini).tint(DS.Color.accent)
+                                    Text("「\(activeBot.isPrivate ? "私密会话" : activeBot.name)\(threadSuffix)」后台生成中")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(DS.Color.inkPrimary)
+                                        .lineLimit(1)
+                                    if sameBotThread != nil {
+                                        Text("查看")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(DS.Color.accent)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                DSHaptics.impact(.soft)
+                                withAnimation(reduceScrollMotion ? nil : DS.Motion.micro) {
+                                    dismissedBackgroundStreamingID = activeId
+                                }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                                    .frame(width: 24, height: 24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("收起后台流式提示")
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(DS.Color.accent.opacity(0.08))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.22), lineWidth: DS.Border.hairline))
+                        .padding(.horizontal, DS.Space.s12)
+                        .padding(.vertical, 4)
                     }
                     if !liveBot.isPrivate, !browserController.currentURL.isEmpty,
                        browserController.needsHumanTakeover || browserController.isHumanControlling {
@@ -1923,6 +1964,7 @@ public struct ChatView: View {
             locateTimelineRow(entry.targetID, partID: entry.partID, using: proxy)
         }
         let toolReceipts = timeline.toolReceiptsByUserMessage
+        let firstRowID = timeline.rows.first?.id
         ForEach(timeline.rows) { row in
             if let dayLabel = timeline.dayDividerLabelsByRowID[row.id] {
                 HStack(spacing: DS.Space.xs) {
@@ -1947,6 +1989,7 @@ public struct ChatView: View {
                            showsReplyActions: timeline.replyChrome.footerIDs.contains(msg.id)
                                && !(host.isSessionStreaming(activeSessionId)
                                     && timeline.replyChrome.latestAssistantIDs.contains(msg.id)))
+                    .padding(.top, (msg.role == "user" && row.id != firstRowID && timeline.dayDividerLabelsByRowID[row.id] == nil) ? 10 : 0)
                     .background {
                         if msg.role != "assistant" || msg.content.isEmpty {
                             readerGeometry(id: msg.id)
@@ -1954,8 +1997,10 @@ public struct ChatView: View {
                     }
                     .id(msg.id)
                 if msg.role == "user", let receipts = toolReceipts[msg.id], !receipts.isEmpty {
+                    let worklogCoversTurn = !host.isSessionStreaming(ownerSession)
+                        && ChatTranscriptProjection.singleWorklogCoversTurn(userMessageID: msg.id, receipts: receipts, in: timeline.rows)
                     ChatAssistantIdentity(name: liveBot.name, timestamp: receipts.first?.startedAt ?? receipts.first?.timestamp)
-                    ChatTurnToolSummary(receipts: receipts, isStreaming: host.isSessionStreaming(ownerSession)) { activity in
+                    ChatTurnToolSummary(receipts: receipts, isStreaming: host.isSessionStreaming(ownerSession), supersededByWorklog: worklogCoversTurn) { activity in
                         guard activeSessionId == ownerSession, !isLocked else { return }
                         if let target = timeline.rows.first(where: { row in
                             switch row {

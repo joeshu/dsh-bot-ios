@@ -58,6 +58,8 @@ struct ChatWorklogGroup: Identifiable {
     let failedCount: Int
     let hasUnresolvedFailure: Bool
     let latestToolName: String?
+    let totalDurationMs: Int
+    let unresolvedFailedActivities: [DSHToolActivity]
 
     var activities: [DSHToolActivity] {
         rows.flatMap { row -> [DSHToolActivity] in
@@ -86,11 +88,14 @@ struct ChatWorklogGroup: Identifiable {
             }
         }
         let failedIndices = tools.indices.filter { tools[$0].phase == "failed" && !tools[$0].wasBlockedByTextOnlyRetry }
-        let unresolvedFailure: Bool
-        if let lastFailedIndex = failedIndices.last {
-            unresolvedFailure = !tools[(lastFailedIndex + 1)...].contains { $0.phase == "completed" }
-        } else {
-            unresolvedFailure = false
+        let lastSuccessIndex = tools.lastIndex { $0.phase == "completed" }
+        let unresolvedFailed: [DSHToolActivity] = failedIndices.compactMap { idx in
+            if let lastSuccessIndex, idx < lastSuccessIndex { return nil }
+            return tools[idx]
+        }
+        let unresolvedFailure = !unresolvedFailed.isEmpty
+        let totalDurationMs = tools.compactMap(\.durationMs).filter { $0 > 0 }.reduce(0) { sum, val in
+            sum + min(val, Int.max - sum)
         }
         let id = rows.first?.id ?? UUID().uuidString
         return Self(
@@ -100,7 +105,9 @@ struct ChatWorklogGroup: Identifiable {
             toolCount: tools.count,
             failedCount: failedIndices.count,
             hasUnresolvedFailure: unresolvedFailure,
-            latestToolName: tools.last?.toolName
+            latestToolName: tools.last?.toolName,
+            totalDurationMs: totalDurationMs,
+            unresolvedFailedActivities: Array(unresolvedFailed.suffix(2))
         )
     }
 
@@ -638,6 +645,16 @@ final class ChatTranscriptProjection {
             preamble.removeAll(keepingCapacity: true)
         }
 
+        func preambleHasRunningTool() -> Bool {
+            preamble.contains { row in
+                switch row {
+                case .tool(let activity): return activity.phase == "started"
+                case .toolBurst(let items): return items.contains { $0.phase == "started" }
+                default: return false
+                }
+            }
+        }
+
         for row in rows {
             if isPreambleProcessRow(row) {
                 preamble.append(row)
@@ -647,13 +664,36 @@ final class ChatTranscriptProjection {
                DSChatControlText.hasVisibleAssistantContent(item.content) {
                 flushPreamble(foldIfEligible: true)
                 result.append(row)
+            } else if case .message(let item) = row, item.role == "user" {
+                flushPreamble(foldIfEligible: !preambleHasRunningTool())
+                result.append(row)
             } else {
                 flushPreamble(foldIfEligible: false)
                 result.append(row)
             }
         }
-        flushPreamble(foldIfEligible: false)
+        flushPreamble(foldIfEligible: !preambleHasRunningTool())
         return result
+    }
+
+    /// Returns true when a single settled `.worklog` row in this user turn already accounts for
+    /// every tool receipt in `receipts`, allowing the redundant top `ChatTurnToolSummary` line to hide.
+    static func singleWorklogCoversTurn(userMessageID: String, receipts: [DSHToolActivity], in rows: [ChatTranscriptRow]) -> Bool {
+        guard !receipts.isEmpty,
+              let startIdx = rows.firstIndex(where: {
+                  if case .message(let msg) = $0 { return msg.id == userMessageID }
+                  return false
+              }) else { return false }
+        var worklogGroups: [ChatWorklogGroup] = []
+        for row in rows.dropFirst(startIdx + 1) {
+            if case .message(let msg) = row, msg.role == "user" { break }
+            if case .worklog(let group) = row {
+                worklogGroups.append(group)
+            }
+        }
+        guard worklogGroups.count == 1, let only = worklogGroups.first else { return false }
+        let coveredIDs = Set(only.activities.map(\.id))
+        return receipts.allSatisfy { coveredIDs.contains($0.id) }
     }
 
     static func canGroup(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {
