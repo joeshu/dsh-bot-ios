@@ -40,14 +40,14 @@ extension ChatView {
                 }
             }
             Button { dispatchSessionAction(.topics) } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     if isRunning && horizontalSize == .compact {
                         Circle()
                             .fill(DS.Color.statusRunning)
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                     }
-                    VStack(spacing: 2) {
+                    VStack(spacing: 1) {
                         Text(activeThread.isDefault ? liveBot.name : activeThread.title)
                             .font(DS.Font.navTitle)
                             .foregroundStyle(DS.Color.inkPrimary)
@@ -62,10 +62,14 @@ extension ChatView {
                         }
                     }
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(DS.Color.inkTertiary)
                         .accessibilityHidden(true)
                 }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
+                .background(DS.Color.surface.opacity(0.75), in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.7), lineWidth: DS.Border.hairline))
             }
             .buttonStyle(.plain)
             .frame(height: DS.Space.minTap)

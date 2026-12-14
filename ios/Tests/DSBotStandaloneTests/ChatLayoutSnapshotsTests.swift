@@ -195,7 +195,7 @@ final class ChatLayoutSnapshotsTests: XCTestCase {
         let controller = UIHostingController(rootView: root)
         let fit = controller.sizeThatFits(in: CGSize(width: 390, height: 10_000))
         XCTAssertTrue(fit.height.isFinite)
-        XCTAssertGreaterThanOrEqual(fit.height, 44, "Collapsed cards must remain easy to open")
+        XCTAssertGreaterThanOrEqual(fit.height, 24, "Collapsed compact tool burst must remain readable and tappable")
         XCTAssertLessThan(fit.height, 120, "A successful burst must leave space for the assistant's answer")
         XCTAssertLessThanOrEqual(fit.width, 391)
     }

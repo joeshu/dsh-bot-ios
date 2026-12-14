@@ -195,8 +195,8 @@ struct ChatThinkingDisclosure: View, Equatable {
                     disclosureChevron
                 }
                 .padding(.horizontal, expanded ? 10 : 9)
-                .padding(.vertical, expanded ? 4 : 3)
-                .frame(minHeight: expanded ? 32 : 26)
+                .padding(.vertical, expanded ? 4 : 2.5)
+                .frame(minHeight: expanded ? 32 : 24)
                 .background(expanded ? Color.clear : ChatSurface.thought,
                             in: RoundedRectangle(cornerRadius: expanded ? DS.Radius.sm : 10, style: .continuous))
                 .contentShape(Rectangle())
@@ -450,15 +450,16 @@ struct CompactToolReceiptLabel: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 3)
+        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            if hasFailure {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DS.Color.statusDanger.opacity(0.28), lineWidth: DS.Border.hairline)
-            }
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    hasFailure ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline.opacity(0.65),
+                    lineWidth: DS.Border.hairline
+                )
         }
-        .frame(minHeight: DS.Space.minTap)
+        .frame(minHeight: 26)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -558,7 +559,7 @@ struct ChatTimelineProcessTool: View {
                     if expanded {
                         expandedBody(intent: intent)
                             .padding(.horizontal, DS.Space.sm)
-                            .padding(.bottom, DS.Space.sm)
+                            .padding(.bottom, 6)
                             .transition(.opacity)
                     }
                 }
@@ -637,12 +638,12 @@ struct ChatTimelineProcessTool: View {
             } label: {
                 Group {
                     if horizontalSizeClass == .compact && !dynamicType.isAccessibilitySize, execState != .succeeded {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 2) {
                             intentTextAndPill(intent: intent)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack {
-                                Spacer(minLength: 0)
+                            HStack(spacing: 4) {
                                 trailingStatus(intent: intent)
+                                Spacer(minLength: 0)
                             }
                         }
                     } else if !dynamicType.isAccessibilitySize {
@@ -661,11 +662,11 @@ struct ChatTimelineProcessTool: View {
                     }
                 }
                 .frame(maxWidth: .infinity,
-                       minHeight: 34, alignment: .leading)
+                       minHeight: 32, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .frame(minHeight: 36)
+            .frame(minHeight: 34)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(intent.title)
             .accessibilityValue([intent.outcomeSummary, approval, expanded ? "已展开" : "已收起"].compactMap { $0 }.joined(separator: "，"))
@@ -784,7 +785,7 @@ struct ChatTimelineProcessTool: View {
             && trimmedResult.components(separatedBy: .newlines).count <= 4
         let isLongPayload = activity.result.utf8.count > 1_200 || activity.arguments.utf8.count > 1_200
 
-        VStack(alignment: .leading, spacing: DS.Space.xs) {
+        VStack(alignment: .leading, spacing: 6) {
             ToolIntentExplanation(activity: activity, precomputedIntent: intent)
             if isTextOnlyRetryRefusal {
                 Label("安全文字重试不会调用工具，本次操作未执行。需要执行时，请发送新消息并明确确认。",
@@ -847,7 +848,23 @@ struct ChatTimelineProcessTool: View {
                 microDiffView(diff)
             }
             if !activity.result.isEmpty && ChatOutputPreview.supports(activity.toolName) && !isInlineShortFailure {
-                DisclosureGroup(isExpanded: $showOutputTail) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        showOutputTail.toggle()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Label("终端预览 · 最近输出", systemImage: "terminal")
+                                .conversationFont(.metadata)
+                                .foregroundStyle(DS.Color.accent)
+                            Spacer(minLength: 0)
+                            Image(systemName: showOutputTail ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(DS.Color.inkTertiary)
+                        }
+                        .frame(minHeight: 26)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     if showOutputTail {
                         let tail = ChatOutputPreview.render(activity.result, complete: execState != .running, lineLimit: 6)
                         ScrollView(.horizontal, showsIndicators: true) {
@@ -857,30 +874,36 @@ struct ChatTimelineProcessTool: View {
                                 .foregroundStyle(Color.white)
                                 .fixedSize(horizontal: true, vertical: true)
                                 .textSelection(.enabled)
-                                .padding(10)
+                                .padding(8)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(red: 0.08, green: 0.10, blue: 0.14), in: RoundedRectangle(cornerRadius: DS.Radius.sm))
                     }
-                } label: {
-                    Label("终端预览 · 最近输出", systemImage: "terminal")
-                        .conversationFont(.metadata).frame(minHeight: 32)
                 }
             }
             if !activity.result.isEmpty && !isInlineShortFailure {
                 if execState == .failed {
-                    DisclosureGroup(isExpanded: $showRawResult) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button {
+                            showRawResult.toggle()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Label("错误详情", systemImage: "doc.text.magnifyingglass")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(DS.Color.inkSecondary)
+                                Spacer(minLength: 0)
+                                Image(systemName: showRawResult ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                            }
+                            .frame(minHeight: 26)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         if showRawResult {
                             payloadSection("原始结果", value: activity.result, limit: 1_200)
-                                .padding(.top, DS.Space.xs)
                         }
-                    } label: {
-                        Label("错误详情", systemImage: "doc.text.magnifyingglass")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .padding(.vertical, 3)
                     }
-                    .tint(DS.Color.inkTertiary)
                 } else if !ChatOutputPreview.supports(activity.toolName) {
                     payloadSection(execState == .running ? "已收到的输出" : "结果", value: activity.result, limit: 1_200)
                 }
@@ -902,7 +925,7 @@ struct ChatTimelineProcessTool: View {
                     expandedActionButtons(isLongPayload: isLongPayload)
                     Spacer(minLength: 0)
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: 26)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     expandedActionButtons(isLongPayload: isLongPayload)
@@ -1074,6 +1097,7 @@ extension ChatTimelineProcessTool: Equatable {
             && lhs.approval == rhs.approval
             && lhs.sessionID == rhs.sessionID
             && lhs.isCurrentTurn == rhs.isCurrentTurn
+            && lhs.autoExpandFailure == rhs.autoExpandFailure
             && (lhs.onOpenFile == nil) == (rhs.onOpenFile == nil)
     }
 }

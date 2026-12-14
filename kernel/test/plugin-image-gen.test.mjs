@@ -123,6 +123,6 @@ test('Plugin-Route-4: ImageGen.swift, ImageGenSettingsView.swift, and PluginPins
 
   // Candidate version lock for the current unsigned preview.
   const projectYml = fs.readFileSync(path.join(repoRoot, 'ios/project.yml'), 'utf8');
-  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.53"'));
-  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "107"'));
+  assert.ok(projectYml.includes('MARKETING_VERSION: "2.6.54"'));
+  assert.ok(projectYml.includes('CURRENT_PROJECT_VERSION: "108"'));
 });

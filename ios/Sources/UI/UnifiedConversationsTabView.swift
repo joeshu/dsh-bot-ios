@@ -1194,6 +1194,9 @@ public struct UnifiedConversationsTabView: View {
         return Group {
             if usesSplitView {
                 Button {
+                    if !bot.isPrivate {
+                        Task { try? await host.loadSessionHistory(thread.sessionId) }
+                    }
                     withAnimation(reduceMotion ? nil : DS.Motion.micro) {
                         splitSelectedBotId = bot.id
                         splitSelectedAddress = thread.address
@@ -1210,6 +1213,9 @@ public struct UnifiedConversationsTabView: View {
                     ChatView(bot: bot, host: host, initialAddress: thread.address)
                         .onAppear {
                             recordSelection(botId: bot.id, address: thread.address)
+                            if !bot.isPrivate {
+                                Task { try? await host.loadSessionHistory(thread.sessionId) }
+                            }
                         }
                 } label: {
                     recentTopicRowLabel(topic: topic, bot: bot, thread: thread, pending: pending, selected: false)

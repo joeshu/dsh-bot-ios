@@ -1170,14 +1170,36 @@ public final class LocalAgentHost: ObservableObject {
         return result
     }
 
-    public struct SessionBoundModelRoute: Sendable, Equatable {
+    public struct SessionBoundModelRoute: Sendable, Equatable, Codable {
         public let providerId: String
         public let model: String
         public let baseUrl: String
         public let models: [String]
     }
 
-    public var sessionBoundRoutes: [String: SessionBoundModelRoute] = [:]
+    private static let persistedSessionRoutesKey = "dsbot.sessionBoundRoutes.v1"
+
+    private static func loadPersistedSessionBoundRoutes() -> [String: SessionBoundModelRoute] {
+        guard let data = UserDefaults.standard.data(forKey: persistedSessionRoutesKey),
+              let decoded = try? JSONDecoder().decode([String: SessionBoundModelRoute].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func savePersistedSessionBoundRoutes(_ routes: [String: SessionBoundModelRoute]) {
+        if let data = try? JSONEncoder().encode(routes) {
+            UserDefaults.standard.set(data, forKey: persistedSessionRoutesKey)
+        }
+    }
+
+    @Published public var sessionBoundRoutes: [String: SessionBoundModelRoute] = LocalAgentHost.loadPersistedSessionBoundRoutes() {
+        didSet {
+            if oldValue != sessionBoundRoutes {
+                Self.savePersistedSessionBoundRoutes(sessionBoundRoutes)
+            }
+        }
+    }
 
     public func upsertLLMProvider(
         id: String,
@@ -1437,18 +1459,24 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func resolveSessionModelRoute(sessionId: String, requireExplicit: Bool = false) async -> (providerId: String, model: String, baseURL: String)? {
+        let canonicalId = resolveAddress(sessionId)?.canonicalSessionId ?? sessionId
         let generation = runtimeGeneration
-        guard let res = try? await channel?.request("providers.session.resolveRoute", params: ["sessionId": sessionId], timeoutSeconds: 8),
+        guard let res = try? await channel?.request("providers.session.resolveRoute", params: ["sessionId": canonicalId], timeoutSeconds: 8),
               generation == runtimeGeneration,
               let route = res["route"] as? [String: Any],
               !requireExplicit || route["isBound"] as? Bool == true,
               let pid = route["providerId"] as? String,
               let model = route["model"] as? String,
               let url = route["providerBaseURL"] as? String else { return nil }
-        if requireExplicit, sessionBoundRoutes[sessionId] == nil {
-            sessionBoundRoutes[sessionId] = SessionBoundModelRoute(
-                providerId: pid, model: model, baseUrl: url, models: [model]
-            )
+        if requireExplicit {
+            let existing = sessionBoundRoutes[canonicalId]
+            let models = existing?.providerId == pid && existing?.models.contains(model) == true
+                ? (existing?.models ?? [model])
+                : [model]
+            let updated = SessionBoundModelRoute(providerId: pid, model: model, baseUrl: url, models: models)
+            if existing != updated {
+                sessionBoundRoutes[canonicalId] = updated
+            }
         }
         return (pid, model, url)
     }
@@ -2725,13 +2753,12 @@ public final class LocalAgentHost: ObservableObject {
         guard state == .ready else { return }
         await refreshSessionSummaries()
         await refreshPluginState()
-        // Invalidate cached non-private non-streaming sessions so returning to any Bot reloads fresh SQLite truth.
+        // Mark cached non-private non-streaming sessions stale so returning reloads fresh SQLite truth without blanking the screen.
         let cachedIds = Array(loadedHistoryIDs)
         for cachedId in cachedIds {
             guard !isSessionStreaming(cachedId) else { continue }
             if let address = resolveAddress(cachedId), bot(for: address)?.isPrivate == true { continue }
             loadedHistoryIDs.remove(cachedId)
-            messagesBySession[cachedId] = nil
         }
         if let visibleId = visibleChatSessionId,
            let address = resolveAddress(visibleId),
@@ -4720,6 +4747,24 @@ public final class LocalAgentHost: ObservableObject {
             }
             persistedSessionActivityByID = activityByID
             persistedSessionPreviewByID = previewByID
+            let prefetchTargets = activityByID
+                .sorted { $0.value > $1.value }
+                .map(\.key)
+                .filter { sid in
+                    !loadedHistoryIDs.contains(sid)
+                        && historyLoads[sid] == nil
+                        && resolveAddress(sid).flatMap({ bot(for: $0)?.isPrivate }) != true
+                }
+                .prefix(4)
+            if !prefetchTargets.isEmpty {
+                let targets = Array(prefetchTargets)
+                Task(priority: .utility) { @MainActor [weak self] in
+                    for sid in targets {
+                        guard let self, self.runtimeGeneration == generation else { break }
+                        try? await self.loadSessionHistory(sid)
+                    }
+                }
+            }
             if let webListing = try? await rpc.request("web.sessions.list", timeoutSeconds: 15),
                generation == runtimeGeneration {
                 let rawWeb = webListing["sessions"] as? [[String: Any]] ?? []
@@ -4949,23 +4994,40 @@ public final class LocalAgentHost: ObservableObject {
     private func mergeHistoryPage(_ response: [String: Any], sessionId id: String) {
         let persisted = Self.decodeHistoryMessages(response, sessionId: id)
         let current = messagesBySession[id] ?? legacyMessagesBySession[id] ?? []
-        var known = Set(current.map(\.id))
-        var merged = current
-        for message in persisted where known.insert(message.id).inserted {
-            let trimmedNew = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let dupIndex = merged.firstIndex(where: { existing in
-                existing.sequence == nil
-                    && existing.role == message.role
-                    && existing.content.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedNew
-                    && abs(existing.timestamp.timeIntervalSince(message.timestamp)) <= 45
-            }) {
-                // Replace optimistic client-side placeholder with durable sequenced record
-                merged[dupIndex] = message
-            } else {
-                merged.append(message)
-            }
+        var positions: [String: Int] = Dictionary(minimumCapacity: current.count)
+        for (idx, msg) in current.enumerated() {
+            positions[msg.id] = idx
         }
-        messagesBySession[id] = Self.sortSessionMessages(merged)
+        var merged = current
+        let hasOptimistic = current.contains { $0.sequence == nil }
+        for message in persisted {
+            if let existingIndex = positions[message.id] {
+                if merged[existingIndex] != message {
+                    merged[existingIndex] = message
+                }
+                continue
+            }
+            if hasOptimistic {
+                let trimmedNew = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let dupIndex = merged.firstIndex(where: { existing in
+                    existing.sequence == nil
+                        && existing.role == message.role
+                        && existing.content.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedNew
+                        && abs(existing.timestamp.timeIntervalSince(message.timestamp)) <= 45
+                }) {
+                    // Replace optimistic client-side placeholder with durable sequenced record
+                    merged[dupIndex] = message
+                    positions[message.id] = dupIndex
+                    continue
+                }
+            }
+            positions[message.id] = merged.count
+            merged.append(message)
+        }
+        let sorted = Self.sortSessionMessages(merged)
+        if messagesBySession[id] != sorted {
+            messagesBySession[id] = sorted
+        }
         mergePersistedArtifacts(response, sessionId: id)
         historyCursors[id] = response["hasMore"] as? Bool == true ? response["nextBeforeSeq"] as? Int : nil
         loadedHistoryIDs.insert(id)
@@ -5017,6 +5079,7 @@ public final class LocalAgentHost: ObservableObject {
         }
         if !activities.isEmpty {
             var mergedActivities = dshToolActivities
+            var activitiesChanged = false
             var positions: [String: Int] = [:]
             for index in mergedActivities.indices where mergedActivities[index].sessionId == id {
                 positions[mergedActivities[index].id] = index
@@ -5025,6 +5088,7 @@ public final class LocalAgentHost: ObservableObject {
                 if let index = positions[activity.id] {
                     // A durable result can settle a live row marked as interrupted/unknown
                     // before the log loaded. Preserve already-confirmed live payloads.
+                    let before = mergedActivities[index]
                     let receivedResult = mergedActivities[index].finishedAt == nil && activity.finishedAt != nil
                     if let checkpointTurn = activity.checkpointTurn { mergedActivities[index].checkpointTurn = checkpointTurn }
                     if let sequence = activity.callSequence { mergedActivities[index].callSequence = sequence }
@@ -5042,12 +5106,18 @@ public final class LocalAgentHost: ObservableObject {
                         mergedActivities[index].result = activity.result
                         mergedActivities[index].sequence = activity.sequence
                     }
+                    if mergedActivities[index] != before {
+                        activitiesChanged = true
+                    }
                 } else {
                     positions[activity.id] = mergedActivities.count
                     mergedActivities.append(activity)
+                    activitiesChanged = true
                 }
             }
-            dshToolActivities = mergedActivities
+            if activitiesChanged {
+                dshToolActivities = mergedActivities
+            }
         }
         for audit in approvals {
             if let existingIndex = dshApprovalAudits.firstIndex(where: {
@@ -6794,7 +6864,6 @@ public final class LocalAgentHost: ObservableObject {
                         self.historyLoads.removeValue(forKey: changedId)?.cancel()
                         self.loadingHistoryIDs.remove(changedId)
                         self.loadedHistoryIDs.remove(changedId)
-                        self.messagesBySession[changedId] = nil
                         if self.visibleChatSessionId == changedId {
                             Task { @MainActor [weak self] in
                                 try? await self?.loadSessionHistory(changedId)
