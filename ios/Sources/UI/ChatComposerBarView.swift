@@ -114,7 +114,6 @@ extension ChatView {
 
     func composerBar(jumpTitle: String? = nil, onJumpToLatest: (() -> Void)? = nil) -> some View {
         VStack(spacing: 0) {
-            Divider()
             if !liveBot.isPrivate, ChatSessionMenu.spotlightQueryToken(input) == nil, let atRange = input.range(of: "@[^\\s@]*$", options: .regularExpression) {
                 let mentionQuery = String(input[atRange].dropFirst())
                 ChatAtMentionPalette(
@@ -354,22 +353,32 @@ extension ChatView {
             }
             if let jumpTitle, let onJumpToLatest {
                 let isLive = host.isSessionStreaming(activeSessionId)
+                let liveMetrics = host.liveStream(for: activeSessionId).liveMetrics
+                let phaseBadge: (label: String, tint: Color) = {
+                    switch liveMetrics.phase {
+                    case .thinking: return ("思考中", DS.Color.statusThinking)
+                    case .preparingTool, .toolRunning: return ("执行工具", DS.Color.statusRunning)
+                    case .awaitingApproval: return ("待审批", DS.Color.statusWarning)
+                    case .cancelling: return ("停止中", DS.Color.statusWarning)
+                    case .connecting, .generating: return ("实时输出", DS.Color.statusRunning)
+                    }
+                }()
                 HStack {
                     Spacer(minLength: 0)
                     Button(action: onJumpToLatest) {
                         HStack(spacing: 5) {
                             if isLive {
                                 Circle()
-                                    .fill(DS.Color.statusRunning)
+                                    .fill(phaseBadge.tint)
                                     .frame(width: 6, height: 6)
                                     .accessibilityHidden(true)
-                                Text("实时输出")
+                                Text(phaseBadge.label)
                                     .font(.system(size: 11.5, weight: .semibold))
                             }
                             Image(systemName: "arrow.down")
                                 .font(.system(size: 12, weight: .bold))
                         }
-                        .foregroundStyle(DS.Color.accent)
+                        .foregroundStyle(isLive ? phaseBadge.tint : DS.Color.accent)
                         .padding(.horizontal, isLive ? 11 : 10)
                         .frame(minWidth: 34, minHeight: 34)
                         .background {
@@ -377,7 +386,7 @@ extension ChatView {
                                 .fill(.ultraThinMaterial)
                                 .overlay(Capsule().fill(ChatSurface.composer.opacity(0.65)))
                         }
-                        .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.28), lineWidth: DS.Border.hairline))
+                        .overlay(Capsule().strokeBorder((isLive ? phaseBadge.tint : DS.Color.accent).opacity(0.28), lineWidth: DS.Border.hairline))
                         .dsElevation(.floating)
                         .contentShape(Capsule())
                     }
@@ -408,17 +417,19 @@ extension ChatView {
                 if ChatSessionMenu.spotlightQueryToken(input) == nil {
                 let isBusyDrafting = host.isSessionStreaming(activeSessionId)
                     && (!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachedFiles.isEmpty)
+                let isStreamingSession = host.isSessionStreaming(activeSessionId)
+                let compactLeftChips = isPlanMode || isStreamingSession || horizontalSize == .compact
                 HStack(spacing: 2) {
                     // Secondary actions can scroll on small screens; model and send stay reachable.
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 2) {
+                        HStack(spacing: compactLeftChips ? 1 : 2) {
                             Menu {
                                 sessionActionGroups(ChatSessionMenu.composer(in: menuContext))
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 17, weight: .medium))
+                                    .font(.system(size: 16, weight: .medium))
                                     .foregroundStyle(DS.Color.inkSecondary)
-                                    .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                    .frame(minWidth: compactLeftChips ? 34 : DS.Space.minTap, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                             }
                             .menuOrder(.fixed)
@@ -436,13 +447,15 @@ extension ChatView {
                                 } label: {
                                     HStack(spacing: 2) {
                                         Text("/").font(.system(size: 13, weight: .semibold, design: .rounded).monospaced())
-                                        if !dynamicType.isAccessibilitySize && !isPlanMode {
+                                        if !dynamicType.isAccessibilitySize && !isPlanMode && !isStreamingSession {
                                             Text("命令").dsFont(.microBadge)
                                         }
                                     }
                                     .foregroundStyle(DS.Color.inkSecondary)
-                                    .padding(.horizontal, 4)
-                                    .frame(minWidth: 32, minHeight: DS.Space.minTap)
+                                    .padding(.horizontal, (isPlanMode || isStreamingSession) ? 7 : 5)
+                                    .frame(minHeight: 26)
+                                    .background((isPlanMode || isStreamingSession) ? DS.Color.surface.opacity(0.75) : .clear, in: Capsule())
+                                    .frame(minWidth: 30, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle())
@@ -470,10 +483,10 @@ extension ChatView {
                                         }
                                     }
                                     .foregroundStyle(isPlanMode ? DS.Color.onAccent : DS.Color.inkSecondary)
-                                    .padding(.horizontal, isPlanMode ? 7 : 6)
+                                    .padding(.horizontal, isPlanMode ? 7 : 5)
                                     .frame(minHeight: 26)
                                     .background(isPlanMode ? DS.Color.accent : .clear, in: Capsule())
-                                    .frame(minWidth: 34, minHeight: DS.Space.minTap)
+                                    .frame(minWidth: 32, minHeight: DS.Space.minTap)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(DSPressableButtonStyle())
@@ -481,7 +494,19 @@ extension ChatView {
                                 .accessibilityLabel(isPlanMode ? "关闭计划模式" : "开启计划模式")
                             }
                         }
+                        .padding(.trailing, 8)
                     }
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0.0),
+                                .init(color: .black, location: 0.92),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
                     .fixedSize(horizontal: false, vertical: true)
 
                     composerModelButton
@@ -664,7 +689,7 @@ extension ChatView {
                         }
                     }
                 }
-                if !composerFocused {
+                if !composerFocused || verticalSize != .compact {
                     ChatSessionMetricsButton(
                         streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
                         metrics: host.telemetryBySession[activeSessionId],

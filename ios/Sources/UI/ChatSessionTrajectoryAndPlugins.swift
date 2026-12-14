@@ -1406,7 +1406,7 @@ struct UserMessageFooterBar: View {
                 .accessibilityLabel("从这里重写")
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 2)
         .padding(.top, 1)
         .task(id: copyFeedbackGeneration) {
             guard copied else { return }

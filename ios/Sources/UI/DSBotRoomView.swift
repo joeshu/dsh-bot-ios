@@ -134,30 +134,75 @@ struct DSBotRoomView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { scroll in
-                timeline
-                    .refreshable { await loadLatest() }
-                    .coordinateSpace(name: timelineSpace)
-                    .onPreferenceChange(RoomRowFrames.self) { rowCoordinates = $0 }
-                    .onChange(of: scroller) { request in
-                        guard let request else { return }
-                        scroll.scrollTo(request.id, anchor: request.toBottom ? .bottom : .top)
+        ScrollViewReader { scroll in
+            timeline
+                .refreshable { await loadLatest() }
+                .coordinateSpace(name: timelineSpace)
+                .onPreferenceChange(RoomRowFrames.self) { rowCoordinates = $0 }
+                .onChange(of: scroller) { request in
+                    guard let request else { return }
+                    scroll.scrollTo(request.id, anchor: request.toBottom ? .bottom : .top)
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            let canSubmit = !readOnly && action == nil && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            VStack(spacing: 4) {
+                if let actionNotice {
+                    Text(actionNotice)
+                        .font(.caption)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(DS.Color.hairline.opacity(0.8), lineWidth: DS.Border.hairline)
+                        )
+                        .padding(.horizontal, DS.Space.sm)
+                }
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("发消息到这个房间…", text: $draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .frame(minHeight: 34, alignment: .leading)
+                        .padding(.leading, 4)
+                        .accessibilityLabel("群聊消息")
+                    Button {
+                        DSHaptics.impact(.light)
+                        submit()
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(canSubmit ? DS.Color.onAccent : DS.Color.inkTertiary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(canSubmit ? DS.Color.accent : DS.Color.hairline))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(DSPressableButtonStyle(scale: 0.93))
+                    .disabled(!canSubmit)
+                    .accessibilityLabel("发送群聊消息")
+                }
+                .padding(.horizontal, DS.Space.s12)
+                .padding(.vertical, 6)
+                .background {
+                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                                .fill(ChatSurface.composer.opacity(0.68))
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                        .strokeBorder(DS.Color.hairline.opacity(0.85), lineWidth: DS.Border.hairline)
+                )
+                .dsElevation(.card)
+                .padding(.horizontal, DS.Space.sm)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
             }
-            if let actionNotice {
-                Text(actionNotice).font(.footnote).padding(8).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            Divider()
-            HStack {
-                TextField("发消息到这个房间", text: $draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .accessibilityLabel("群聊消息")
-                Button("发送") { submit() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(readOnly || action != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding()
+            .background(Color.clear)
         }
         .navigationTitle(room?.name ?? "团队房间")
         .navigationBarTitleDisplayMode(.inline)
