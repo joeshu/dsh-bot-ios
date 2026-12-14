@@ -42,6 +42,7 @@ struct ChatTurnToolSummary: View {
         }
     }
 
+    @ViewBuilder
     private var summaryContent: some View {
         let ordered = Self.orderedReceipts(receipts)
         let failed = Self.failedReceipts(ordered)
