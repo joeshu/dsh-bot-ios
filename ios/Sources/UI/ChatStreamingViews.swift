@@ -349,7 +349,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                             Image(systemName: "text.word.spacing")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(wrapLiveCode ? DS.Color.accent : DS.Color.inkSecondary)
-                                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                                .frame(minWidth: 32, minHeight: 28)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -379,7 +379,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
                         }
                     }
                 }
-                .frame(minHeight: DS.Space.minTap)
+                .frame(minHeight: 28)
                 Divider().opacity(0.45)
                 if !code.body.isEmpty {
                     let baseCodeText: Text = (!isPrivateSession && code.body.utf8.count <= 16_384)
@@ -417,7 +417,7 @@ private struct StreamingTextSegmentCard: View, Equatable {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if !stableBlocks.isEmpty {
                 StableMarkdownBlocksView(blocks: stableBlocks).equatable()
             }
@@ -563,6 +563,7 @@ public struct StreamingTurnRow: View, Equatable {
             && lhs.showsBotIdentity == rhs.showsBotIdentity
             && lhs.hasRunningTurnToolInTimeline == rhs.hasRunningTurnToolInTimeline
             && lhs.awaitingRetry == rhs.awaitingRetry
+            && lhs.foldProcessDuringStreaming == rhs.foldProcessDuringStreaming
     }
 
     let botName: String
@@ -575,6 +576,7 @@ public struct StreamingTurnRow: View, Equatable {
     let showsBotIdentity: Bool
     let hasRunningTurnToolInTimeline: Bool
     let awaitingRetry: Bool
+    let foldProcessDuringStreaming: Bool
     let onViewToolFull: ((DSHToolActivity) -> Void)?
     let onOpenFile: ((String) -> Void)?
     let onSelectToSteer: ((String) -> Void)?
@@ -582,6 +584,7 @@ public struct StreamingTurnRow: View, Equatable {
     let onOpenThinking: ((ChatThinkingReaderSnapshot) -> Void)?
     let onStreamGrowth: () -> Void
 
+    @State private var expandedStreamingWorklog: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -593,6 +596,7 @@ public struct StreamingTurnRow: View, Equatable {
         showsBotIdentity: Bool = true,
         hasRunningTurnToolInTimeline: Bool = false,
         awaitingRetry: Bool = false,
+        foldProcessDuringStreaming: Bool = false,
         onViewToolFull: ((DSHToolActivity) -> Void)? = nil,
         onOpenFile: ((String) -> Void)? = nil,
         onSelectToSteer: ((String) -> Void)? = nil,
@@ -610,6 +614,7 @@ public struct StreamingTurnRow: View, Equatable {
         self.showsBotIdentity = showsBotIdentity
         self.hasRunningTurnToolInTimeline = hasRunningTurnToolInTimeline
         self.awaitingRetry = awaitingRetry
+        self.foldProcessDuringStreaming = foldProcessDuringStreaming
         self.onViewToolFull = onViewToolFull
         self.onOpenFile = onOpenFile
         self.onSelectToSteer = onSelectToSteer
@@ -630,10 +635,10 @@ public struct StreamingTurnRow: View, Equatable {
         return hasher.finalize()
     }
 
-    private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
+    private func groupSegments(_ segments: [StreamingSegment]) -> [ChatProvisionalTimelineGroup] {
         var groups: [ChatProvisionalTimelineGroup] = []
         var pendingModelSegments: [StreamingSegment] = []
-        for segment in liveStream.segments {
+        for segment in segments {
             if case .toolGroup = segment.kind {
                 if let first = pendingModelSegments.first {
                     groups.append(.init(id: first.id, segments: pendingModelSegments))
@@ -648,6 +653,42 @@ public struct StreamingTurnRow: View, Equatable {
             groups.append(.init(id: first.id, segments: pendingModelSegments))
         }
         return groups
+    }
+
+    private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
+        groupSegments(liveStream.segments)
+    }
+
+    /// Splits leading completed thinking/tool segments into a collapsible worklog prefix
+    /// when `foldProcessDuringStreaming` is enabled and at least 4 completed intermediate
+    /// steps precede the active frontier.
+    static func splitStreamingWorklog(
+        segments: [StreamingSegment],
+        activitiesByID: [String: DSHToolActivity],
+        enabled: Bool,
+        minimumSteps: Int = 4,
+        keepTrailingCount: Int = 2
+    ) -> (folded: [StreamingSegment], live: [StreamingSegment]) {
+        guard enabled, segments.count > minimumSteps else { return ([], segments) }
+        let maxFoldableCount = max(0, segments.count - keepTrailingCount)
+        var foldablePrefix = 0
+        prefixLoop: for segment in segments.prefix(maxFoldableCount) {
+            switch segment.kind {
+            case .thinking(_, let isComplete, _):
+                if isComplete { foldablePrefix += 1 } else { break prefixLoop }
+            case .toolGroup(let ids):
+                let allSettled = !ids.isEmpty && ids.allSatisfy { id in
+                    if let act = activitiesByID[id] { return act.phase != "started" }
+                    return false
+                }
+                if allSettled { foldablePrefix += 1 } else { break prefixLoop }
+            case .text:
+                // Stop folding at the first visible assistant speech segment.
+                break prefixLoop
+            }
+        }
+        guard foldablePrefix >= minimumSteps else { return ([], segments) }
+        return (Array(segments.prefix(foldablePrefix)), Array(segments.dropFirst(foldablePrefix)))
     }
 
     @ViewBuilder
@@ -828,7 +869,20 @@ public struct StreamingTurnRow: View, Equatable {
 
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
-                ForEach(groupedTimelineSegments) { group in
+                let split = Self.splitStreamingWorklog(
+                    segments: liveStream.segments,
+                    activitiesByID: activitiesByID,
+                    enabled: foldProcessDuringStreaming
+                )
+                if !split.folded.isEmpty {
+                    streamingWorklogSection(
+                        foldedSegments: split.folded,
+                        activitiesByID: activitiesByID,
+                        hasMultipleTextSegments: hasMultipleTextSegments,
+                        focusedToolRowID: focusedToolRowID
+                    )
+                }
+                ForEach(groupSegments(split.live)) { group in
                     timelineGroupView(group, activitiesByID: activitiesByID,
                                       hasMultipleTextSegments: hasMultipleTextSegments,
                                       focusedToolRowID: focusedToolRowID)
@@ -884,6 +938,83 @@ public struct StreamingTurnRow: View, Equatable {
             onStreamGrowth()
         }
     }
+
+    @ViewBuilder
+    private func streamingWorklogSection(
+        foldedSegments: [StreamingSegment],
+        activitiesByID: [String: DSHToolActivity],
+        hasMultipleTextSegments: Bool,
+        focusedToolRowID: String?
+    ) -> some View {
+        let thinkingCount = foldedSegments.reduce(0) { acc, seg in
+            if case .thinking = seg.kind { return acc + 1 }
+            return acc
+        }
+        let toolCount = foldedSegments.reduce(0) { acc, seg in
+            if case .toolGroup(let ids) = seg.kind { return acc + ids.count }
+            return acc
+        }
+        let summaryParts: [String] = {
+            var p: [String] = []
+            if thinkingCount > 0 { p.append("思考 \(thinkingCount)") }
+            if toolCount > 0 { p.append("工具 \(toolCount)") }
+            return p
+        }()
+        let title = summaryParts.isEmpty
+            ? "已完成前序 \(foldedSegments.count) 步"
+            : "已完成前序 \(summaryParts.joined(separator: " · "))"
+
+        VStack(alignment: .leading, spacing: 3) {
+            Button {
+                DSHaptics.impact(.soft)
+                withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                    expandedStreamingWorklog.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist.checked")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Image(systemName: expandedStreamingWorklog ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 26)
+                .background(DS.Color.surface.opacity(0.7), in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.8), lineWidth: DS.Border.hairline))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(title)，\(expandedStreamingWorklog ? "点按收起" : "点按展开")")
+
+            if expandedStreamingWorklog {
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(DS.Color.hairline)
+                        .frame(width: 1.5)
+                        .padding(.leading, 8)
+                        .padding(.vertical, 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(groupSegments(foldedSegments)) { group in
+                            timelineGroupView(group, activitiesByID: activitiesByID,
+                                              hasMultipleTextSegments: hasMultipleTextSegments,
+                                              focusedToolRowID: focusedToolRowID)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 2)
+                .transition(.opacity)
+            }
+        }
+    }
 }
 
 
@@ -909,11 +1040,11 @@ private struct ChatStreamStatusRow: View {
             ) {
                 let layout = dynamicType.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.xxs))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DS.Space.xs))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
                 layout {
                     Label {
                         Text(status.title)
-                            .font(.caption.weight(.medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .lineLimit(dynamicType.isAccessibilitySize ? nil : 2)
                     } icon: {
                         Circle()
@@ -922,14 +1053,23 @@ private struct ChatStreamStatusRow: View {
                     }
                     if let detail = status.detail {
                         Text(detail)
-                            .font(.caption2.monospacedDigit())
+                            .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                             .foregroundStyle(DS.Color.inkTertiary)
                     }
                 }
                 .foregroundStyle(status.isDelayed ? DS.Color.statusWarning : DS.Color.inkSecondary)
-                .padding(.horizontal, DS.Space.sm)
-                .padding(.vertical, DS.Space.xs)
-                .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 24)
+                .background(
+                    (status.isDelayed ? DS.Color.statusWarning.opacity(0.08) : DS.Color.surface.opacity(0.72)),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        status.isDelayed ? DS.Color.statusWarning.opacity(0.30) : DS.Color.hairline.opacity(0.8),
+                        lineWidth: DS.Border.hairline
+                    )
+                )
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel([status.title, status.detail].compactMap { $0 }.joined(separator: "，"))
                 .transaction { $0.animation = nil }
@@ -943,8 +1083,8 @@ private struct ChatStreamStatusRow: View {
 /// Anchored directly above the composer so readers inspecting history can approve/deny
 /// without scrolling the transcript or losing context. Zero height when idle.
 
-/// Show measured telemetry or an active phase. An idle conversation with no data
-/// needs no empty speed/context placeholders below the input.
+/// Show measured telemetry or an active phase as a fixed-height 22pt integrated strip
+/// so starting/stopping a turn never causes a 44pt composer height jump.
 struct ChatSessionMetricsButton: View {
     @ObservedObject var streamMetrics: StreamingTurnState.LiveMetrics
     let metrics: SessionLiveTelemetry?
@@ -953,6 +1093,7 @@ struct ChatSessionMetricsButton: View {
     let onOpen: () -> Void
     var jumpTitle: String? = nil
     var onJumpToLatest: (() -> Void)? = nil
+    var showInlineJump: Bool = true
 
     private var phaseDotColor: Color {
         guard running && !awaitingRetry else { return DS.Color.inkTertiary.opacity(0.45) }
@@ -992,10 +1133,18 @@ struct ChatSessionMetricsButton: View {
 
     private var hasCache: Bool { (metrics?.cacheHitPercent ?? 0) > 0 }
 
-    private var hasVisibleMetrics: Bool { running && (hasRate || contextTokens != nil || hasCache) }
+    private var hasVisibleMetrics: Bool {
+        (running && (hasRate || contextTokens != nil || hasCache))
+            || contextTokens != nil
+            || hasCache
+    }
 
     private var contextTokens: Int? {
         metrics?.latestRequestInputTokens
+    }
+
+    private var isHighContextFootprint: Bool {
+        (contextTokens ?? 0) >= 96_000
     }
 
     private var contextLabel: String {
@@ -1023,17 +1172,18 @@ struct ChatSessionMetricsButton: View {
 
     @ViewBuilder
     private func metricLabels(showRate: Bool, showCache: Bool) -> some View {
-        if showRate && hasRate {
-            HStack(spacing: DS.Space.xs) {
+        if showRate && hasRate && (running || contextTokens == nil) {
+            HStack(spacing: 4) {
                 Circle().fill(phaseDotColor).frame(width: 5, height: 5).accessibilityHidden(true)
                 Text(rateLabel)
             }
         }
-        if showCache, let hit = metrics?.cacheHitPercent, hit > 0 {
-            Text("缓存 \(hit)%")
-        }
         if contextTokens != nil {
             Label(contextLabel, systemImage: "text.alignleft")
+                .foregroundStyle(isHighContextFootprint ? DS.Color.statusWarning : DS.Color.inkSecondary)
+        }
+        if showCache, let hit = metrics?.cacheHitPercent, hit > 0 {
+            Text("缓存 \(hit)%")
         }
     }
 
@@ -1046,13 +1196,13 @@ struct ChatSessionMetricsButton: View {
                 HStack(spacing: DS.Space.sm) {
                     metricLabels(showRate: true, showCache: false)
                 }.fixedSize()
-                VStack(alignment: .leading, spacing: 2) {
-                    metricLabels(showRate: contextTokens == nil, showCache: contextTokens == nil && !hasRate)
-                }
+                HStack(spacing: DS.Space.xs) {
+                    metricLabels(showRate: contextTokens == nil, showCache: false)
+                }.fixedSize()
             }
-            .font(.caption2.weight(.medium).monospacedDigit())
-            .foregroundStyle(DS.Color.inkSecondary)
-            .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
+            .font(DS.Font.metaMono)
+            .foregroundStyle(DS.Color.inkTertiary)
+            .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1062,17 +1212,18 @@ struct ChatSessionMetricsButton: View {
 
     @ViewBuilder
     private var jumpButton: some View {
-        if let onJumpToLatest, let jumpTitle {
+        if showInlineJump, let onJumpToLatest, let jumpTitle {
             Button(action: onJumpToLatest) {
                 HStack(spacing: 4) {
                     if running {
                         Circle().fill(DS.Color.statusRunning).frame(width: 5, height: 5)
                     }
                     Image(systemName: "arrow.down")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(DS.Color.accent)
-                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 22)
                 .background(DS.Color.accentSoft, in: Capsule())
                 .contentShape(Capsule())
             }
@@ -1083,13 +1234,15 @@ struct ChatSessionMetricsButton: View {
     }
 
     var body: some View {
-        if hasVisibleMetrics || (jumpTitle != nil && onJumpToLatest != nil) {
+        let showsJump = showInlineJump && jumpTitle != nil && onJumpToLatest != nil
+        if hasVisibleMetrics || showsJump {
             HStack(spacing: 4) {
                 if hasVisibleMetrics { metricsButton }
                 else { Spacer(minLength: 0) }
                 jumpButton
             }
             .padding(.horizontal, 4)
+            .padding(.top, 1)
         }
     }
 }

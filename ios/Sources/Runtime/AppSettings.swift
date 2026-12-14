@@ -10,6 +10,7 @@ public enum AppSettings {
         case autoReviewEnabled = "dsbot.exp.autoReviewEnabled"
         case sessionDiagnosticsEnabled = "dsbot.exp.sessionDiagnosticsEnabled"
         case collapseThinkingByDefault = "dsbot.exp.collapseThinkingByDefault"
+        case foldStreamingProcessSteps = "dsbot.exp.foldStreamingProcessSteps"
         case redteamModeEnabled = "dsbot.redteamModeEnabled"
         case redteamWebReadEnabled = "dsbot.redteamWebReadEnabled"
         case redteamWebWriteEnabled = "dsbot.redteamWebWriteEnabled"

@@ -166,11 +166,18 @@ extension ChatView {
         }
     }
 
-    func updateChatViewport(_ size: CGSize, session: String) {
+    static func effectiveViewportHeight(totalHeight: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        guard totalHeight.isFinite else { return 0 }
+        let safeInset = bottomInset.isFinite ? max(0, bottomInset) : 0
+        return max(1, totalHeight - safeInset)
+    }
+
+    func updateChatViewport(_ size: CGSize, bottomInset: CGFloat = 0, session: String) {
         guard session == activeSessionId else { return }
-        if scrollViewportHeight != size.height { scrollViewportHeight = size.height }
+        let effectiveHeight = Self.effectiveViewportHeight(totalHeight: size.height, bottomInset: bottomInset)
+        if abs(scrollViewportHeight - effectiveHeight) > 0.5 { scrollViewportHeight = effectiveHeight }
         #if DEBUG
-        if !liveBot.isPrivate { viewportDiagnostics.sample(size, session: session) }
+        if !liveBot.isPrivate { viewportDiagnostics.sample(CGSize(width: size.width, height: effectiveHeight), session: session) }
         #endif
     }
 

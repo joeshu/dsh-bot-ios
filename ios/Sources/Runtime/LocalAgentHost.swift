@@ -70,6 +70,9 @@ public final class LocalAgentHost: ObservableObject {
     @Published public var collapseThinkingByDefault = UserDefaults.standard.bool(forKey: "dsbot.exp.collapseThinkingByDefault") {
         didSet { UserDefaults.standard.set(collapseThinkingByDefault, forKey: "dsbot.exp.collapseThinkingByDefault") }
     }
+    @Published public var foldStreamingProcessSteps = UserDefaults.standard.bool(forKey: "dsbot.exp.foldStreamingProcessSteps") {
+        didSet { UserDefaults.standard.set(foldStreamingProcessSteps, forKey: "dsbot.exp.foldStreamingProcessSteps") }
+    }
     @Published public var redteamModeEnabled = UserDefaults.standard.bool(forKey: "dsbot.redteamModeEnabled") {
         didSet { UserDefaults.standard.set(redteamModeEnabled, forKey: "dsbot.redteamModeEnabled") }
     }

@@ -78,6 +78,24 @@ public struct ExperimentalFeaturesView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                Toggle(isOn: $host.foldStreamingProcessSteps) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("流式过程链自动折叠").font(.subheadline.weight(.semibold))
+                            Text("推荐")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(DS.Color.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(DS.Color.accent.opacity(0.14))
+                                .clipShape(Capsule())
+                        }
+                        Text("流式进行中达到 ≥ 4 条思考/工具中间步骤时，自动将前序折叠为 1 条可展开的过程胶囊（保留末尾活跃步骤）；关闭时流式全展开、仅在回合结束后折叠。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             if !importStatus.isEmpty {

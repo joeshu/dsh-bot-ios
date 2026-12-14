@@ -50,10 +50,80 @@ enum ChatTimelineOrdering {
     }
 }
 
+struct ChatWorklogGroup: Identifiable {
+    let id: String
+    let rows: [ChatTranscriptRow]
+    let thinkingCount: Int
+    let toolCount: Int
+    let failedCount: Int
+    let hasUnresolvedFailure: Bool
+    let latestToolName: String?
+
+    var activities: [DSHToolActivity] {
+        rows.flatMap { row -> [DSHToolActivity] in
+            switch row {
+            case .tool(let activity): return [activity]
+            case .toolBurst(let items): return items
+            case .worklog(let nested): return nested.activities
+            default: return []
+            }
+        }
+    }
+
+    static func build(from rows: [ChatTranscriptRow]) -> Self {
+        var thinking = 0
+        var tools: [DSHToolActivity] = []
+        for row in rows {
+            switch row {
+            case .message(let msg) where msg.role == "assistant" && !msg.reasoning.isEmpty:
+                thinking += 1
+            case .tool(let activity):
+                tools.append(activity)
+            case .toolBurst(let items):
+                tools.append(contentsOf: items)
+            default:
+                break
+            }
+        }
+        let failedIndices = tools.indices.filter { tools[$0].phase == "failed" && !tools[$0].wasBlockedByTextOnlyRetry }
+        let unresolvedFailure: Bool
+        if let lastFailedIndex = failedIndices.last {
+            unresolvedFailure = !tools[(lastFailedIndex + 1)...].contains { $0.phase == "completed" }
+        } else {
+            unresolvedFailure = false
+        }
+        let id = rows.first?.id ?? UUID().uuidString
+        return Self(
+            id: id,
+            rows: rows,
+            thinkingCount: thinking,
+            toolCount: tools.count,
+            failedCount: failedIndices.count,
+            hasUnresolvedFailure: unresolvedFailure,
+            latestToolName: tools.last?.toolName
+        )
+    }
+
+    func replacingTools(with replacements: [String: DSHToolActivity]) -> Self {
+        let updatedRows: [ChatTranscriptRow] = rows.map { row in
+            switch row {
+            case .tool(let activity):
+                return .tool(replacements[activity.id] ?? activity)
+            case .toolBurst(let activities):
+                return .toolBurst(activities.map { replacements[$0.id] ?? $0 })
+            default:
+                return row
+            }
+        }
+        return Self.build(from: updatedRows)
+    }
+}
+
 enum ChatTranscriptRow: Identifiable {
     case message(ChatMessageItem)
     case tool(DSHToolActivity)
     case toolBurst([DSHToolActivity])
+    case worklog(ChatWorklogGroup)
     case approval(DSHApprovalAudit)
 
     var id: String {
@@ -61,6 +131,7 @@ enum ChatTranscriptRow: Identifiable {
         case .message(let message): return "message-\(message.id)"
         case .tool(let activity): return "tool-\(activity.id)"
         case .toolBurst(let items): return "tool-\(items.first?.id ?? "empty")"
+        case .worklog(let group): return "worklog-\(group.id)"
         case .approval(let audit): return "approval-\(audit.id)"
         }
     }
@@ -70,6 +141,7 @@ enum ChatTranscriptRow: Identifiable {
         case .message(let message): return message.timestamp
         case .tool(let activity): return activity.timestamp
         case .toolBurst(let items): return items.first?.timestamp ?? .distantPast
+        case .worklog(let group): return group.rows.first?.timestamp ?? .distantPast
         case .approval(let audit): return audit.timestamp
         }
     }
@@ -79,6 +151,7 @@ enum ChatTranscriptRow: Identifiable {
         case .message(let message): return message.sequence
         case .tool(let activity): return activity.callSequence ?? activity.sequence
         case .toolBurst(let items): return items.first?.callSequence ?? items.first?.sequence
+        case .worklog(let group): return group.rows.first?.sequence
         case .approval(let audit): return audit.sequence
         }
     }
@@ -97,34 +170,42 @@ struct ChatTimelineStep: Identifiable, Equatable {
             return false
         }) else { return [] }
         var steps: [Self] = []
-        for row in rows.dropFirst(boundary + 1) {
+        func appendSteps(for row: ChatTranscriptRow, containerTargetID: String? = nil) {
             switch row {
             case .message(let message) where message.role == "assistant":
+                let target = containerTargetID ?? message.id
                 if let parts = message.assistantSlices() {
                     for part in parts {
                         if part.kind == .text && DSChatControlText.assistantDisplay(part.value)
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
-                        steps.append(.init(id: part.id, targetID: message.id, toolID: nil, number: steps.count + 1))
+                        steps.append(.init(id: part.id, targetID: target, toolID: nil, number: steps.count + 1))
                     }
                 } else {
                     if !message.reasoning.isEmpty {
-                        steps.append(.init(id: message.id + ":thinking", targetID: message.id,
+                        steps.append(.init(id: message.id + ":thinking", targetID: target,
                                            toolID: nil, number: steps.count + 1))
                     }
                     if message.historyPreview == true || message.incomplete == true || message.retried == true
                         || !DSChatControlText.assistantDisplay(message.content)
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        steps.append(.init(id: message.id, targetID: message.id, toolID: nil, number: steps.count + 1))
+                        steps.append(.init(id: message.id, targetID: target, toolID: nil, number: steps.count + 1))
                     }
                 }
             case .tool(let activity):
-                steps.append(.init(id: row.id, targetID: row.id, toolID: activity.id, number: steps.count + 1))
+                steps.append(.init(id: row.id, targetID: containerTargetID ?? row.id, toolID: activity.id, number: steps.count + 1))
             case .toolBurst(let activities):
                 for activity in activities {
-                    steps.append(.init(id: "tool-\(activity.id)", targetID: row.id, toolID: activity.id, number: steps.count + 1))
+                    steps.append(.init(id: "tool-\(activity.id)", targetID: containerTargetID ?? row.id, toolID: activity.id, number: steps.count + 1))
+                }
+            case .worklog(let group):
+                for inner in group.rows {
+                    appendSteps(for: inner, containerTargetID: row.id)
                 }
             default: break
             }
+        }
+        for row in rows.dropFirst(boundary + 1) {
+            appendSteps(for: row)
         }
         return steps
     }
@@ -178,6 +259,7 @@ final class ChatTranscriptProjection {
                 continue
             case .tool(let receipt): receipts = [receipt]
             case .toolBurst(let burst): receipts = burst
+            case .worklog(let group): receipts = group.activities
             default: continue
             }
             if let userID {
@@ -292,6 +374,8 @@ final class ChatTranscriptProjection {
             for row in rows {
                 switch row {
                 case .tool, .toolBurst:
+                    lastAnswerID = nil
+                case .worklog:
                     lastAnswerID = nil
                 case .approval:
                     continue
@@ -487,6 +571,8 @@ final class ChatTranscriptProjection {
                 return .tool(replacements[activity.id] ?? activity)
             case .toolBurst(let activities):
                 return .toolBurst(activities.map { replacements[$0.id] ?? $0 })
+            case .worklog(let group):
+                return .worklog(group.replacingTools(with: replacements))
             default:
                 return row
             }
@@ -510,8 +596,64 @@ final class ChatTranscriptProjection {
             .init(id: $0.id, sequence: $0.sequence, timestamp: $0.timestamp)
         }
         // Keep each invocation separately addressable, while presenting adjacent
-        // tool receipts as one collapsible group in the transcript.
-        return coalesceToolBursts(sorted)
+        // tool receipts as one collapsible group and folding multi-step completed
+        // thinking + tool preambles above the final assistant reply into a worklog.
+        return coalesceSettledWorklogs(coalesceToolBursts(sorted))
+    }
+
+    private static func isPreambleProcessRow(_ row: ChatTranscriptRow) -> Bool {
+        switch row {
+        case .tool, .toolBurst:
+            return true
+        case .message(let item):
+            return item.role == "assistant"
+                && !item.reasoning.isEmpty
+                && item.incomplete != true
+                && item.historyPreview != true
+                && !DSChatControlText.hasVisibleAssistantContent(item.content)
+        case .worklog, .approval:
+            return false
+        }
+    }
+
+    /// Folds multi-step intermediate thinking + tool chains that precede a final
+    /// visible assistant reply in a completed turn into one expandable worklog row.
+    static func coalesceSettledWorklogs(_ rows: [ChatTranscriptRow]) -> [ChatTranscriptRow] {
+        var result: [ChatTranscriptRow] = []
+        var preamble: [ChatTranscriptRow] = []
+        result.reserveCapacity(rows.count)
+
+        func flushPreamble(foldIfEligible: Bool) {
+            guard !preamble.isEmpty else { return }
+            if foldIfEligible {
+                let group = ChatWorklogGroup.build(from: preamble)
+                let hasMixedProcess = group.thinkingCount >= 1 && group.toolCount >= 1 && preamble.count >= 2
+                if preamble.count >= 3 || hasMixedProcess {
+                    result.append(.worklog(group))
+                    preamble.removeAll(keepingCapacity: true)
+                    return
+                }
+            }
+            result.append(contentsOf: preamble)
+            preamble.removeAll(keepingCapacity: true)
+        }
+
+        for row in rows {
+            if isPreambleProcessRow(row) {
+                preamble.append(row)
+                continue
+            }
+            if case .message(let item) = row, item.role == "assistant",
+               DSChatControlText.hasVisibleAssistantContent(item.content) {
+                flushPreamble(foldIfEligible: true)
+                result.append(row)
+            } else {
+                flushPreamble(foldIfEligible: false)
+                result.append(row)
+            }
+        }
+        flushPreamble(foldIfEligible: false)
+        return result
     }
 
     static func canGroup(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {

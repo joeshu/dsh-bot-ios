@@ -20,6 +20,7 @@ final class ChatPresentationProjectionTests: XCTestCase {
             switch row {
             case .tool(let activity): return [activity.id]
             case .toolBurst(let activities): return activities.map(\.id)
+            case .worklog(let group): return group.activities.map(\.id)
             default: return []
             }
         }
@@ -232,6 +233,108 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(ended.rows.map(\.id), live.rows.map(\.id))
         XCTAssertEqual(ended.steps, live.steps)
         XCTAssertEqual(ui.settledBuildCount, 1)
+    }
+
+    func testSettledMultiStepThinkingAndToolPreambleFoldsIntoWorklog() {
+        let user = ChatMessageItem(id: "u1", sessionId: "current", role: "user", content: "Inspect project", sequence: 1)
+        let t1 = ChatMessageItem(id: "th1", sessionId: "current", role: "assistant", content: "", reasoning: "先检查文件", sequence: 2)
+        var tool1 = activity("read1", turn: "u1"); tool1.callSequence = 3; tool1.sequence = 3
+        let t2 = ChatMessageItem(id: "th2", sessionId: "current", role: "assistant", content: "", reasoning: "再运行测试", sequence: 4)
+        var tool2 = activity("read2", turn: "u1"); tool2.callSequence = 5; tool2.sequence = 5
+        let answer = ChatMessageItem(id: "a1", sessionId: "current", role: "assistant", content: "全部检查通过。", sequence: 6)
+
+        let snapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user, t1, t2, answer], tools: [tool1, tool2], active: nil),
+            cache: false
+        )
+        XCTAssertEqual(snapshot.rows.count, 3, "Expected user, single worklog, and final answer")
+        guard case .worklog(let group) = snapshot.rows[1] else {
+            return XCTFail("Expected second row to be a folded .worklog")
+        }
+        XCTAssertEqual(group.thinkingCount, 2)
+        XCTAssertEqual(group.toolCount, 2)
+        XCTAssertFalse(group.hasUnresolvedFailure)
+        XCTAssertEqual(snapshot.toolReceiptsByUserMessage["u1"]?.map(\.id), ["read1", "read2"])
+        XCTAssertEqual(snapshot.steps.count, 5)
+    }
+
+    func testSettledWorklogFlagsUnresolvedFailureUntilLaterSuccess() {
+        let user = ChatMessageItem(id: "u1", sessionId: "current", role: "user", content: "Run", sequence: 1)
+        let t1 = ChatMessageItem(id: "th1", sessionId: "current", role: "assistant", content: "", reasoning: "尝试执行", sequence: 2)
+        var failed = activity("f1", turn: "u1"); failed.phase = "failed"; failed.callSequence = 3; failed.sequence = 3
+        let answer = ChatMessageItem(id: "a1", sessionId: "current", role: "assistant", content: "执行失败。", sequence: 4)
+
+        let unresolved = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user, t1, answer], tools: [failed], active: nil),
+            cache: false
+        )
+        guard case .worklog(let failedGroup) = unresolved.rows[1] else {
+            return XCTFail("Expected folded .worklog with unresolved failure")
+        }
+        XCTAssertTrue(failedGroup.hasUnresolvedFailure)
+        XCTAssertEqual(failedGroup.failedCount, 1)
+
+        var recovered = activity("ok2", turn: "u1"); recovered.phase = "completed"; recovered.callSequence = 4; recovered.sequence = 4
+        let answerLater = ChatMessageItem(id: "a2", sessionId: "current", role: "assistant", content: "已修复。", sequence: 5)
+        let resolved = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user, t1, answerLater], tools: [failed, recovered], active: nil),
+            cache: false
+        )
+        guard case .worklog(let okGroup) = resolved.rows[1] else {
+            return XCTFail("Expected folded .worklog after recovery")
+        }
+        XCTAssertFalse(okGroup.hasUnresolvedFailure)
+    }
+
+    @MainActor
+    func testStreamingWorklogSplitRespectsDefaultOffAndOptInThreshold() {
+        var activities: [String: DSHToolActivity] = [:]
+        var segments: [StreamingSegment] = []
+        for idx in 1...3 {
+            segments.append(StreamingSegment(id: "think-\(idx)", kind: .thinking(text: "step \(idx)", isComplete: true, durationSeconds: 1)))
+            let act = activity("tool-\(idx)", turn: "live")
+            activities[act.id] = act
+            segments.append(StreamingSegment(id: "tg-\(idx)", kind: .toolGroup(callIds: [act.id])))
+        }
+        // Default off: never folds during streaming
+        let disabled = StreamingTurnRow.splitStreamingWorklog(
+            segments: segments, activitiesByID: activities, enabled: false
+        )
+        XCTAssertTrue(disabled.folded.isEmpty)
+        XCTAssertEqual(disabled.live.count, 6)
+
+        // Opt-in enabled: 6 completed process segments -> folds leading 4, keeps trailing 2 active frontier
+        let enabled = StreamingTurnRow.splitStreamingWorklog(
+            segments: segments, activitiesByID: activities, enabled: true
+        )
+        XCTAssertEqual(enabled.folded.count, 4)
+        XCTAssertEqual(enabled.live.count, 2)
+    }
+
+    @MainActor
+    func testEffectiveViewportHeightSubtractsBottomSafeAreaInset() {
+        XCTAssertEqual(ChatView.effectiveViewportHeight(totalHeight: 844, bottomInset: 112), 732)
+        XCTAssertEqual(ChatView.effectiveViewportHeight(totalHeight: 844, bottomInset: 0), 844)
+        XCTAssertEqual(ChatView.effectiveViewportHeight(totalHeight: 100, bottomInset: 150), 1)
+        XCTAssertEqual(ChatView.effectiveViewportHeight(totalHeight: .nan, bottomInset: 40), 0)
+    }
+
+    @MainActor
+    func testQuickPaletteRecentActionsDeduplicatesAndCapsAtThree() {
+        let suiteName = "dsbot.test.quickPalette.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else { return XCTFail("Missing suite") }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        ChatSessionQuickPalette.recordRecentAction(.model, defaults: defaults)
+        ChatSessionQuickPalette.recordRecentAction(.skills, defaults: defaults)
+        ChatSessionQuickPalette.recordRecentAction(.compact, defaults: defaults)
+        ChatSessionQuickPalette.recordRecentAction(.plan, defaults: defaults)
+        ChatSessionQuickPalette.recordRecentAction(.skills, defaults: defaults)
+
+        XCTAssertEqual(
+            ChatSessionQuickPalette.loadRecentActions(defaults: defaults),
+            [.skills, .plan, .compact]
+        )
     }
 
 }

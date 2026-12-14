@@ -9,6 +9,38 @@ struct ChatSessionQuickPalette: View {
     enum Drilldown: Equatable {
         case permission
         case file
+        case skills
+        case model
+    }
+
+    struct QuickSkillOption: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let preview: String
+        let body: String
+    }
+
+    struct QuickModelOption: Identifiable, Equatable {
+        let id: String
+        let providerId: String
+        let providerName: String
+        let model: String
+        let models: [String]
+    }
+
+    private static let recentActionsKey = "dsbot.chat.quickPaletteRecentActions.v1"
+
+    static func loadRecentActions(defaults: UserDefaults = .standard) -> [ChatSessionAction] {
+        (defaults.stringArray(forKey: recentActionsKey) ?? [])
+            .compactMap(ChatSessionAction.init(rawValue:))
+    }
+
+    static func recordRecentAction(_ action: ChatSessionAction, defaults: UserDefaults = .standard) {
+        var list = (defaults.stringArray(forKey: recentActionsKey) ?? [])
+            .filter { $0 != action.rawValue }
+        list.insert(action.rawValue, at: 0)
+        if list.count > 3 { list = Array(list.prefix(3)) }
+        defaults.set(list, forKey: recentActionsKey)
     }
 
     let groups: [ChatSessionMenu.Group]
@@ -24,8 +56,14 @@ struct ChatSessionQuickPalette: View {
     var stepCount: Int = 0
     var recentWorkspaceFiles: [String] = []
     var attachedWorkspacePaths: Set<String> = []
+    var quickSkills: [QuickSkillOption] = []
+    var quickModels: [QuickModelOption] = []
+    var activeModelName: String = ""
+    var recentActions: [ChatSessionAction] = []
     var onQuickSelectPermission: ((String) -> Void)? = nil
     var onQuickAttachFile: ((String) -> Void)? = nil
+    var onQuickSelectSkill: ((QuickSkillOption) -> Void)? = nil
+    var onQuickSelectModel: ((QuickModelOption) -> Void)? = nil
     var onExpandFullSheet: (() -> Void)? = nil
 
     @State private var localCategory: ChatSessionMenu.SpotlightCategory = .all
@@ -45,6 +83,18 @@ struct ChatSessionQuickPalette: View {
             localCategory = category
         }
         DSHaptics.impact(.soft)
+    }
+
+    private var displayGroups: [ChatSessionMenu.Group] {
+        guard activeCategory == .all, groups.count > 1, !recentActions.isEmpty else { return groups }
+        let entryByAction = Dictionary(
+            groups.flatMap(\.entries).map { ($0.action, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let recentEntries = recentActions.compactMap { entryByAction[$0] }.filter(\.enabled)
+        guard !recentEntries.isEmpty else { return groups }
+        let recentGroup = ChatSessionMenu.Group(title: "最近常用", entries: recentEntries, submenuIcon: nil)
+        return [recentGroup] + groups
     }
 
     var body: some View {
@@ -180,10 +230,11 @@ struct ChatSessionQuickPalette: View {
     }
 
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(groups) { group in
+        let shown = displayGroups
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(shown) { group in
                 VStack(alignment: .leading, spacing: 2) {
-                    if groups.count > 1 {
+                    if shown.count > 1 {
                         Text(group.title)
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(DS.Color.inkTertiary)
@@ -208,7 +259,14 @@ struct ChatSessionQuickPalette: View {
             } else if item.action == .attachFile, onQuickAttachFile != nil, !recentWorkspaceFiles.isEmpty {
                 activeDrilldown = .file
                 DSHaptics.impact(.soft)
+            } else if item.action == .skills, onQuickSelectSkill != nil, !quickSkills.isEmpty {
+                activeDrilldown = .skills
+                DSHaptics.impact(.soft)
+            } else if item.action == .model, onQuickSelectModel != nil, !quickModels.isEmpty {
+                activeDrilldown = .model
+                DSHaptics.impact(.soft)
             } else {
+                Self.recordRecentAction(item.action)
                 onSelect(item.action)
             }
         } label: {
@@ -352,6 +410,96 @@ struct ChatSessionQuickPalette: View {
                 .dsFont(.captionSemibold)
                 .foregroundStyle(DS.Color.accent)
                 .frame(minHeight: 36)
+
+            case .skills:
+                Text("可用技能（点按直接载入输入框）")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.inkTertiary)
+                ForEach(quickSkills.prefix(6)) { skill in
+                    Button {
+                        Self.recordRecentAction(.skills)
+                        onQuickSelectSkill?(skill)
+                        DSHaptics.impact(.light)
+                    } label: {
+                        HStack(spacing: DS.Space.xs) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 12))
+                                .foregroundStyle(DS.Color.accent)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(skill.name)
+                                    .dsFont(.intentTitle)
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                                    .lineLimit(1)
+                                if !skill.preview.isEmpty {
+                                    Text(skill.preview)
+                                        .font(.caption2)
+                                        .foregroundStyle(DS.Color.inkTertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer()
+                            Text("载入")
+                                .dsFont(.captionSemibold)
+                                .foregroundStyle(DS.Color.accent)
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 38)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("打开技能管理与新建…") {
+                    activeDrilldown = nil
+                    onSelect(.skills)
+                }
+                .dsFont(.captionSemibold)
+                .foregroundStyle(DS.Color.accent)
+                .frame(minHeight: 36)
+
+            case .model:
+                Text("快速切换当前会话模型")
+                    .dsFont(.captionSemibold)
+                    .foregroundStyle(DS.Color.inkTertiary)
+                ForEach(quickModels.prefix(8)) { option in
+                    let isSelected = option.model == activeModelName
+                    Button {
+                        Self.recordRecentAction(.model)
+                        onQuickSelectModel?(option)
+                        DSHaptics.impact(.light)
+                        onDismiss()
+                    } label: {
+                        HStack(spacing: DS.Space.xs) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(option.model)
+                                    .dsFont(.intentTitle)
+                                    .foregroundStyle(DS.Color.inkPrimary)
+                                    .lineLimit(1)
+                                Text(option.providerName)
+                                    .font(.caption2)
+                                    .foregroundStyle(DS.Color.inkTertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(DS.Color.accent)
+                            }
+                        }
+                        .padding(.horizontal, DS.Space.sm)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 38)
+                        .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("打开完整模型与服务商配置…") {
+                    activeDrilldown = nil
+                    onSelect(.model)
+                }
+                .dsFont(.captionSemibold)
+                .foregroundStyle(DS.Color.accent)
+                .frame(minHeight: 36)
             }
         }
         .padding(.horizontal, DS.Space.sm)
@@ -362,6 +510,10 @@ struct ChatSessionQuickPalette: View {
         switch action {
         case .plan: return planEnabled ? "已开" : nil
         case .settings: return permissionModeLabel
+        case .model:
+            guard !activeModelName.isEmpty else { return nil }
+            return activeModelName.split(separator: "/").last.map(String.init) ?? activeModelName
+        case .skills: return quickSkills.isEmpty ? nil : "\(quickSkills.count)"
         case .tools: return toolCount > 0 ? "\(toolCount) 个" : nil
         case .trace: return stepCount > 0 ? "\(stepCount) 步" : nil
         default: return nil
