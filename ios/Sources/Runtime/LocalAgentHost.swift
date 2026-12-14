@@ -5635,7 +5635,7 @@ public final class LocalAgentHost: ObservableObject {
             let streamChunks = params["streamChunks"] as? Bool ?? false
             let ws = await MainActor.run { self.workspace }
             let chunkHandler: (@Sendable (String) -> Void)? = streamChunks ? { chunk in
-                Task {
+                _ = Task<Void, Never> {
                     try? await rpc.notify("job.chunk", params: [
                         "turnId": turnId,
                         "chunk": chunk
