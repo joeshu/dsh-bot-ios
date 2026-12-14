@@ -92,6 +92,6 @@ test('OPT-1, OPT-2, OPT-5: bounded output, layout diagnostics, and version lock 
   assert.match(cardsSwift, /let cut = OutputCut\(activity\.result\)/)
 
   const projectYml = readFileSync(join(repoRoot, 'ios', 'project.yml'), 'utf8')
-  assert.match(projectYml, /MARKETING_VERSION:\s*"2\.6\.54"/)
-  assert.match(projectYml, /CURRENT_PROJECT_VERSION:\s*"108"/)
+  assert.match(projectYml, /MARKETING_VERSION:\s*"2\.6\.55"/)
+  assert.match(projectYml, /CURRENT_PROJECT_VERSION:\s*"109"/)
 })
