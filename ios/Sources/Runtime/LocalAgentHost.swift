@@ -1170,14 +1170,36 @@ public final class LocalAgentHost: ObservableObject {
         return result
     }
 
-    public struct SessionBoundModelRoute: Sendable, Equatable {
+    public struct SessionBoundModelRoute: Sendable, Equatable, Codable {
         public let providerId: String
         public let model: String
         public let baseUrl: String
         public let models: [String]
     }
 
-    public var sessionBoundRoutes: [String: SessionBoundModelRoute] = [:]
+    private static let persistedSessionRoutesKey = "dsbot.sessionBoundRoutes.v1"
+
+    private static func loadPersistedSessionBoundRoutes() -> [String: SessionBoundModelRoute] {
+        guard let data = UserDefaults.standard.data(forKey: persistedSessionRoutesKey),
+              let decoded = try? JSONDecoder().decode([String: SessionBoundModelRoute].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private static func savePersistedSessionBoundRoutes(_ routes: [String: SessionBoundModelRoute]) {
+        if let data = try? JSONEncoder().encode(routes) {
+            UserDefaults.standard.set(data, forKey: persistedSessionRoutesKey)
+        }
+    }
+
+    @Published public var sessionBoundRoutes: [String: SessionBoundModelRoute] = LocalAgentHost.loadPersistedSessionBoundRoutes() {
+        didSet {
+            if oldValue != sessionBoundRoutes {
+                Self.savePersistedSessionBoundRoutes(sessionBoundRoutes)
+            }
+        }
+    }
 
     public func upsertLLMProvider(
         id: String,
@@ -1437,18 +1459,24 @@ public final class LocalAgentHost: ObservableObject {
     }
 
     public func resolveSessionModelRoute(sessionId: String, requireExplicit: Bool = false) async -> (providerId: String, model: String, baseURL: String)? {
+        let canonicalId = resolveAddress(sessionId)?.canonicalSessionId ?? sessionId
         let generation = runtimeGeneration
-        guard let res = try? await channel?.request("providers.session.resolveRoute", params: ["sessionId": sessionId], timeoutSeconds: 8),
+        guard let res = try? await channel?.request("providers.session.resolveRoute", params: ["sessionId": canonicalId], timeoutSeconds: 8),
               generation == runtimeGeneration,
               let route = res["route"] as? [String: Any],
               !requireExplicit || route["isBound"] as? Bool == true,
               let pid = route["providerId"] as? String,
               let model = route["model"] as? String,
               let url = route["providerBaseURL"] as? String else { return nil }
-        if requireExplicit, sessionBoundRoutes[sessionId] == nil {
-            sessionBoundRoutes[sessionId] = SessionBoundModelRoute(
-                providerId: pid, model: model, baseUrl: url, models: [model]
-            )
+        if requireExplicit {
+            let existing = sessionBoundRoutes[canonicalId]
+            let models = existing?.providerId == pid && existing?.models.contains(model) == true
+                ? (existing?.models ?? [model])
+                : [model]
+            let updated = SessionBoundModelRoute(providerId: pid, model: model, baseUrl: url, models: models)
+            if existing != updated {
+                sessionBoundRoutes[canonicalId] = updated
+            }
         }
         return (pid, model, url)
     }

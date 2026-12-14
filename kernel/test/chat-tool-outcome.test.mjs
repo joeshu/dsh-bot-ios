@@ -29,7 +29,7 @@ test('live, full history and compact timeline use the same outcome function', ()
   const ui = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
   assert.match(ui, /if allCompleted \{ return "全部执行完成" \}/)
   const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
-  assert.match(chat, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*conversationFooterNotices/,
+  assert.match(chat, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*\.safeAreaInset\(edge: \.bottom, spacing: 0\)\s*\{\s*VStack\(spacing: 0\)\s*\{\s*conversationFooterNotices/,
     'the transcript must not reserve a second standalone navigation row')
   const composer = readFileSync(new URL('../../ios/Sources/UI/ChatComposerBarView.swift', import.meta.url), 'utf8')
   assert.match(composer, /jumpTitle: jumpTitle,[\s\S]*?onJumpToLatest: onJumpToLatest/,
@@ -187,11 +187,11 @@ test('continuation drafts stay short and describe tool success as an unverified 
 test('streaming layout protects compact titles, dark metadata, and separates live speed from session average', () => {
   const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
   const timeline = readFileSync(new URL('../../ios/Sources/UI/ChatTimelineComponents.swift', import.meta.url), 'utf8')
-  assert.match(timeline, /minHeight: expanded \? 32 : 26\)[\s\S]*?background\(expanded \? Color\.clear : ChatSurface\.thought[\s\S]*?maxWidth: expanded \? \.infinity : nil/)
-  assert.match(timeline, /struct CompactToolReceiptLabel[\s\S]*?conversationFont\(\.streamToolTitle\)[\s\S]*?padding\(\.vertical, 4\)[\s\S]*?frame\(minHeight: 30\)/)
+  assert.match(timeline, /minHeight: expanded \? 32 : 24\)[\s\S]*?background\(expanded \? Color\.clear : ChatSurface\.thought[\s\S]*?maxWidth: expanded \? \.infinity : nil/)
+  assert.match(timeline, /struct CompactToolReceiptLabel[\s\S]*?conversationFont\(\.streamToolTitle\)[\s\S]*?padding\(\.vertical, 3\)[\s\S]*?frame\(minHeight: 26\)/)
   const streaming = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
-  assert.match(chat, /VStack\(alignment: \.leading, spacing: 6\) \{\s*ForEach\(slices\)/)
-  assert.match(streaming, /VStack\(alignment: \.leading, spacing: 6\) \{\s*ForEach\(group\.segments\)/)
+  assert.match(chat, /VStack\(alignment: \.leading, spacing: 4\) \{\s*ForEach\(slices\)/)
+  assert.match(streaming, /VStack\(alignment: \.leading, spacing: 4\) \{\s*ForEach\(group\.segments\)/)
   assert.doesNotMatch(chat, /DSMarkdownText\(visible, headingMessageID: part.id\).equatable\(\)\s*\.padding\(\.horizontal/)
   assert.doesNotMatch(streaming, /\.equatable\(\)\s*\.padding\(\.horizontal, DS.Space.sm\)\s*\}\s*case \.toolGroup/)
   const header = readFileSync(new URL('../../ios/Sources/UI/ChatCockpitHeaderView.swift', import.meta.url), 'utf8')

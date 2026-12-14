@@ -16,7 +16,7 @@ test('P1 & Message Footers: ChatView avoids corner-clipping non-bubble assistant
   assert.doesNotMatch(chatView, /Text\("你"\)/, 'redundant user header above user bubble should be removed');
   assert.match(chatView, /UserMessageFooterBar\(/, 'user bubbles must render bottom right-aligned UserMessageFooterBar');
   assert.match(chatView, /turnTelemetry:\s*msg\.id == sessionMessages\.last\?\.id/, 'latest assistant footer should pass turnTelemetry');
-  assert.match(chatView, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*conversationFooterNotices/,
+  assert.match(chatView, /conversationScrollRegion\(proxy: proxy, timeline: timeline\)\s*\.safeAreaInset\(edge: \.bottom, spacing: 0\)\s*\{\s*VStack\(spacing: 0\)\s*\{\s*conversationFooterNotices/,
     'latest navigation must not reserve a separate row in the reading viewport');
   assert.match(chatView, /composerBar\([\s\S]*?jumpTitle: jumpTitle,[\s\S]*?onJumpToLatest:/,
     'latest navigation belongs in the existing metrics row below the composer');

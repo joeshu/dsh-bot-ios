@@ -609,21 +609,28 @@ extension ChatView {
             }
             .padding(.horizontal, DS.Space.s12)
             .padding(.vertical, 6)
-            .background(ChatSurface.composer)
+            .background {
+                RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
+                            .fill(ChatSurface.composer.opacity(0.68))
+                    )
+            }
             .clipShape(RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: DS.Radius.lg, style: .continuous)
                     .strokeBorder(
-                        composerFocused ? DS.Color.accent.opacity(0.32) : DS.Color.hairline,
+                        composerFocused ? DS.Color.accent.opacity(0.32) : DS.Color.hairline.opacity(0.85),
                         lineWidth: composerFocused ? 1.0 : DS.Border.hairline
                     )
                     .animation(reduceScrollMotion ? nil : DS.Motion.micro, value: composerFocused)
             )
             .dsElevation(composerFocused ? .floating : .card)
             .padding(.horizontal, DS.Space.sm)
-            .padding(.top, DS.Space.xs)
+            .padding(.top, 4)
             .padding(.bottom, 2)
-            .background(ChatSurface.canvas)
+            .background(Color.clear)
         }
     }
 

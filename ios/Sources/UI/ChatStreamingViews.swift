@@ -655,7 +655,7 @@ public struct StreamingTurnRow: View, Equatable {
                                    activitiesByID: [String: DSHToolActivity],
                                    hasMultipleTextSegments: Bool,
                                    focusedToolRowID: String?) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(group.segments) { segment in
                 segmentView(segment, activitiesByID: activitiesByID,
                             hasMultipleTextSegments: hasMultipleTextSegments,

@@ -195,8 +195,8 @@ struct ChatThinkingDisclosure: View, Equatable {
                     disclosureChevron
                 }
                 .padding(.horizontal, expanded ? 10 : 9)
-                .padding(.vertical, expanded ? 4 : 3)
-                .frame(minHeight: expanded ? 32 : 26)
+                .padding(.vertical, expanded ? 4 : 2.5)
+                .frame(minHeight: expanded ? 32 : 24)
                 .background(expanded ? Color.clear : ChatSurface.thought,
                             in: RoundedRectangle(cornerRadius: expanded ? DS.Radius.sm : 10, style: .continuous))
                 .contentShape(Rectangle())
@@ -450,16 +450,16 @@ struct CompactToolReceiptLabel: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .padding(.vertical, 3)
+        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(
                     hasFailure ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline.opacity(0.65),
                     lineWidth: DS.Border.hairline
                 )
         }
-        .frame(minHeight: 30)
+        .frame(minHeight: 26)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)

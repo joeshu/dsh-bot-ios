@@ -117,24 +117,29 @@ test('streaming UI hides duplicate connecting status row, quotes inline into com
 
   assert.match(streaming, /\.preparingTool where runningReceiptIsVisible,\s*\.connecting where runningReceiptIsVisible:/)
   assert.match(chat, /onSelectToSteer:\s*\{[\s\S]*?composerFocused = true/)
-  assert.match(chat, /\.toolbarBackground\(ChatSurface\.canvas\.opacity\(0\.96\), for: \.navigationBar\)/)
+  assert.match(chat, /\.toolbarBackground\(\.ultraThinMaterial, for: \.navigationBar\)/)
+  assert.match(chat, /\.safeAreaInset\(edge: \.bottom, spacing: 0\)/)
   assert.match(design, /static func styleInlineMarkdown\(/)
   assert.match(timeline, /maxWidth: expanded \? \.infinity : nil/)
 })
 
-test('history re-entry uses 200-event batches, stale-while-revalidate cache, and ProcessTool Equatable tracks autoExpandFailure', () => {
+test('history re-entry uses 200-event batches, stale-while-revalidate cache, persisted sessionBoundRoutes, and ProcessTool Equatable tracks autoExpandFailure', () => {
   const entry = read('kernel/runtime/dsh-ios-entry.mjs')
   const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift')
   const composer = read('ios/Sources/UI/ChatComposerBarView.swift')
+  const palette = read('ios/Sources/UI/ChatSessionQuickPalette.swift')
   const tabs = read('ios/Sources/UI/UnifiedConversationsTabView.swift')
 
   assert.match(entry, /const batchSize = events\.length === 0 \? 200 :/)
   assert.doesNotMatch(host, /self\.messagesBySession\[changedId\] = nil/)
   assert.match(host, /let prefetchTargets = activityByID/)
+  assert.match(host, /persistedSessionRoutesKey = "dsbot\.sessionBoundRoutes\.v1"/)
+  assert.match(host, /let canonicalId = resolveAddress\(sessionId\)\?\.canonicalSessionId \?\? sessionId/)
   assert.match(tabs, /host\.loadSessionHistory\(thread\.sessionId\)/)
   assert.match(timeline, /extension ChatTimelineProcessTool: Equatable[\s\S]*?lhs\.autoExpandFailure == rhs\.autoExpandFailure/)
   assert.match(composer, /if !dynamicType\.isAccessibilitySize && !isPlanMode/)
+  assert.match(palette, /private var categoryStrip: some View/)
 })
 
 

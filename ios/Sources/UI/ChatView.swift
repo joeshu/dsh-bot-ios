@@ -376,8 +376,19 @@ public struct ChatView: View {
         .onChange(of: chatScenePhase) { phase in
             if phase == .background && liveBot.isPrivate { lockPrivateConversation() }
         }
+        .onChange(of: host.state) { nextState in
+            guard nextState == .ready, !isLocked else { return }
+            let sessionId = activeSessionId
+            Task {
+                let route = await host.resolveSessionModelRoute(sessionId: sessionId, requireExplicit: true)
+                guard activeSessionId == sessionId, !isLocked else { return }
+                if let bound = host.sessionBoundRoutes[sessionId]?.model ?? route?.model {
+                    selectedModel = bound
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(ChatSurface.canvas.opacity(0.96), for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -1044,79 +1055,82 @@ public struct ChatView: View {
                     if topPill == .outline { conversationReadingPill(proxy: proxy) }
                     if topPill == .locating { conversationStepNavigator(proxy: proxy, timeline: timeline) }
                     conversationScrollRegion(proxy: proxy, timeline: timeline)
-
-                    conversationFooterNotices
-                    let sessionApprovals = host.pendingApprovals.filter { $0.sessionId == activeSessionId }
-                    let sessionQuestions = host.pendingDSHQuestions.filter { $0.sessionId == activeSessionId }
-                    BottomApprovalDockView(
-                        approvals: sessionApprovals,
-                        questions: sessionQuestions,
-                        onRespondApproval: { approval, approved in
-                            Task { await host.respondToApproval(id: approval.id, approved: approved) }
-                        },
-                        onApproveAndTrustSandbox: { approval in
-                            Task { await host.approveAndSwitchToAutoReview(id: approval.id) }
-                        },
-                        onApproveSessionLease: { approval in
-                            Task { await host.respondToApprovalWithLease(id: approval.id) }
-                        },
-                        onSubmitQuestion: { question, answers in
-                            Task { await host.respondToDSHQuestion(id: question.id, answers: answers) }
-                        },
-                        onOpenFullSheet: {
-                            pendingQuestionFocusID = nil
-                            activeSheet = .pendingDecision
-                        },
-                        inFlightIDs: host.inFlightRequestIDs,
-                        isCancelling: host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling,
-                        approvalErrorIDs: host.approvalReceiptErrors,
-                        questionErrorIDs: host.questionReceiptErrors,
-                        onOpenQuestion: { id in
-                            pendingQuestionFocusID = id
-                            activeSheet = .pendingDecision
-                        }
-                    )
-                    .background {
-                        GeometryReader { geo in
-                            Color.clear.preference(key: ChatApprovalDockHeightPreferenceKey.self, value: geo.size.height)
-                        }
-                    }
-                    .onPreferenceChange(ChatApprovalDockHeightPreferenceKey.self) { h in
-                        let effective = (sessionApprovals.isEmpty && sessionQuestions.isEmpty) ? 0 : h
-                        if abs(measuredApprovalDockHeight - effective) > 1 { measuredApprovalDockHeight = effective }
-                    }
-                    .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
-                    if sessionApprovals.isEmpty && sessionQuestions.isEmpty {
-                        chatFlowStatus {
-                            if let suggestion = suggestedToolActivity {
-                                toolchainHint(suggestion)
-                            } else if !isLocked, !composerFocused, topPill != .locating,
-                               let owner = timeline.replyChrome.latestUserID,
-                               !timeline.navigation.records.isEmpty,
-                               (selectedTimelineStepID?.hasPrefix("tool-") == true
-                                   || (!host.isSessionStreaming(activeSessionId)
-                                       && timeline.navigation.failureCount > 0
-                                       && ChatTurnToolSummary.laterSuccessfulCall(in: timeline.navigation.records) == nil)),
-                               hiddenToolNavigation != activeSessionId + ":" + owner {
-                                toolRecordNavigator(owner: owner, timeline: timeline, proxy: proxy)
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            VStack(spacing: 0) {
+                                conversationFooterNotices
+                                let sessionApprovals = host.pendingApprovals.filter { $0.sessionId == activeSessionId }
+                                let sessionQuestions = host.pendingDSHQuestions.filter { $0.sessionId == activeSessionId }
+                                BottomApprovalDockView(
+                                    approvals: sessionApprovals,
+                                    questions: sessionQuestions,
+                                    onRespondApproval: { approval, approved in
+                                        Task { await host.respondToApproval(id: approval.id, approved: approved) }
+                                    },
+                                    onApproveAndTrustSandbox: { approval in
+                                        Task { await host.approveAndSwitchToAutoReview(id: approval.id) }
+                                    },
+                                    onApproveSessionLease: { approval in
+                                        Task { await host.respondToApprovalWithLease(id: approval.id) }
+                                    },
+                                    onSubmitQuestion: { question, answers in
+                                        Task { await host.respondToDSHQuestion(id: question.id, answers: answers) }
+                                    },
+                                    onOpenFullSheet: {
+                                        pendingQuestionFocusID = nil
+                                        activeSheet = .pendingDecision
+                                    },
+                                    inFlightIDs: host.inFlightRequestIDs,
+                                    isCancelling: host.isSessionStreaming(activeSessionId) && host.liveStream(for: activeSessionId).phase == .cancelling,
+                                    approvalErrorIDs: host.approvalReceiptErrors,
+                                    questionErrorIDs: host.questionReceiptErrors,
+                                    onOpenQuestion: { id in
+                                        pendingQuestionFocusID = id
+                                        activeSheet = .pendingDecision
+                                    }
+                                )
+                                .background {
+                                    GeometryReader { geo in
+                                        Color.clear.preference(key: ChatApprovalDockHeightPreferenceKey.self, value: geo.size.height)
+                                    }
+                                }
+                                .onPreferenceChange(ChatApprovalDockHeightPreferenceKey.self) { h in
+                                    let effective = (sessionApprovals.isEmpty && sessionQuestions.isEmpty) ? 0 : h
+                                    if abs(measuredApprovalDockHeight - effective) > 1 { measuredApprovalDockHeight = effective }
+                                }
+                                .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
+                                if sessionApprovals.isEmpty && sessionQuestions.isEmpty {
+                                    chatFlowStatus {
+                                        if let suggestion = suggestedToolActivity {
+                                            toolchainHint(suggestion)
+                                        } else if !isLocked, !composerFocused, topPill != .locating,
+                                           let owner = timeline.replyChrome.latestUserID,
+                                           !timeline.navigation.records.isEmpty,
+                                           (selectedTimelineStepID?.hasPrefix("tool-") == true
+                                               || (!host.isSessionStreaming(activeSessionId)
+                                                   && timeline.navigation.failureCount > 0
+                                                   && ChatTurnToolSummary.laterSuccessfulCall(in: timeline.navigation.records) == nil)),
+                                           hiddenToolNavigation != activeSessionId + ":" + owner {
+                                            toolRecordNavigator(owner: owner, timeline: timeline, proxy: proxy)
+                                        }
+                                    }
+                                }
+                                composerBar(
+                                    jumpTitle: jumpTitle,
+                                    onJumpToLatest: jumpTitle == nil ? nil : { returnToLatest(using: proxy) }
+                                )
+                                .background {
+                                    GeometryReader { geo in
+                                        Color.clear.preference(key: ChatComposerHeightPreferenceKey.self, value: geo.size.height)
+                                    }
+                                }
+                                .onPreferenceChange(ChatComposerHeightPreferenceKey.self) { h in
+                                    if abs(measuredComposerHeight - h) > 1 { measuredComposerHeight = h }
+                                }
+                                .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                             }
+                            .background(Color.clear)
                         }
-                    }
-                    composerBar(
-                        jumpTitle: jumpTitle,
-                        onJumpToLatest: jumpTitle == nil ? nil : { returnToLatest(using: proxy) }
-                    )
-                        .background {
-                            GeometryReader { geo in
-                                Color.clear.preference(key: ChatComposerHeightPreferenceKey.self, value: geo.size.height)
-                            }
-                        }
-                        .onPreferenceChange(ChatComposerHeightPreferenceKey.self) { h in
-                            if abs(measuredComposerHeight - h) > 1 { measuredComposerHeight = h }
-                        }
-                        .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                 }
-
                 .background(ChatSurface.canvas)
 
                 // The optional telemetry peek is independent of the reading controls.
@@ -1433,7 +1447,7 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: DS.Space.xxs) {
+            LazyVStack(alignment: .leading, spacing: 3) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
@@ -2654,7 +2668,7 @@ public struct ChatView: View {
         let readerSession = activeSessionId
         let readerGeneration = composerGeneration
         if !isUser, let slices = message.assistantSlices() {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(slices) { part in
                     if part.kind == .thinking {
                         ChatTimelineRail(number: stepNumbers[part.id]) {
