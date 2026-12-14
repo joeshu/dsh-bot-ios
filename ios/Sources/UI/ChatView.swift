@@ -2062,8 +2062,8 @@ public struct ChatView: View {
                         }
                     },
                     onOpenThinking: { snapshot in
-                        guard activeSessionId == ownerSession, !isLocked else { return }
-                        thinkingReaderSnapshot = snapshot
+                        presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
+                                        sessionID: ownerSession, generation: composerGeneration)
                     }
                 )
                 .background { readerGeometry(id: row.id) }

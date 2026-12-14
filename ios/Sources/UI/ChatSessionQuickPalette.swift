@@ -13,14 +13,14 @@ struct ChatSessionQuickPalette: View {
         case model
     }
 
-    struct QuickSkillOption: Identifiable, Equatable {
+    struct QuickSkillOption: Identifiable, Equatable, Sendable {
         let id: String
         let name: String
         let preview: String
         let body: String
     }
 
-    struct QuickModelOption: Identifiable, Equatable {
+    struct QuickModelOption: Identifiable, Equatable, Sendable {
         let id: String
         let providerId: String
         let providerName: String
