@@ -40,10 +40,11 @@ extension ChatView {
                 }
             }
             Button { dispatchSessionAction(.topics) } label: {
+                let phaseTint = headerPhaseColor(isRunning: isRunning)
                 HStack(spacing: 4) {
                     if isRunning && horizontalSize == .compact {
                         Circle()
-                            .fill(DS.Color.statusRunning)
+                            .fill(phaseTint)
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                     }
@@ -54,7 +55,7 @@ extension ChatView {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         if isRunning, horizontalSize != .compact, let routed = model.routed {
-                            Text("本轮 · \(routed)")
+                            Text("本轮 · \(ToolIntentPresenter.shortModelName(routed))")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(DS.Color.inkSecondary)
                                 .lineLimit(1)
@@ -62,7 +63,7 @@ extension ChatView {
                         } else if let subtitle = headerCompactSubtitle(isRunning: isRunning, routedModel: model.routed) {
                             Text(subtitle)
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(isRunning ? DS.Color.statusRunning : DS.Color.inkTertiary)
+                                .foregroundStyle(isRunning ? phaseTint : DS.Color.inkTertiary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -85,9 +86,18 @@ extension ChatView {
         .frame(height: DS.Space.minTap)
     }
 
+    private func headerPhaseColor(isRunning: Bool) -> Color {
+        guard isRunning else { return DS.Color.inkTertiary }
+        switch host.liveStream(for: activeSessionId).phase {
+        case .thinking: return DS.Color.statusThinking
+        case .awaitingApproval, .cancelling: return DS.Color.statusWarning
+        case .connecting, .preparingTool, .toolRunning, .generating: return DS.Color.statusRunning
+        }
+    }
+
     private func headerCompactSubtitle(isRunning: Bool, routedModel: String?) -> String? {
         let modelName = (routedModel?.isEmpty == false ? routedModel : nil) ?? selectedModel
-        let shortModel = modelName.split(separator: "/").last.map(String.init) ?? modelName
+        let shortModel = ToolIntentPresenter.shortModelName(modelName)
         if isRunning {
             let phaseText: String
             switch host.liveStream(for: activeSessionId).phase {

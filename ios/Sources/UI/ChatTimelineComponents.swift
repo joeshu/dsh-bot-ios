@@ -1165,10 +1165,9 @@ struct ChatTimelineCompactTool: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .frame(maxWidth: .infinity,
-                       minHeight: DS.Space.minTap, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, DS.Space.sm)
-                .padding(.vertical, 2)
+                .padding(.vertical, 6)
                 .background(DS.Color.surface, in: RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous)
@@ -1179,7 +1178,7 @@ struct ChatTimelineCompactTool: View {
             }
         }
         .buttonStyle(.plain)
-        .frame(minHeight: DS.Space.minTap)
+        .frame(minHeight: 26)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(intent.title)
         .accessibilityValue([intent.outcomeSummary, intent.errorSnippet, approval].compactMap { $0 }.joined(separator: "，"))
@@ -1854,7 +1853,7 @@ struct ChatProcessWorklogCard: View {
                         .padding(.vertical, 2)
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(group.unresolvedFailedActivities) { failedActivity in
                             let fileAction: (() -> Void)? = {
                                 guard let open = onOpenFile,
@@ -1887,7 +1886,7 @@ struct ChatProcessWorklogCard: View {
                         .padding(.leading, 8)
                         .padding(.vertical, 2)
 
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(group.rows) { inner in
                             worklogRow(inner)
                         }

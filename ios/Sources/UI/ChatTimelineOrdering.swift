@@ -418,6 +418,7 @@ final class ChatTranscriptProjection {
         let messages: [ChatMessageItem]
         let activities: [DSHToolActivity]
         let approvals: [DSHApprovalAudit]
+        let isStreamingTurn: Bool
     }
 
     private var prior: (input: Input, settled: Settled, snapshot: Snapshot)?
@@ -465,7 +466,8 @@ final class ChatTranscriptProjection {
             }
         }
         let settled = Settled(sessionID: input.sessionID, messages: input.messages,
-                              activities: old, approvals: input.showsApprovals ? sessionAudits : [])
+                              activities: old, approvals: input.showsApprovals ? sessionAudits : [],
+                              isStreamingTurn: input.activeTurnID != nil)
         let rows: [ChatTranscriptRow]
         let reusedStepLayout: Bool
         if let previous, previous.settled == settled {
@@ -563,7 +565,8 @@ final class ChatTranscriptProjection {
     private static func refreshToolReceipts(from old: Settled, to new: Settled,
                                             rows: [ChatTranscriptRow]) -> [ChatTranscriptRow]? {
         guard old.sessionID == new.sessionID, old.messages == new.messages,
-              old.approvals == new.approvals, old.activities.count == new.activities.count else { return nil }
+              old.approvals == new.approvals, old.activities.count == new.activities.count,
+              old.isStreamingTurn == new.isStreamingTurn else { return nil }
         let replacements = Dictionary(new.activities.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard replacements.count == new.activities.count, old.activities.allSatisfy({ prior in
             guard let updated = replacements[prior.id] else { return false }
@@ -605,17 +608,17 @@ final class ChatTranscriptProjection {
         // Keep each invocation separately addressable, while presenting adjacent
         // tool receipts as one collapsible group and folding multi-step completed
         // thinking + tool preambles above the final assistant reply into a worklog.
-        return coalesceSettledWorklogs(coalesceToolBursts(sorted))
+        return coalesceSettledWorklogs(coalesceToolBursts(sorted), isStreamingTurn: input.isStreamingTurn)
     }
 
-    private static func isPreambleProcessRow(_ row: ChatTranscriptRow) -> Bool {
+    private static func isPreambleProcessRow(_ row: ChatTranscriptRow, allowIncompleteReasoning: Bool = false) -> Bool {
         switch row {
         case .tool, .toolBurst:
             return true
         case .message(let item):
             return item.role == "assistant"
                 && !item.reasoning.isEmpty
-                && item.incomplete != true
+                && (allowIncompleteReasoning || item.incomplete != true)
                 && item.historyPreview != true
                 && !DSChatControlText.hasVisibleAssistantContent(item.content)
         case .worklog, .approval:
@@ -624,8 +627,8 @@ final class ChatTranscriptProjection {
     }
 
     /// Folds multi-step intermediate thinking + tool chains that precede a final
-    /// visible assistant reply in a completed turn into one expandable worklog row.
-    static func coalesceSettledWorklogs(_ rows: [ChatTranscriptRow]) -> [ChatTranscriptRow] {
+    /// visible assistant reply (or a stopped/interrupted turn boundary) into one expandable worklog row.
+    static func coalesceSettledWorklogs(_ rows: [ChatTranscriptRow], isStreamingTurn: Bool = false) -> [ChatTranscriptRow] {
         var result: [ChatTranscriptRow] = []
         var preamble: [ChatTranscriptRow] = []
         result.reserveCapacity(rows.count)
@@ -656,7 +659,7 @@ final class ChatTranscriptProjection {
         }
 
         for row in rows {
-            if isPreambleProcessRow(row) {
+            if isPreambleProcessRow(row, allowIncompleteReasoning: !isStreamingTurn) {
                 preamble.append(row)
                 continue
             }
@@ -672,7 +675,7 @@ final class ChatTranscriptProjection {
                 result.append(row)
             }
         }
-        flushPreamble(foldIfEligible: !preambleHasRunningTool())
+        flushPreamble(foldIfEligible: !isStreamingTurn && !preambleHasRunningTool())
         return result
     }
 

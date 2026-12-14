@@ -865,7 +865,7 @@ public struct StreamingTurnRow: View, Equatable {
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
         let activitiesByID = indexedActivities
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 6) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
@@ -1042,7 +1042,7 @@ public struct StreamingTurnRow: View, Equatable {
                         .frame(width: 1.5)
                         .padding(.leading, 8)
                         .padding(.vertical, 2)
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(groupSegments(foldedSegments)) { group in
                             timelineGroupView(group, activitiesByID: activitiesByID,
                                               hasMultipleTextSegments: hasMultipleTextSegments,
