@@ -1756,3 +1756,163 @@ struct ChatAssistantIdentity: View {
         .accessibilityLabel(spokenLabel)
     }
 }
+
+/// Compact collapsible worklog card folding multi-step intermediate thinking + tool chains
+/// preceding a final assistant answer into a single scannable 26pt summary pill.
+struct ChatProcessWorklogCard: View {
+    let group: ChatWorklogGroup
+    let sessionID: String
+    let approvalSummaries: [String: String]
+    let focusedToolRowID: String?
+    let toolFocusRequest: UUID?
+    let onViewToolFull: (DSHToolActivity) -> Void
+    let onOpenFile: ((String) -> Void)?
+    let onOpenThinking: ((ChatThinkingReaderSnapshot) -> Void)?
+
+    @State private var isExpanded: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var summaryTitle: String {
+        var parts: [String] = []
+        if group.thinkingCount > 0 { parts.append("思考 \(group.thinkingCount)") }
+        if group.toolCount > 0 { parts.append("工具 \(group.toolCount)") }
+        let base = parts.isEmpty ? "过程记录 \(group.rows.count) 步" : parts.joined(separator: " · ")
+        if group.hasUnresolvedFailure {
+            return "\(base) · \(group.failedCount) 项失败"
+        }
+        return "已完成 \(base)"
+    }
+
+    private var containsFocusedTool: Bool {
+        guard let focused = focusedToolRowID else { return false }
+        return group.activities.contains { "tool-\($0.id)" == focused }
+    }
+
+    private var effectiveExpanded: Bool { isExpanded }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button {
+                DSHaptics.impact(.soft)
+                withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: group.hasUnresolvedFailure ? "exclamationmark.triangle.fill" : "checklist.checked")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(group.hasUnresolvedFailure ? DS.Color.statusDanger : DS.Color.inkSecondary)
+                        .accessibilityHidden(true)
+
+                    Text(summaryTitle)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(group.hasUnresolvedFailure ? DS.Color.statusDanger : DS.Color.inkSecondary)
+                        .lineLimit(1)
+
+                    if let latest = group.latestToolName, !effectiveExpanded {
+                        Text(ToolIntentPresenter.localizedToolBadge(for: latest).label)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(DS.Color.hairline.opacity(0.45), in: Capsule())
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: effectiveExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .frame(minHeight: 26)
+                .background(
+                    (group.hasUnresolvedFailure ? DS.Color.statusDanger.opacity(0.08) : DS.Color.surface.opacity(0.7)),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        group.hasUnresolvedFailure ? DS.Color.statusDanger.opacity(0.32) : DS.Color.hairline.opacity(0.8),
+                        lineWidth: DS.Border.hairline
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(summaryTitle)，\(effectiveExpanded ? "点按收起" : "点按展开查看明细")")
+
+            if effectiveExpanded {
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(DS.Color.hairline)
+                        .frame(width: 1.5)
+                        .padding(.leading, 8)
+                        .padding(.vertical, 2)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(group.rows) { inner in
+                            worklogRow(inner)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.top, 2)
+                .transition(.opacity)
+            }
+        }
+        .onAppear {
+            if containsFocusedTool || group.hasUnresolvedFailure {
+                isExpanded = true
+            }
+        }
+        .onChange(of: toolFocusRequest) { _ in
+            if containsFocusedTool {
+                isExpanded = true
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func worklogRow(_ inner: ChatTranscriptRow) -> some View {
+        switch inner {
+        case .message(let msg) where msg.role == "assistant" && !msg.reasoning.isEmpty:
+            ChatThinkingDisclosure(
+                content: msg.reasoning,
+                presentationID: "worklog-\(msg.id)",
+                isComplete: true,
+                isCurrentTurn: false,
+                onOpenReader: onOpenThinking
+            )
+            .equatable()
+        case .tool(let activity):
+            let fileAction: (() -> Void)? = {
+                guard let open = onOpenFile,
+                      activity.phase == "completed",
+                      let path = activity.fileSummary ?? activity.actionSummary,
+                      !path.isEmpty else { return nil }
+                return { open(path) }
+            }()
+            ChatTimelineCompactTool(
+                activity: activity,
+                approval: approvalSummaries[activity.id],
+                onOpen: { onViewToolFull(activity) },
+                onOpenFile: fileAction
+            )
+            .equatable()
+        case .toolBurst(let burst):
+            DSHToolBurstCard(
+                activities: burst,
+                approvalSummaries: approvalSummaries,
+                onViewFull: onViewToolFull,
+                onOpenFile: onOpenFile,
+                focusedToolRowID: focusedToolRowID,
+                toolFocusRequest: toolFocusRequest
+            )
+            .equatable()
+        default:
+            EmptyView()
+        }
+    }
+}
+

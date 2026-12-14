@@ -47,7 +47,7 @@ extension ChatView {
                             .frame(width: 6, height: 6)
                             .accessibilityHidden(true)
                     }
-                    VStack(spacing: 1) {
+                    VStack(spacing: 0.5) {
                         Text(activeThread.isDefault ? liveBot.name : activeThread.title)
                             .font(DS.Font.navTitle)
                             .foregroundStyle(DS.Color.inkPrimary)
@@ -55,8 +55,14 @@ extension ChatView {
                             .truncationMode(.middle)
                         if isRunning, horizontalSize != .compact, let routed = model.routed {
                             Text("本轮 · \(routed)")
-                                .font(.caption2)
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(DS.Color.inkSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else if let subtitle = headerCompactSubtitle(isRunning: isRunning, routedModel: model.routed) {
+                            Text(subtitle)
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(isRunning ? DS.Color.statusRunning : DS.Color.inkTertiary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -67,9 +73,9 @@ extension ChatView {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 11)
-                .padding(.vertical, 5)
-                .background(DS.Color.surface.opacity(0.75), in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.7), lineWidth: DS.Border.hairline))
+                .padding(.vertical, 4)
+                .background(DS.Color.surface.opacity(0.78), in: Capsule())
+                .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.75), lineWidth: DS.Border.hairline))
             }
             .buttonStyle(.plain)
             .frame(height: DS.Space.minTap)
@@ -77,6 +83,24 @@ extension ChatView {
             .accessibilityValue(activeThread.title + (model.routed.map { "，本轮路由模型 \($0)" } ?? ""))
         }
         .frame(height: DS.Space.minTap)
+    }
+
+    private func headerCompactSubtitle(isRunning: Bool, routedModel: String?) -> String? {
+        let modelName = (routedModel?.isEmpty == false ? routedModel : nil) ?? selectedModel
+        let shortModel = modelName.split(separator: "/").last.map(String.init) ?? modelName
+        if isRunning {
+            let phaseText: String
+            switch host.liveStream(for: activeSessionId).phase {
+            case .thinking: phaseText = "思考中"
+            case .preparingTool, .toolRunning: phaseText = "调用工具"
+            case .awaitingApproval: phaseText = "待审批"
+            case .cancelling: phaseText = "停止中"
+            case .connecting: phaseText = "连接中"
+            case .generating: phaseText = "生成中"
+            }
+            return shortModel.isEmpty ? phaseText : "\(phaseText) · \(shortModel)"
+        }
+        return shortModel.isEmpty ? nil : shortModel
     }
 
     @ViewBuilder

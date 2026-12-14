@@ -213,8 +213,21 @@ extension ChatView {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(DS.Color.accent.opacity(0.06))
+                .padding(.vertical, 6)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(DS.Color.accent.opacity(0.06))
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(DS.Color.hairline.opacity(0.85), lineWidth: DS.Border.hairline)
+                )
+                .padding(.horizontal, DS.Space.sm)
+                .padding(.bottom, 5)
             }
             if !attachedFiles.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -290,10 +303,16 @@ extension ChatView {
                         }
                     }
                     .animation(reduceScrollMotion ? nil : DS.Motion.micro, value: attachedFiles.map(\.id))
-                    .padding(.horizontal, DS.Space.s12)
-                    .padding(.vertical, DS.Space.xs)
+                    .padding(.horizontal, DS.Space.sm)
+                    .padding(.vertical, 5)
                 }
-                .background(DS.Color.surface.opacity(0.75))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(DS.Color.hairline.opacity(0.85), lineWidth: DS.Border.hairline)
+                )
+                .padding(.horizontal, DS.Space.sm)
+                .padding(.bottom, 5)
             }
             if let ref = referencedBot {
                 HStack(spacing: 8) {
@@ -315,10 +334,60 @@ extension ChatView {
                     }
                     .buttonStyle(DSPressableButtonStyle())
                 }
-                .padding(.horizontal, DS.Space.md)
-                .padding(.vertical, DS.Space.xs)
-                .background(DS.Color.statusThinking.opacity(0.08))
+                .padding(.horizontal, DS.Space.s12)
+                .padding(.vertical, 6)
+                .background {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(DS.Color.statusThinking.opacity(0.08))
+                        )
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(DS.Color.hairline.opacity(0.85), lineWidth: DS.Border.hairline)
+                )
+                .padding(.horizontal, DS.Space.sm)
+                .padding(.bottom, 5)
                 .transition(reduceScrollMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+            if let jumpTitle, let onJumpToLatest {
+                let isLive = host.isSessionStreaming(activeSessionId)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(action: onJumpToLatest) {
+                        HStack(spacing: 5) {
+                            if isLive {
+                                Circle()
+                                    .fill(DS.Color.statusRunning)
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text("实时输出")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                            }
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(DS.Color.accent)
+                        .padding(.horizontal, isLive ? 11 : 10)
+                        .frame(minWidth: 34, minHeight: 34)
+                        .background {
+                            Capsule()
+                                .fill(.ultraThinMaterial)
+                                .overlay(Capsule().fill(ChatSurface.composer.opacity(0.65)))
+                        }
+                        .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.28), lineWidth: DS.Border.hairline))
+                        .dsElevation(.floating)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(DSPressableButtonStyle())
+                    .accessibilityLabel(jumpTitle)
+                    .accessibilityHint("跳到底部并继续跟随新回复")
+                }
+                .padding(.horizontal, DS.Space.s12)
+                .padding(.bottom, 6)
+                .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.92).combined(with: .opacity))
             }
             // Keep the input at a stable structural location while focus and stream state change.
             VStack(spacing: 0) {
@@ -595,7 +664,7 @@ extension ChatView {
                         }
                     }
                 }
-                if !composerFocused || jumpTitle != nil {
+                if !composerFocused {
                     ChatSessionMetricsButton(
                         streamMetrics: host.liveStream(for: activeSessionId).liveMetrics,
                         metrics: host.telemetryBySession[activeSessionId],
@@ -603,7 +672,8 @@ extension ChatView {
                         awaitingRetry: host.retryRequests[activeSessionId] != nil,
                         onOpen: { activeSheet = .statistics },
                         jumpTitle: jumpTitle,
-                        onJumpToLatest: onJumpToLatest
+                        onJumpToLatest: onJumpToLatest,
+                        showInlineJump: false
                     )
                 }
             }

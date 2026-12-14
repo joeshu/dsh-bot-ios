@@ -43,6 +43,22 @@ struct ChatProcessEntry: Identifiable {
                 result.append(tool(activity, snapshot: snapshot))
             case .toolBurst(let activities):
                 result.append(contentsOf: activities.map { tool($0, snapshot: snapshot, target: row.id) })
+            case .worklog(let group):
+                for inner in group.rows {
+                    switch inner {
+                    case .message(let msg) where msg.role == "assistant" && !msg.reasoning.isEmpty:
+                        let id = msg.id + ":thinking"
+                        result.append(Self(id: id, targetID: row.id, partID: id, kind: .thinking,
+                            title: "思考", preview: String(msg.reasoning.prefix(180)),
+                            number: snapshot.stepNumbers[id], isCurrent: currentTargets.contains(row.id)))
+                    case .tool(let activity):
+                        result.append(tool(activity, snapshot: snapshot, target: row.id))
+                    case .toolBurst(let activities):
+                        result.append(contentsOf: activities.map { tool($0, snapshot: snapshot, target: row.id) })
+                    default:
+                        break
+                    }
+                }
             case .approval(let audit):
                 result.append(Self(id: row.id, targetID: audit.id, partID: nil, kind: .approval,
                     title: audit.outcomeLabel, preview: audit.toolName, number: nil, isCurrent: false))

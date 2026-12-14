@@ -159,6 +159,9 @@ public struct ChatView: View {
     @State var measuredComposerHeight: CGFloat = 62
     @State var measuredApprovalDockHeight: CGFloat = 0
     @State var recentWorkspaceFilePaths: [String] = []
+    @State var quickPaletteSkills: [ChatSessionQuickPalette.QuickSkillOption] = []
+    @State var quickPaletteModels: [ChatSessionQuickPalette.QuickModelOption] = []
+    @State var quickPaletteRecentActions: [ChatSessionAction] = ChatSessionQuickPalette.loadRecentActions()
     @StateObject var sessionReadModel = ChatSessionReadModel()
     struct ChatReference {
         let bot: BotProfile
@@ -985,6 +988,64 @@ public struct ChatView: View {
         }
     }
 
+    private func refreshQuickPaletteData() {
+        quickPaletteRecentActions = ChatSessionQuickPalette.loadRecentActions()
+        let workspaceRoot = host.workspace
+        let isPrivate = liveBot.isPrivate
+        Task.detached(priority: .utility) {
+            var foundSkills: [ChatSessionQuickPalette.QuickSkillOption] = []
+            if !isPrivate {
+                var seen = Set<String>()
+                let dirs = [
+                    workspaceRoot.appendingPathComponent("files/skills", isDirectory: true),
+                    workspaceRoot.appendingPathComponent("skills", isDirectory: true),
+                    workspaceRoot.appendingPathComponent("redteam/skills", isDirectory: true),
+                ]
+                for dir in dirs {
+                    guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+                    for item in items {
+                        let skillFile = item.hasDirectoryPath ? item.appendingPathComponent("SKILL.md") : item
+                        guard skillFile.pathExtension.lowercased() == "md",
+                              let text = try? String(contentsOf: skillFile, encoding: .utf8) else { continue }
+                        let name = item.hasDirectoryPath ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
+                        guard seen.insert(name.lowercased()).inserted else { continue }
+                        let preview = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                        foundSkills.append(.init(
+                            id: skillFile.path,
+                            name: name,
+                            preview: String(preview.prefix(90)),
+                            body: text
+                        ))
+                    }
+                }
+                foundSkills.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }
+            await MainActor.run {
+                quickPaletteSkills = foundSkills
+            }
+        }
+
+        Task {
+            let providers = await host.listLLMProviders()
+            var options: [ChatSessionQuickPalette.QuickModelOption] = []
+            var seenKeys = Set<String>()
+            for provider in providers {
+                for modelName in provider.models where !modelName.isEmpty {
+                    let key = "\(provider.id)::\(modelName)"
+                    guard seenKeys.insert(key).inserted else { continue }
+                    options.append(.init(
+                        id: key,
+                        providerId: provider.id,
+                        providerName: provider.name,
+                        model: modelName,
+                        models: provider.models
+                    ))
+                }
+            }
+            quickPaletteModels = options
+        }
+    }
+
     private var conversation: some View {
         ScrollViewReader { proxy in
             let timeline = currentTimelineSnapshot
@@ -1182,6 +1243,10 @@ public struct ChatView: View {
                             stepCount: timeline.steps.count,
                             recentWorkspaceFiles: recentWorkspaceFilePaths,
                             attachedWorkspacePaths: Set(attachedFiles.map(\.relativePath)),
+                            quickSkills: quickPaletteSkills,
+                            quickModels: quickPaletteModels,
+                            activeModelName: selectedModel,
+                            recentActions: quickPaletteRecentActions,
                             onQuickSelectPermission: { mode in
                                 host.setPermissionMode(sessionId: activeSessionId, mode: mode)
                                 if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
@@ -1200,6 +1265,28 @@ public struct ChatView: View {
                                     dispatchSessionAction(.attachFile)
                                 }
                             },
+                            onQuickSelectSkill: { skill in
+                                let clipped = String(skill.body.prefix(2_500))
+                                input = "[使用用户 Skill：\(skill.name)]\n\(clipped)\n\n请基于以上 Skill 规范帮我："
+                                actionStatus = "已载入技能：\(skill.name)"
+                                composerFocused = true
+                            },
+                            onQuickSelectModel: { option in
+                                let targetSession = activeSessionId
+                                let generation = composerGeneration
+                                if ChatSessionMenu.spotlightQueryToken(input) != nil { input = "" }
+                                Task {
+                                    let ok = await host.bindSessionModel(
+                                        sessionId: targetSession,
+                                        providerId: option.providerId,
+                                        model: option.model,
+                                        models: option.models
+                                    )
+                                    guard ok, activeSessionId == targetSession, composerGeneration == generation, !isLocked else { return }
+                                    selectedModel = option.model
+                                    actionStatus = "已切换模型为 \(option.model)"
+                                }
+                            },
                             onExpandFullSheet: {
                                 input = ""
                                 composerFocused = false
@@ -1207,7 +1294,10 @@ public struct ChatView: View {
                                 activeSheet = .commands
                             }
                         )
-                        .onAppear { refreshRecentWorkspaceFiles() }
+                        .onAppear {
+                            refreshRecentWorkspaceFiles()
+                            refreshQuickPaletteData()
+                        }
                         .frame(maxWidth: horizontalSize == .regular ? DS.Space.maxReadingWidth : .infinity)
                         .padding(.bottom, max(54, measuredComposerHeight + (hasPendingBottomDock ? measuredApprovalDockHeight : 0) + 6))
                     }
@@ -1388,6 +1478,8 @@ public struct ChatView: View {
                             return item.id == activity.id
                         case .toolBurst(let items):
                             return items.contains(where: { $0.id == activity.id })
+                        case .worklog(let group):
+                            return group.activities.contains(where: { $0.id == activity.id })
                         default:
                             return false
                         }
@@ -1492,10 +1584,17 @@ public struct ChatView: View {
         .background {
             GeometryReader { viewport in
                 Color.clear
-                    .onAppear { updateChatViewport(viewport.size, session: targetId) }
+                    .onAppear {
+                        updateChatViewport(viewport.size, bottomInset: viewport.safeAreaInsets.bottom, session: targetId)
+                    }
                     .onChange(of: viewport.size) { size in
                         guard activeSessionId == targetId else { return }
-                        updateChatViewport(size, session: targetId)
+                        updateChatViewport(size, bottomInset: viewport.safeAreaInsets.bottom, session: targetId)
+                        if followsLiveOutput { requestTailScroll(using: proxy) }
+                    }
+                    .onChange(of: viewport.safeAreaInsets.bottom) { bottomInset in
+                        guard activeSessionId == targetId else { return }
+                        updateChatViewport(viewport.size, bottomInset: bottomInset, session: targetId)
                         if followsLiveOutput { requestTailScroll(using: proxy) }
                     }
             }
@@ -1862,6 +1961,7 @@ public struct ChatView: View {
                             switch row {
                             case .tool(let item): return item.id == activity.id
                             case .toolBurst(let items): return items.contains { $0.id == activity.id }
+                            case .worklog(let group): return group.activities.contains { $0.id == activity.id }
                             default: return false
                             }
                         }) {
@@ -1938,6 +2038,36 @@ public struct ChatView: View {
                 )
                 .equatable()
                 .id(row.id)
+            case .worklog(let group):
+                let focusedTool = selectedTimelineStepID.flatMap { id in
+                    group.activities.contains { "tool-\($0.id)" == id } ? id : nil
+                }
+                ChatProcessWorklogCard(
+                    group: group,
+                    sessionID: ownerSession,
+                    approvalSummaries: timeline.approvalSummariesByToolID,
+                    focusedToolRowID: focusedTool,
+                    toolFocusRequest: focusedTool == nil ? nil : toolFocusRequest,
+                    onViewToolFull: { activity in
+                        guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
+                        activeSheet = .history(.tool(activity))
+                    },
+                    onOpenFile: { path in
+                        guard activeSessionId == ownerSession, !isLocked, !liveBot.isPrivate else { return }
+                        let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+                        if let url = URL(string: encoded), let resolved = host.resolveWorkspaceDocumentURL(from: url) {
+                            previewAttachment = resolved
+                        } else {
+                            actionStatus = "未在工作区 files/ 找到文件：\(path)"
+                        }
+                    },
+                    onOpenThinking: { snapshot in
+                        presentChatText(.thinking, text: snapshot.content, isComplete: snapshot.isComplete,
+                                        sessionID: ownerSession, generation: composerGeneration)
+                    }
+                )
+                .background { readerGeometry(id: row.id) }
+                .id(row.id)
             case .approval(let audit):
                 DSHApprovalAuditCard(audit: audit).id(audit.id)
             }
@@ -1957,6 +2087,7 @@ public struct ChatView: View {
                     && timeline.replyChrome.latestUserID.flatMap { toolReceipts[$0]?.first } == nil,
                 hasRunningTurnToolInTimeline: live.turnId.map { timeline.runningTurnIDs.contains($0) } ?? false,
                 awaitingRetry: host.retryRequests[activeSessionId] != nil,
+                foldProcessDuringStreaming: host.foldStreamingProcessSteps,
                 onViewToolFull: { activity in
                     guard activeSessionId == ownerSession, activity.sessionId == ownerSession, !isLocked else { return }
                     activeSheet = .history(.tool(activity))
@@ -2343,23 +2474,36 @@ public struct ChatView: View {
         ]
     }
 
+    private var welcomePermissionStyle: (icon: String, tint: Color) {
+        switch liveBot.permissionMode {
+        case "autoReview", "auto_review", "bypass", "bypassPermissions", "dontAsk":
+            return ("bolt.shield.fill", DS.Color.statusWarning)
+        case "readOnly", "plan":
+            return ("lock.shield.fill", DS.Color.inkSecondary)
+        default:
+            return ("checkmark.shield", DS.Color.accent)
+        }
+    }
+
     private var emptyWelcomeView: some View {
-        VStack(spacing: DS.Space.md) {
+        let perm = welcomePermissionStyle
+        let shortModel = selectedModel.split(separator: "/").last.map(String.init) ?? selectedModel
+        return VStack(spacing: DS.Space.s12) {
             ZStack {
                 Circle()
                     .fill(DS.Style.botAvatarColor(liveBot).opacity(0.12))
-                    .frame(width: 78, height: 78)
+                    .frame(width: 68, height: 68)
                     .overlay(Circle().strokeBorder(DS.Style.botAvatarColor(liveBot).opacity(0.22), lineWidth: DS.Border.hairline))
                 DSBotAvatar(
                     initials: liveBot.name,
                     color: DS.Style.botAvatarColor(liveBot),
                     isPrivate: liveBot.isPrivate,
-                    size: 58
+                    size: 52
                 )
                 .dsElevation(.card)
             }
 
-            VStack(spacing: DS.Space.s4) {
+            VStack(spacing: 3) {
                 Text(liveBot.name)
                     .font(typography.headingFont(level: 1))
                     .foregroundStyle(DS.Color.inkPrimary)
@@ -2368,12 +2512,39 @@ public struct ChatView: View {
                     .foregroundStyle(DS.Color.inkSecondary)
             }
 
-            HStack(spacing: DS.Space.xs) {
+            HStack(spacing: 6) {
                 DSPresetBadge(presetId: liveBot.agentPreset, label: host.agentPresetName(liveBot.agentPreset))
-                DSStatusBadge(liveBot.permissionModeLabel, color: DS.Color.inkSecondary, icon: "checkmark.shield")
+                Button {
+                    DSHaptics.impact(.soft)
+                    activeSheet = .modelPicker
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "cpu")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(shortModel)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(DS.Color.surface.opacity(0.8), in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换模型，当前 \(shortModel)")
+
+                Button {
+                    DSHaptics.impact(.soft)
+                    activeSheet = .sessionConfig
+                } label: {
+                    DSStatusBadge(liveBot.permissionModeLabel, color: perm.tint, icon: perm.icon)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("权限模式：\(liveBot.permissionModeLabel)")
             }
 
-            VStack(alignment: .leading, spacing: DS.Space.s8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("快速开始")
                     .dsFont(.captionSemibold)
                     .foregroundStyle(DS.Color.inkTertiary)
@@ -2386,11 +2557,11 @@ public struct ChatView: View {
                         composerFocused = true
                         DSHaptics.impact(.light)
                     } label: {
-                        HStack(spacing: DS.Space.sm) {
+                        HStack(spacing: DS.Space.s12) {
                             Image(systemName: item.icon)
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(item.tint)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 26, height: 26)
                                 .background(item.tint.opacity(0.12))
                                 .clipShape(RoundedRectangle(cornerRadius: DS.Radius.xs, style: .continuous))
                             Text(item.text)
@@ -2399,11 +2570,11 @@ public struct ChatView: View {
                                 .multilineTextAlignment(.leading)
                             Spacer(minLength: DS.Space.s4)
                             Image(systemName: "arrow.up.right")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(DS.Color.inkTertiary)
                         }
                         .padding(.horizontal, DS.Space.s12)
-                        .padding(.vertical, DS.Space.sm)
+                        .padding(.vertical, 9)
                         .background(DS.Color.surfaceElevated, in: RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
@@ -2414,10 +2585,10 @@ public struct ChatView: View {
                     .buttonStyle(DSPressableButtonStyle(scale: 0.98))
                 }
             }
-            .padding(.top, 8)
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
+        .padding(.vertical, 16)
     }
 
     @ViewBuilder

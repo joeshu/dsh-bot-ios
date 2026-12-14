@@ -1205,10 +1205,9 @@ struct MessageFooterActionBar: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(DS.Color.inkTertiary)
-                    .frame(width: 28, height: 28)
-                    .frame(minWidth: 36, minHeight: DS.Space.minTap)
+                    .frame(minWidth: 28, minHeight: 26)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("更多回复操作")
@@ -1223,7 +1222,7 @@ struct MessageFooterActionBar: View {
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(size: 8.5, weight: .medium))
                             .accessibilityHidden(true)
                         Text(usageText)
                             .font(DS.Font.metaMono)
@@ -1231,10 +1230,10 @@ struct MessageFooterActionBar: View {
                     }
                     .foregroundStyle(DS.Color.inkTertiary)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(DS.Color.surface.opacity(0.65), in: Capsule())
-                    .overlay(Capsule().strokeBorder(DS.Color.hairline, lineWidth: DS.Border.hairline))
-                    .frame(minHeight: DS.Space.minTap)
+                    .padding(.vertical, 2)
+                    .background(DS.Color.surface.opacity(0.6), in: Capsule())
+                    .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.8), lineWidth: DS.Border.hairline))
+                    .frame(minHeight: 26)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1284,7 +1283,7 @@ struct MessageFooterActionBar: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                 if copied {
                     Text("已复制")
                         .font(DSTypographySettings.shared.metaCaptionFont.weight(.medium))
@@ -1292,7 +1291,7 @@ struct MessageFooterActionBar: View {
             }
             .foregroundStyle(copied ? DS.Color.statusSuccess : DS.Color.inkTertiary)
             .padding(.horizontal, copied ? 6 : 4)
-            .frame(minWidth: 36, minHeight: DS.Space.minTap)
+            .frame(minWidth: 28, minHeight: 26)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1302,9 +1301,9 @@ struct MessageFooterActionBar: View {
     private var regenerateButton: some View {
         Button(action: onRegenerate) {
             Image(systemName: "arrow.clockwise")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(DS.Color.inkTertiary)
-                .frame(minWidth: 36, minHeight: DS.Space.minTap)
+                .frame(minWidth: 28, minHeight: 26)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1365,7 +1364,7 @@ struct UserMessageFooterBar: View {
 
     var body: some View {
         let formatted = Self.compactTimestamp(timestamp)
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Text(formatted)
                 .font(DS.Font.metaMono)
                 .foregroundStyle(DS.Color.inkTertiary)
@@ -1379,11 +1378,18 @@ struct UserMessageFooterBar: View {
                 withAnimation(.easeInOut(duration: 0.16)) { copied = true }
                 copyFeedbackGeneration = UUID()
             } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(copied ? DS.Color.statusSuccess : DS.Color.inkTertiary)
-                    .frame(minWidth: 28, minHeight: 28)
-                    .contentShape(Rectangle())
+                HStack(spacing: 2) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                    if copied {
+                        Text("已复制")
+                            .font(DS.Font.metaMono)
+                    }
+                }
+                .foregroundStyle(copied ? DS.Color.statusSuccess : DS.Color.inkTertiary)
+                .padding(.horizontal, copied ? 4 : 2)
+                .frame(minWidth: 24, minHeight: 22)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(copied ? "已复制消息" : "复制消息")
@@ -1391,9 +1397,9 @@ struct UserMessageFooterBar: View {
             if canRewrite {
                 Button(action: onRewrite) {
                     Image(systemName: "pencil")
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(DS.Color.inkTertiary)
-                        .frame(minWidth: 28, minHeight: 28)
+                        .frame(minWidth: 24, minHeight: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1401,6 +1407,7 @@ struct UserMessageFooterBar: View {
             }
         }
         .padding(.horizontal, 4)
+        .padding(.top, 1)
         .task(id: copyFeedbackGeneration) {
             guard copied else { return }
             do { try await Task.sleep(nanoseconds: 1_500_000_000) }
