@@ -367,4 +367,35 @@ final class ChatPresentationProjectionTests: XCTestCase {
         )
     }
 
+    func testActiveStreamingTurnDoesNotPrematurelyFoldWorklogWhileStoppedIncompleteTurnDoes() {
+        let user = ChatMessageItem(id: "u1", sessionId: "current", role: "user", content: "Optimize", sequence: 1)
+        let t1 = ChatMessageItem(id: "th1", sessionId: "current", role: "assistant", content: "", reasoning: "思考1", sequence: 2)
+        var tool1 = activity("exec1", turn: "u1")
+        tool1.callSequence = 3; tool1.sequence = 3; tool1.phase = "completed"; tool1.durationMs = 40
+        var stoppedThinking = ChatMessageItem(id: "th2", sessionId: "current", role: "assistant", content: "", reasoning: "停止前思考", sequence: 4)
+        stoppedThinking.incomplete = true
+
+        // While streaming (activeTurnID != nil), committed leading rows must NOT fold into a settled .worklog at EOF.
+        let streamingSnapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user, t1], tools: [tool1], active: "turn-live"),
+            cache: false
+        )
+        XCTAssertFalse(
+            streamingSnapshot.rows.contains { if case .worklog = $0 { return true }; return false },
+            "Active streaming turn must not prematurely fold committed prefix into a settled .worklog"
+        )
+
+        // Once stopped (activeTurnID == nil), even with trailing incomplete reasoning-only message, it folds cleanly.
+        let stoppedSnapshot = ChatTranscriptProjection().snapshot(
+            for: input(messages: [user, t1, stoppedThinking], tools: [tool1], active: nil),
+            cache: false
+        )
+        XCTAssertEqual(stoppedSnapshot.rows.count, 2)
+        guard case .worklog(let group) = stoppedSnapshot.rows[1] else {
+            return XCTFail("Expected stopped turn including incomplete thinking to fold into .worklog")
+        }
+        XCTAssertEqual(group.thinkingCount, 2)
+        XCTAssertEqual(group.toolCount, 1)
+    }
+
 }

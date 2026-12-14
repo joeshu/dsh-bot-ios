@@ -1580,7 +1580,7 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 3) {
+            LazyVStack(alignment: .leading, spacing: 6) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
@@ -2766,7 +2766,7 @@ public struct ChatView: View {
                     }
                 }
                 .padding(.horizontal, isUser ? (host.useBubbleLayout ? 14 : 4) : 0)
-                .padding(.vertical, isUser ? (host.useBubbleLayout ? 6 : 2) : 0)
+                .padding(.vertical, isUser ? (host.useBubbleLayout ? 8 : 2) : 0)
                 .background(
                     host.useBubbleLayout && isUser ? ChatSurface.bubble : Color.clear
                 )

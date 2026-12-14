@@ -18,23 +18,29 @@ struct ChatFlowStatusCard: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(spacing: DS.Space.xs))
         layout {
-            Label {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
                 Text(text)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: icon).foregroundStyle(tint)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(dynamicType.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: dynamicType.isAccessibilitySize)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             .accessibilityLabel(text)
-            HStack(spacing: DS.Space.xs) {
+            HStack(spacing: 6) {
                 if let detail, !detail.isEmpty {
                     Button {
                         detailSnapshot = detail
                         showsDetail = true
                     } label: {
                         Image(systemName: "info.circle")
-                            .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(minWidth: 26, minHeight: 24)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("查看中断原因")
@@ -42,10 +48,11 @@ struct ChatFlowStatusCard: View {
                 if let actionTitle, let onAction {
                     Button(action: onAction) {
                         Text(actionTitle)
-                            .font(.footnote.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: DS.Space.minTap)
-                            .background(DS.Color.surfaceElevated, in: Capsule())
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .frame(minHeight: 24)
+                            .background(DS.Color.accent.opacity(0.16), in: Capsule())
+                            .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(0.30), lineWidth: DS.Border.hairline))
                             .contentShape(Capsule())
                     }
                 }
@@ -53,11 +60,10 @@ struct ChatFlowStatusCard: View {
             .foregroundStyle(DS.Color.accent)
             .buttonStyle(.plain)
         }
-        .font(.footnote)
         .foregroundStyle(DS.Color.inkSecondary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, minHeight: DS.Space.minTap, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3.5)
+        .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(.ultraThinMaterial)
