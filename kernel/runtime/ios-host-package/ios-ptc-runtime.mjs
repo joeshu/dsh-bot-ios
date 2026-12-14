@@ -409,10 +409,10 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
             if (!authenticated) {
               if (message?.type === 'auth' && message?.token === token) {
                 authenticated = true
-              } else {
-                sock.destroy()
-                settle(failure('protocol', 'Unauthorized PTC loopback connection rejected.', logs))
+                continue
               }
+              sock.destroy()
+              settle(failure('protocol', 'Unauthorized PTC loopback connection rejected.', logs))
               return
             }
             if (message?.type === 'completed') {
