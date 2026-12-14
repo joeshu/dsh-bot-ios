@@ -684,7 +684,7 @@ public final class LocalAgentHost: ObservableObject {
                     self.inFlightLoopbackSessionID = nil
                 }
             }
-            guard let rpc = self.rpc() else {
+            guard self.rpc() != nil else {
                 throw IPCFrameError.remoteError(code: -32000, message: "DSH 运行时尚未就绪，请稍候重试。")
             }
 
@@ -692,83 +692,121 @@ public final class LocalAgentHost: ObservableObject {
             var parsedEntryURL: URL?
             var resolvedPort = 0
             var isAuthenticated = false
+            var loopbackAlive = true
+            var didAutoRestartDeadWebPort = false
 
-            // Retry briefly if `web.ui.info` reports A:0 during early boot before `dsh-host-authentication-token`
-            // attaches its `webserver/entry-url` Cordis listener (up to 5 attempts x 300ms = 1.5s).
-            for attempt in 0..<5 {
-                let info = try await rpc.request("web.ui.info", timeoutSeconds: 15)
-                resolvedInfo = info
-                if info["listening"] as? Bool == false {
-                    let closedPort = info["port"] as? Int ?? 0
+            while true {
+                guard let activeRPC = self.rpc() else {
+                    throw IPCFrameError.remoteError(code: -32000, message: "DSH 运行时尚未就绪，请稍候重试。")
+                }
+                resolvedInfo = [:]
+                parsedEntryURL = nil
+                resolvedPort = 0
+                isAuthenticated = false
+                loopbackAlive = true
+
+                // Retry briefly if `web.ui.info` reports A:0 during early boot before `dsh-host-authentication-token`
+                // attaches its `webserver/entry-url` Cordis listener (up to 5 attempts x 300ms = 1.5s).
+                for attempt in 0..<5 {
+                    let info = try await activeRPC.request("web.ui.info", timeoutSeconds: 15)
+                    resolvedInfo = info
+                    if info["listening"] as? Bool == false {
+                        loopbackAlive = false
+                        break
+                    }
+                    if info["loopbackConnectOk"] as? Bool == false {
+                        loopbackAlive = false
+                        break
+                    }
+                    if info["ready"] as? Bool == true,
+                       let raw = info["url"] as? String,
+                       let parsed = URL(string: raw),
+                       let port = info["port"] as? Int, port > 0,
+                       parsed.scheme == "http", parsed.port == port,
+                       parsed.host == "127.0.0.1" {
+                        parsedEntryURL = parsed
+                        resolvedPort = port
+                        isAuthenticated = (info["authenticated"] as? Bool) ?? (parsed.query?.contains("token=") == true)
+                        if isAuthenticated { break }
+                    }
+                    if attempt < 4 {
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                    }
+                }
+
+                if !loopbackAlive && !didAutoRestartDeadWebPort && !self.isStreaming {
+                    didAutoRestartDeadWebPort = true
+                    self.cachedLoopbackSession = nil
+                    if await self.restartRuntime() {
+                        continue
+                    }
+                }
+
+                if resolvedInfo["listening"] as? Bool == false {
+                    let closedPort = resolvedInfo["port"] as? Int ?? 0
                     throw IPCFrameError.remoteError(code: -32000, message: "本机 Web 服务监听已关闭（端口 \(closedPort)），请在设置页重启 DSH 引擎。")
                 }
-                if info["ready"] as? Bool == true,
-                   let raw = info["url"] as? String,
-                   let parsed = URL(string: raw),
-                   let port = info["port"] as? Int, port > 0,
-                   parsed.scheme == "http", parsed.port == port,
-                   parsed.host == "127.0.0.1" {
-                    parsedEntryURL = parsed
-                    resolvedPort = port
-                    isAuthenticated = (info["authenticated"] as? Bool) ?? (parsed.query?.contains("token=") == true)
-                    if isAuthenticated { break }
-                }
-                if attempt < 4 {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                }
-            }
 
-            guard let entryURL = parsedEntryURL, resolvedPort > 0 else {
-                throw IPCFrameError.remoteError(code: -32000, message: "DSH Web 工作台未启动（当前可能处于恢复模式）。")
-            }
-
-            let cleanBaseURL = (resolvedInfo["baseUrl"] as? String).flatMap(URL.init(string:))
-                ?? URL(string: "http://127.0.0.1:\(resolvedPort)/")
-                ?? entryURL
-
-            if !isAuthenticated {
-                let reason = (resolvedInfo["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "token-not-issued"
-                var probeStatus = 0
-                if resolvedInfo["listening"] as? Bool == true {
-                    let directProbe = await Self.performLoopbackTokenExchange(from: cleanBaseURL, cleanBaseURL: cleanBaseURL)
-                    probeStatus = directProbe.statusCode
+                guard let entryURL = parsedEntryURL, resolvedPort > 0 else {
+                    throw IPCFrameError.remoteError(code: -32000, message: "DSH Web 工作台未启动（当前可能处于恢复模式）。")
                 }
-                self.lastLoopbackExchangeStatus = probeStatus
-                return LoopbackWebSession(
+
+                let cleanBaseURL = (resolvedInfo["baseUrl"] as? String).flatMap(URL.init(string:))
+                    ?? URL(string: "http://127.0.0.1:\(resolvedPort)/")
+                    ?? entryURL
+
+                if !isAuthenticated {
+                    let reason = (resolvedInfo["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "token-not-issued"
+                    var probeStatus = 0
+                    if resolvedInfo["listening"] as? Bool == true {
+                        let directProbe = await Self.performLoopbackTokenExchange(from: cleanBaseURL, cleanBaseURL: cleanBaseURL)
+                        probeStatus = directProbe.statusCode
+                    }
+                    self.lastLoopbackExchangeStatus = probeStatus
+                    return LoopbackWebSession(
+                        port: resolvedPort,
+                        origin: cleanBaseURL,
+                        entryURL: entryURL,
+                        cookies: [],
+                        cookieHeader: nil,
+                        authenticated: false,
+                        exchangeStatusCode: probeStatus,
+                        runtimeGeneration: self.runtimeGeneration,
+                        authReason: reason
+                    )
+                }
+
+                let exchanged = await Self.performLoopbackTokenExchange(from: entryURL, cleanBaseURL: cleanBaseURL)
+                if exchanged.statusCode == NSURLErrorCannotConnectToHost && !didAutoRestartDeadWebPort && !self.isStreaming {
+                    didAutoRestartDeadWebPort = true
+                    self.cachedLoopbackSession = nil
+                    if await self.restartRuntime() {
+                        continue
+                    }
+                }
+                self.lastLoopbackExchangeStatus = exchanged.statusCode
+                let cookieHeader: String? = exchanged.cookies.isEmpty
+                    ? nil
+                    : exchanged.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+
+                let activeGen = self.runtimeGeneration
+                let result = LoopbackWebSession(
                     port: resolvedPort,
                     origin: cleanBaseURL,
                     entryURL: entryURL,
-                    cookies: [],
-                    cookieHeader: nil,
-                    authenticated: false,
-                    exchangeStatusCode: probeStatus,
-                    runtimeGeneration: gen,
-                    authReason: reason
+                    cookies: exchanged.cookies,
+                    cookieHeader: cookieHeader,
+                    authenticated: isAuthenticated,
+                    exchangeStatusCode: exchanged.statusCode,
+                    runtimeGeneration: activeGen,
+                    authReason: ""
                 )
+                // Cache ONLY verified sessions (never cache 401 or empty-cookie failures).
+                if (!result.cookies.isEmpty || result.exchangeStatusCode == 200), self.runtimeGeneration == activeGen {
+                    self.cachedLoopbackSession = result
+                }
+                return result
             }
-
-            let exchanged = await Self.performLoopbackTokenExchange(from: entryURL, cleanBaseURL: cleanBaseURL)
-            self.lastLoopbackExchangeStatus = exchanged.statusCode
-            let cookieHeader: String? = exchanged.cookies.isEmpty
-                ? nil
-                : exchanged.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-
-            let result = LoopbackWebSession(
-                port: resolvedPort,
-                origin: cleanBaseURL,
-                entryURL: entryURL,
-                cookies: exchanged.cookies,
-                cookieHeader: cookieHeader,
-                authenticated: isAuthenticated,
-                exchangeStatusCode: exchanged.statusCode,
-                runtimeGeneration: gen,
-                authReason: ""
-            )
-            // Cache ONLY verified sessions (never cache 401 or empty-cookie failures).
-            if (!result.cookies.isEmpty || result.exchangeStatusCode == 200), self.runtimeGeneration == gen {
-                self.cachedLoopbackSession = result
-            }
-            return result
         }
         inFlightLoopbackSessionTask = task
         return try await task.value
@@ -2345,12 +2383,57 @@ public final class LocalAgentHost: ObservableObject {
 
     public func setAgentPreset(sessionId: String, presetId: String) {
         let rootId = resolveAddress(sessionId)?.botID ?? sessionId
+        let presetAllowed = dshAgentPresets.contains(where: { $0.id == presetId && $0.isAvailable })
+            || (presetId == "redteam" && redteamStatus.installed)
         guard !isBotStreaming(rootId),
-              dshAgentPresets.contains(where: { $0.id == presetId && $0.isAvailable }),
+              presetAllowed,
               let index = bots.firstIndex(where: { $0.id == rootId }) else { return }
         guard !(bots[index].isPrivate && presetId == "redteam") else { return }
-        guard bots[index].agentPreset != presetId else { return }
+        let changed = bots[index].agentPreset != presetId
         bots[index].agentPreset = presetId
+        if presetId == "redteam" {
+            bots[index].redteamToolsEnabled = true
+            if bots[index].permissionMode == "readOnly" {
+                bots[index].permissionMode = "ask"
+            }
+            if !redteamModeEnabled || !redteamStatus.redteamModeActive {
+                Task { [weak self] in
+                    await self?.setRedteamMode(true)
+                }
+            }
+        }
+        if changed || presetId == "redteam" {
+            persistWorkspace()
+            DSHaptics.impact(.light)
+        }
+    }
+
+    public func setBotRedteamPermissions(
+        sessionId: String,
+        enabled: Bool,
+        writeEnabled: Bool,
+        sensitiveEnabled: Bool
+    ) {
+        let rootId = resolveAddress(sessionId)?.botID ?? sessionId
+        guard !isBotStreaming(rootId),
+              let index = bots.firstIndex(where: { $0.id == rootId }),
+              !bots[index].isPrivate else { return }
+        bots[index].redteamToolsEnabled = enabled
+        bots[index].redteamWriteEnabled = enabled ? writeEnabled : false
+        bots[index].redteamSensitiveDataEnabled = enabled ? sensitiveEnabled : false
+        if enabled {
+            bots[index].agentPreset = "redteam"
+            if bots[index].permissionMode == "readOnly" {
+                bots[index].permissionMode = "ask"
+            }
+            if !redteamModeEnabled || !redteamStatus.redteamModeActive {
+                Task { [weak self] in
+                    await self?.setRedteamMode(true)
+                }
+            }
+        } else if bots[index].agentPreset == "redteam" {
+            bots[index].agentPreset = "standard"
+        }
         persistWorkspace()
         DSHaptics.impact(.light)
     }
@@ -3117,6 +3200,11 @@ public final class LocalAgentHost: ObservableObject {
         }
         ctx.dispatchStarted = true
         checkpointStreamingDraftIfNeeded(for: ctx, force: true)
+        let effectiveRedteam = (bot?.isPrivate != true)
+            && ((bot?.redteamToolsEnabled == true) || (bot?.agentPreset == "redteam"))
+        if effectiveRedteam && (!redteamModeEnabled || !redteamStatus.redteamModeActive) {
+            await setRedteamMode(true)
+        }
         do {
             var request: [String: Any] = [
                 "sessionId": targetSessionId, "turnId": turnId, "model": boundRoute?.model ?? model, "apiBaseURL": effectiveURL,
@@ -3131,9 +3219,9 @@ public final class LocalAgentHost: ObservableObject {
                 "subagentEnabled": subagentEnabled, "webSearchEnabled": webSearchEnabled,
                 "customTools": effectiveCustomTools,
                 "supportsTools": effectiveSupportsTools,
-                "redteamMode": bot?.redteamToolsEnabled ?? false,
-                "redteamWriteEnabled": bot?.redteamWriteEnabled ?? false,
-                "redteamSensitiveDataEnabled": bot?.redteamSensitiveDataEnabled ?? false,
+                "redteamMode": effectiveRedteam,
+                "redteamWriteEnabled": effectiveRedteam && (bot?.redteamWriteEnabled ?? false),
+                "redteamSensitiveDataEnabled": effectiveRedteam && (bot?.redteamSensitiveDataEnabled ?? false),
                 "imagePaths": imagePaths, "interactiveRetry": true,
                 "text": trimmed, "legacyHistory": legacyHistory
             ]
@@ -3233,6 +3321,7 @@ public final class LocalAgentHost: ObservableObject {
             if redteamModeEnabled && redteamStatus.installed && !redteamStatus.redteamModeActive {
                 if let mounted = try? await rpc.request("redteam.setMode", params: ["enabled": true], timeoutSeconds: 30) {
                     redteamStatus = RedteamPluginStatus(mounted)
+                    await loadDSHAgentPresets(on: rpc)
                 }
             }
         }
@@ -3271,6 +3360,7 @@ public final class LocalAgentHost: ObservableObject {
                 if redteamStatus.toolCount == 0 && redteamStatus.installed {
                     throw IPCFrameError.remoteError(code: -32000, message: "红队工具挂载后注册为 0 项")
                 }
+                await loadDSHAgentPresets(on: rpc)
             }
         } catch {
             pluginStatus = "同步 dsh-purge-safe iOS 权限失败：\(error.localizedDescription)"
@@ -3291,6 +3381,7 @@ public final class LocalAgentHost: ObservableObject {
             ], timeoutSeconds: 15) {
                 redteamStatus = RedteamPluginStatus(synced)
             }
+            await loadDSHAgentPresets(on: rpc)
             pluginStatus = enabled
                 ? (redteamStatus.toolCount > 0 ? "红队演练模式已开启（已挂载 \(redteamStatus.toolCount) 个工具）" : "红队演练模式已开启")
                 : "红队演练模式已关闭"
@@ -5297,6 +5388,7 @@ public final class LocalAgentHost: ObservableObject {
         case "cordis": return "创造模式"
         case "ptc-python": return "PTC 开发模式"
         case "minimal": return "轻量模式"
+        case "redteam": return "红队模式"
         default: return id == "standard" ? "标准模式" : id
         }
     }

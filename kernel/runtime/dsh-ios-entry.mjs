@@ -3699,7 +3699,11 @@ async function startTurn(params, preparation) {
   // it does not depend on which compatible model endpoint serves this turn.
   const webSearchEnabled = toolsEnabled && params.webSearchEnabled === true
   const permissionMode = ['ask', 'autoReview', 'readOnly'].includes(params.permissionMode) ? params.permissionMode : 'ask'
-  const redteamMode = params.redteamMode === true && runtime.redteamToolsEnabled && !isPrivateBotOrThread(botId)
+  const requestedRedteam = params.redteamMode === true && !isPrivateBotOrThread(botId)
+  if (requestedRedteam && !runtime.redteamToolsEnabled && redteamToolsModulePath()) {
+    await setRedteamToolsMounted(true)
+  }
+  const redteamMode = requestedRedteam && runtime.redteamToolsEnabled
   const redteamWriteEnabled = redteamMode && params.redteamWriteEnabled === true
   const redteamSensitiveDataEnabled = redteamMode && params.redteamSensitiveDataEnabled === true
   const agentPreset = typeof params.agentPreset === 'string' ? params.agentPreset : ctx.agentPresets.defaultId
@@ -4451,7 +4455,11 @@ rpc.handle('runtime.health', async () => {
   let webServerAlive = false
   if (Number.isInteger(webPort) && webPort > 0) {
     const listener = ctx?.webServer?.server
-    webServerAlive = listener ? listener.listening !== false : true
+    const listeningFlag = listener ? listener.listening !== false : true
+    if (listeningFlag) {
+      const probe = await probeLoopbackTcp(webPort, 400)
+      webServerAlive = probe.ok
+    }
   }
   return {
     ok: !runtime.shuttingDown,
