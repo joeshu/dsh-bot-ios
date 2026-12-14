@@ -47,3 +47,30 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(out), 32000)
         self.assertTrue(out.endswith("tail\n"))
         self.assertNotIn("\x00", out)
+
+    def test_streaming_callback_and_hot_reload_and_error_hints(self):
+        chunks = []
+        out, err = self.execute("print('line1')\nprint('line2')", stream_cb=chunks.append)
+        self.assertEqual(err, "")
+        self.assertEqual(out, "line1\nline2\n")
+        self.assertEqual("".join(chunks), "line1\nline2\n")
+
+        # Smart ModuleNotFoundError hints
+        _, err_c = self.execute("import numpy")
+        self.assertIn("不支持动态加载 C 扩展", err_c)
+        _, err_pure = self.execute("import dsbot_nonexistent_pure_pkg_xyz")
+        self.assertIn("python_pkg", err_pure)
+
+        # Hot-reload on site-packages mtime change
+        with tempfile.TemporaryDirectory() as sp:
+            _, err1 = self.execute("import dsbot_hot_mod_demo", site_packages_dir=sp)
+            self.assertIn("ModuleNotFoundError", err1)
+            mod_file = Path(sp) / "dsbot_hot_mod_demo.py"
+            mod_file.write_text("VALUE = 2656\n", encoding="utf-8")
+            st = os.stat(sp)
+            os.utime(sp, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+            out2, err2 = self.execute("import dsbot_hot_mod_demo\nprint(dsbot_hot_mod_demo.VALUE)", site_packages_dir=sp)
+            self.assertEqual(err2, "")
+            self.assertEqual(out2, "2656\n")
+            sys.modules.pop("dsbot_hot_mod_demo", None)
+

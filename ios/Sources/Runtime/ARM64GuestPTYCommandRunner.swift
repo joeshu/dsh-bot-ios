@@ -171,21 +171,29 @@ public enum ARM64GuestPTYCommandPolicy {
     /// Standard POSIX shell preamble for iSH guest PTYs: disables echo, puts `/workspace/bin` on `PATH`,
     /// `/workspace/lib` on `LD_LIBRARY_PATH`, normalizes `/tmp`, `TMPDIR`, `LANG`, `/dev/shm` and `/dev/fd`
     /// stdio symlinks, syncs host local timezone via POSIX `TZ`, and ensures `/etc/resolv.conf` exists.
-    public static func standardGuestEnvironmentPreamble(timeZone: TimeZone = .current) -> String {
-        return "stty -echo\n"
+    /// When `includeFilesystemSetup` is `false`, only zero-fork `ash` built-ins are emitted after the
+    /// one-time guest filesystem initialization has already succeeded in this process.
+    public static func standardGuestEnvironmentPreamble(
+        timeZone: TimeZone = .current,
+        includeFilesystemSetup: Bool = true
+    ) -> String {
+        var preamble = "stty -echo\n"
             + "export PATH=\"/workspace/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
             + "export LD_LIBRARY_PATH=\"/workspace/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n"
             + "export TMPDIR=\"/tmp\"\n"
             + "export LANG=\"C.UTF-8\"\n"
-            + "mkdir -p /tmp /tmp/.shm /workspace/bin /workspace/lib 2>/dev/null || true\n"
-            + "chmod 1777 /tmp 2>/dev/null || true\n"
-            + "[ -e /dev/shm ] || ln -s /tmp/.shm /dev/shm 2>/dev/null || true\n"
-            + "[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd 2>/dev/null || true\n"
-            + "[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin 2>/dev/null || true\n"
-            + "[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout 2>/dev/null || true\n"
-            + "[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr 2>/dev/null || true\n"
             + posixTimeZoneExport(timeZone: timeZone)
-            + "[ -s /etc/resolv.conf ] || printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf 2>/dev/null || true\n"
+        if includeFilesystemSetup {
+            preamble += "mkdir -p /tmp /tmp/.shm /workspace/bin /workspace/lib 2>/dev/null || true\n"
+                + "chmod 1777 /tmp 2>/dev/null || true\n"
+                + "[ -e /dev/shm ] || ln -s /tmp/.shm /dev/shm 2>/dev/null || true\n"
+                + "[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd 2>/dev/null || true\n"
+                + "[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin 2>/dev/null || true\n"
+                + "[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout 2>/dev/null || true\n"
+                + "[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr 2>/dev/null || true\n"
+                + "[ -s /etc/resolv.conf ] || printf 'nameserver 1.1.1.1\\nnameserver 8.8.8.8\\n' > /etc/resolv.conf 2>/dev/null || true\n"
+        }
+        return preamble
     }
 }
 
@@ -233,6 +241,7 @@ public actor ARM64GuestPTYCommandRunner {
     private let runtime: any LinuxPTYRuntime
     private var activeOwners: [TurnKey: Set<ARM64GuestPTYOwner>] = [:]
     private var cancelledTurns = RecentTurnCancellations<TurnKey>()
+    private var didInitializeGuestFS = false
 
     public init(runtime: any LinuxPTYRuntime = LinuxPTYRuntimeRegistry.shared) {
         self.runtime = runtime
@@ -298,8 +307,10 @@ public actor ARM64GuestPTYCommandRunner {
         let beginMarker = "__DSBOT_B_\(boundaryToken)__"
         let endMarkerPrefix = "__DSBOT_E_\(boundaryToken)__:"
 
-        // Standard guest environment: /workspace/bin on PATH, /tmp & TMPDIR, /dev/shm fallback, POSIX TZ, resolv.conf.
-        var preamble = ARM64GuestPTYCommandPolicy.standardGuestEnvironmentPreamble()
+        // Standard guest environment: run one-time /tmp & /dev/* filesystem setup on first command,
+        // then emit only zero-fork ash built-ins on subsequent commands.
+        let needFSSetup = !didInitializeGuestFS
+        var preamble = ARM64GuestPTYCommandPolicy.standardGuestEnvironmentPreamble(includeFilesystemSetup: needFSSetup)
         if !envPrefix.isEmpty {
             preamble += envPrefix
         }
@@ -317,7 +328,7 @@ public actor ARM64GuestPTYCommandRunner {
         let outputLimit = overrideMaxBytes ?? (allowBackgroundTimeout ? Self.backgroundOutputBytes : Self.defaultOutputBytes)
 
         do {
-            return try await withTaskCancellationHandler {
+            let result = try await withTaskCancellationHandler {
                 try await runtime.sendInput(input, owner: owner)
                 return try await withThrowingTaskGroup(of: RaceResult.self) { group in
                     group.addTask {
@@ -364,6 +375,8 @@ public actor ARM64GuestPTYCommandRunner {
             } onCancel: {
                 Task { await runtime.closePTY(owner: owner) }
             }
+            if needFSSetup { didInitializeGuestFS = true }
+            return result
         } catch {
             await runtime.closePTY(owner: owner)
             throw error
@@ -562,6 +575,26 @@ public actor ARM64GuestPTYAgentSessions {
         var readerTask: Task<Void, Never>?
         var busy = true
         var activeTurnID: String?
+        private var activityWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+        func addActivityWaiter(id: UUID, continuation: CheckedContinuation<Void, Never>) {
+            activityWaiters[id] = continuation
+        }
+
+        func cancelActivityWaiter(id: UUID) {
+            if let cont = activityWaiters.removeValue(forKey: id) {
+                cont.resume()
+            }
+        }
+
+        func signalActivity() {
+            guard !activityWaiters.isEmpty else { return }
+            let pending = activityWaiters.values
+            activityWaiters.removeAll(keepingCapacity: true)
+            for cont in pending {
+                cont.resume()
+            }
+        }
 
         init(terminalID: String, sessionID: String, owner: ARM64GuestPTYOwner) {
             self.terminalID = terminalID
@@ -724,7 +757,7 @@ public actor ARM64GuestPTYAgentSessions {
             }
             // The last output and exit event can both arrive between reads.
             if scanned == session.receivedBytes && session.alive {
-                try? await Task.sleep(nanoseconds: 50_000_000)
+                await waitForActivity(session: session, until: deadline)
                 continue
             }
             // Search new bytes plus enough overlap for a split marker, Int32
@@ -755,7 +788,7 @@ public actor ARM64GuestPTYAgentSessions {
                 let tail = String(session.drain().suffix(1024))
                 throw ARM64GuestPTYProtocolError.guestRejected("终端已退出（状态 \(status)），未收到完整命令结果。\n\(tail)")
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            await waitForActivity(session: session, until: deadline)
         }
         // This PTY is about to close. Prior unread data belongs to a different
         // operation and must not appear in the timed-out command's receipt.
@@ -837,6 +870,7 @@ public actor ARM64GuestPTYAgentSessions {
     private func closeManaged(terminalID: String) async -> Bool {
         guard let session = sessions.removeValue(forKey: terminalID) else { return false }
         session.alive = false
+        session.signalActivity()
         session.readerTask?.cancel()
         try? await runtime.sendInput(Data([0x03, 0x04]), owner: session.owner)
         await runtime.closePTY(owner: session.owner)
@@ -894,9 +928,11 @@ public actor ARM64GuestPTYAgentSessions {
         switch event {
         case .output(let data):
             session.append(data)
+            session.signalActivity()
         case .exited(let status):
             session.alive = false
             session.exitStatus = status
+            session.signalActivity()
         }
     }
 
@@ -904,6 +940,35 @@ public actor ARM64GuestPTYAgentSessions {
         guard let session = sessions[terminalID] else { return }
         session.alive = false
         if session.exitStatus == nil { session.exitStatus = status }
+        session.signalActivity()
+    }
+
+    private func waitForActivity(session: ManagedSession, until deadline: ContinuousClock.Instant) async {
+        let now = ContinuousClock().now
+        guard now < deadline, !Task.isCancelled else { return }
+        let remaining = min(now.duration(to: deadline), .milliseconds(250))
+        let waiterID = UUID()
+        let terminalID = session.terminalID
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: remaining)
+            await self?.resumeActivityWaiter(terminalID: terminalID, id: waiterID)
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || !session.alive {
+                    continuation.resume()
+                    return
+                }
+                session.addActivityWaiter(id: waiterID, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.resumeActivityWaiter(terminalID: terminalID, id: waiterID) }
+        }
+        timeoutTask.cancel()
+    }
+
+    private func resumeActivityWaiter(terminalID: String, id: UUID) {
+        sessions[terminalID]?.cancelActivityWaiter(id: id)
     }
 
     private func waitForSentinel(terminalID: String, sentinel: String, timeoutSeconds: UInt64) async -> Bool {
@@ -921,7 +986,7 @@ public actor ARM64GuestPTYAgentSessions {
                 }
             }
             if !session.alive { return false }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            await waitForActivity(session: session, until: deadline)
         }
         return false
     }

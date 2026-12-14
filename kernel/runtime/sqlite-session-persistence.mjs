@@ -152,13 +152,21 @@ class SQLiteSessionHandle {
   enqueueLive(event) {
     if (this.closed || this.access !== 'write') return
     this.pendingLive.push(event)
-    if (!this.drainPromise) void this.drainLive().catch((error) => {
-      this.liveError = error
-      this.owner.ctx.logger.warn(`DSH SQLite persistence buffered a live event for ${this.id}: ${String(error)}`)
-    })
+    if (!this.drainPromise && !this.drainScheduled) {
+      this.drainScheduled = true
+      queueMicrotask(() => {
+        this.drainScheduled = false
+        if (this.closed || !this.pendingLive.length || this.drainPromise) return
+        void this.drainLive().catch((error) => {
+          this.liveError = error
+          this.owner.ctx.logger.warn(`DSH SQLite persistence buffered a live event for ${this.id}: ${String(error)}`)
+        })
+      })
+    }
   }
 
   async drainLive() {
+    this.drainScheduled = false
     if (this.drainPromise) {
       await this.drainPromise
       if (this.liveError) throw this.liveError
@@ -171,7 +179,7 @@ class SQLiteSessionHandle {
     this.drainPromise = waiter
     try {
       while (this.pendingLive.length) {
-        const batch = this.pendingLive.slice()
+        const batch = this.pendingLive.slice(0, 64)
         await this.append(batch)
         this.pendingLive.splice(0, batch.length)
         this.liveError = undefined
@@ -327,6 +335,8 @@ export class SQLiteSessionPersistence extends SessionPersistence {
   handlesFor(id) { return [...this.handles].filter((handle) => handle.id === id) }
 
   backfillSessionSummaries() {
+    const done = this.db.prepare("SELECT value FROM schema_meta WHERE key = 'summaries_backfilled'").get()
+    if (done?.value === '1') return
     const pending = this.db.prepare(`SELECT id FROM sessions
       WHERE (last_activity_at IS NULL OR last_message_preview IS NULL)
         AND next_seq > 0`).all()
@@ -343,11 +353,19 @@ export class SQLiteSessionPersistence extends SessionPersistence {
       SET last_activity_at = COALESCE(last_activity_at, ?),
           last_message_preview = COALESCE(last_message_preview, ?)
       WHERE id = ?`)
-    for (const { id } of pending) {
-      const activity = lastEvent.get(id)
-      const message = lastMessage.get(id)
-      const preview = message ? lastMessagePreview(JSON.parse(message.event_json)) ?? '' : ''
-      update.run(Number.isSafeInteger(activity?.time) ? activity.time : null, preview, id)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const { id } of pending) {
+        const activity = lastEvent.get(id)
+        const message = lastMessage.get(id)
+        const preview = message ? lastMessagePreview(JSON.parse(message.event_json)) ?? '' : ''
+        update.run(Number.isSafeInteger(activity?.time) ? activity.time : null, preview, id)
+      }
+      this.db.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('summaries_backfilled', '1')").run()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch {}
+      throw error
     }
   }
 
@@ -381,9 +399,10 @@ export class SQLiteSessionPersistence extends SessionPersistence {
   migrateContainerCwds() {
     const canonicalRoot = resolveCanonicalWorkspaceFiles()
     if (!canonicalRoot) return
+    const cachedRoot = this.db.prepare("SELECT value FROM schema_meta WHERE key = 'last_workspace_root'").get()
+    if (cachedRoot?.value === canonicalRoot) return
     const rows = this.db.prepare(`SELECT id, header_json FROM sessions
       WHERE header_json LIKE '%/Containers/Data/Application/%/Documents/dsh-home/files%'`).all()
-    if (rows.length === 0) return
     const update = this.db.prepare('UPDATE sessions SET header_json = ? WHERE id = ?')
     let migrated = 0
     this.db.exec('BEGIN IMMEDIATE')
@@ -402,6 +421,7 @@ export class SQLiteSessionPersistence extends SessionPersistence {
           migrated += 1
         } catch { /* ignore malformed header */ }
       }
+      this.db.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('last_workspace_root', ?)").run(canonicalRoot)
       this.db.exec('COMMIT')
       if (migrated > 0) {
         this.ctx?.logger?.info?.(`Migrated ${migrated} iOS session header cwd(s) to current container path`)

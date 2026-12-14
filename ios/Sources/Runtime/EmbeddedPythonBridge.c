@@ -39,7 +39,7 @@ static PyThreadState *g_py_main_tstate = NULL;
 static atomic_ulong g_active_worker_tid = 0;
 
 static const char *SANDBOX_RUNNER_PY =
-    "import ast, gc, io, os, sys, traceback\n"
+    "import ast, gc, importlib, io, os, sys, traceback\n"
     "# Set the default trust for urllib, ssl and the toolkit before the first run.\n"
     "__dsbot_ca_bundle = os.path.join(sys.prefix, 'dsbot-cacert.pem')\n"
     "if not os.environ.get('SSL_CERT_FILE') and os.path.isfile(__dsbot_ca_bundle):\n"
@@ -48,22 +48,65 @@ static const char *SANDBOX_RUNNER_PY =
     "__dsbot_sessions = {}\n"
     "__dsbot_session_order = []\n"
     "__DSBOT_MAX_SESSIONS = 3\n"
+    "__dsbot_site_mtimes = {}\n"
+    "__DSBOT_C_EXT_HINTS = {\n"
+    "    'numpy': 'iOS 原生 CPython 不支持动态加载 C 扩展。数值计算可使用内置 math/statistics/array，或改用 node_exec。',\n"
+    "    'pandas': '表格分析可使用内置 csv/sqlite3/json，或用 python_pkg 安装纯 Python 的 openpyxl / tabulate。',\n"
+    "    'scipy': '可使用内置 math/statistics/decimal/fractions 进行统计与高精度计算。',\n"
+    "    'matplotlib': '绘图可直接生成原生 SVG/HTML（工作区自带沙盒渲染预览），无需 matplotlib。',\n"
+    "    'PIL': '轻量图像处理/二维码可用 python_pkg 安装纯 Python 包（如 qrcode），或生成 SVG。',\n"
+    "    'lxml': 'XML/HTML 解析可使用内置 xml.etree.ElementTree / html.parser，或用 python_pkg 安装 beautifulsoup4。',\n"
+    "    'cryptography': '摘要与 HMAC 可使用内置 hashlib/hmac/secrets。',\n"
+    "    'cv2': 'iOS 沙盒不支持 OpenCV 原生 C 扩展。',\n"
+    "    'torch': 'iOS 沙盒不支持 PyTorch 原生 C 扩展。',\n"
+    "    'sklearn': 'iOS 沙盒不支持 scikit-learn 原生 C 扩展，可用纯 Python 算法或内置 statistics 实现。',\n"
+    "}\n"
     "def __dsbot_gc(clear_sessions=False):\n"
     "    if clear_sessions:\n"
     "        __dsbot_sessions.clear()\n"
     "        __dsbot_session_order.clear()\n"
     "    gc.collect()\n"
+    "def __dsbot_refresh_site_packages(site_packages_dir):\n"
+    "    if not site_packages_dir or not os.path.isdir(site_packages_dir):\n"
+    "        return\n"
+    "    if site_packages_dir not in sys.path:\n"
+    "        sys.path.insert(0, site_packages_dir)\n"
+    "    try:\n"
+    "        st = os.stat(site_packages_dir)\n"
+    "        mtime = getattr(st, 'st_mtime_ns', st.st_mtime)\n"
+    "    except OSError:\n"
+    "        return\n"
+    "    prev = __dsbot_site_mtimes.get(site_packages_dir)\n"
+    "    if prev is not None and prev != mtime:\n"
+    "        importlib.invalidate_caches()\n"
+    "        for mod_name in [k for k, v in list(sys.modules.items()) if v is None]:\n"
+    "            sys.modules.pop(mod_name, None)\n"
+    "    __dsbot_site_mtimes[site_packages_dir] = mtime\n"
     "class __DSBotBoundedOutput(io.TextIOBase):\n"
-    "    def __init__(self, limit):\n"
+    "    def __init__(self, limit, stream_cb=None):\n"
     "        self.limit = limit\n"
     "        self.parts = []\n"
     "        self.size = 0\n"
     "        self.truncated = False\n"
+    "        self._stream_cb = stream_cb\n"
+    "        self._stream_buf = []\n"
+    "        self._stream_buf_len = 0\n"
     "    @property\n"
     "    def encoding(self):\n"
     "        return 'utf-8'\n"
     "    def writable(self):\n"
     "        return True\n"
+    "    def _flush_stream(self):\n"
+    "        if self._stream_cb is not None and self._stream_buf:\n"
+    "            chunk = ''.join(self._stream_buf)\n"
+    "            self._stream_buf.clear()\n"
+    "            self._stream_buf_len = 0\n"
+    "            try:\n"
+    "                self._stream_cb(chunk)\n"
+    "            except Exception:\n"
+    "                pass\n"
+    "    def flush(self):\n"
+    "        self._flush_stream()\n"
     "    def write(self, text):\n"
     "        if not isinstance(text, str):\n"
     "            raise TypeError('write() argument must be str')\n"
@@ -72,10 +115,16 @@ static const char *SANDBOX_RUNNER_PY =
     "            part = text[:remaining]\n"
     "            self.parts.append(part)\n"
     "            self.size += len(part)\n"
+    "            if self._stream_cb is not None:\n"
+    "                self._stream_buf.append(part)\n"
+    "                self._stream_buf_len += len(part)\n"
+    "                if '\\n' in part or self._stream_buf_len >= 512:\n"
+    "                    self._flush_stream()\n"
     "        if len(text) > remaining:\n"
     "            self.truncated = True\n"
     "        return len(text)\n"
     "    def getvalue(self):\n"
+    "        self._flush_stream()\n"
     "        text = ''.join(self.parts)\n"
     "        if self.truncated:\n"
     "            marker = '\\n[输出已截断至 32,000 字符]'\n"
@@ -91,7 +140,7 @@ static const char *SANDBOX_RUNNER_PY =
     "        tail = min(limit // 4, 4096)\n"
     "        text = text[:limit - tail - len(marker)] + marker + text[-tail:]\n"
     "    return text\n"
-    "def __dsbot_run(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000):\n"
+    "def __dsbot_run(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000, stream_cb=None):\n"
     "    # Keep REPL variables, but do not leave the host process in the script's cwd.\n"
     "    try:\n"
     "        old_cwd = os.getcwd()\n"
@@ -100,7 +149,7 @@ static const char *SANDBOX_RUNNER_PY =
     "    old_env = {k: os.environ.get(k) for k in ('WORKSPACE', 'DSH_WORKSPACE')}\n"
     "    added_path = workspace_dir and workspace_dir not in sys.path\n"
     "    try:\n"
-    "        out, err = __dsbot_eval(code_str, workspace_dir, site_packages_dir, session_id, stateful, reset_state, max_chars)\n"
+    "        out, err = __dsbot_eval(code_str, workspace_dir, site_packages_dir, session_id, stateful, reset_state, max_chars, stream_cb)\n"
     "        return (__dsbot_text(out, max_chars), __dsbot_text(err, max_chars))\n"
     "    finally:\n"
     "        if old_cwd is not None:\n"
@@ -115,10 +164,8 @@ static const char *SANDBOX_RUNNER_PY =
     "                os.environ[key] = value\n"
     "        if added_path and workspace_dir in sys.path:\n"
     "            sys.path.remove(workspace_dir)\n"
-    "def __dsbot_eval(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000):\n"
-    "    if site_packages_dir and os.path.isdir(site_packages_dir):\n"
-    "        if site_packages_dir not in sys.path:\n"
-    "            sys.path.insert(0, site_packages_dir)\n"
+    "def __dsbot_eval(code_str, workspace_dir='', site_packages_dir='', session_id='', stateful=False, reset_state=False, max_chars=32000, stream_cb=None):\n"
+    "    __dsbot_refresh_site_packages(site_packages_dir)\n"
     "    if workspace_dir:\n"
     "        try:\n"
     "            os.chdir(workspace_dir)\n"
@@ -152,7 +199,7 @@ static const char *SANDBOX_RUNNER_PY =
     "        ns = {'__name__': '__main__', '__builtins__': __builtins__}\n"
     "    if workspace_dir:\n"
     "        ns['WORKSPACE'] = workspace_dir\n"
-    "    buf = __DSBotBoundedOutput(max_chars)\n"
+    "    buf = __DSBotBoundedOutput(max_chars, stream_cb)\n"
     "    old_out, old_err = sys.stdout, sys.stderr\n"
     "    sys.stdout = buf\n"
     "    sys.stderr = buf\n"
@@ -174,6 +221,13 @@ static const char *SANDBOX_RUNNER_PY =
     "            err_text = traceback.format_exc()\n"
     "    except KeyboardInterrupt:\n"
     "        err_text = 'Local Python execution was cancelled or timed out.'\n"
+    "    except ModuleNotFoundError as exc:\n"
+    "        err_text = traceback.format_exc()\n"
+    "        missing = (getattr(exc, 'name', None) or '').split('.')[0]\n"
+    "        if missing in __DSBOT_C_EXT_HINTS:\n"
+    "            err_text += '\\n[提示] ' + __DSBOT_C_EXT_HINTS[missing]\n"
+    "        elif missing:\n"
+    "            err_text += f\"\\n[提示] 缺少模块 '{missing}'：若为纯 Python 包，可通过 python_pkg 工具安装后直接导入（无需重启 App）。\"\n"
     "    except BaseException:\n"
     "        err_text = traceback.format_exc()\n"
     "    finally:\n"
@@ -341,6 +395,30 @@ void dsbot_python_gc(int clear_sessions) {
     pthread_mutex_unlock(&g_py_mutex);
 }
 
+static DSBotPythonStreamCallback g_active_stream_cb = NULL;
+static void *g_active_stream_ctx = NULL;
+
+static PyObject *dsbot_py_stream_emit(PyObject *self, PyObject *arg) {
+    (void)self;
+    if (g_active_stream_cb && PyUnicode_Check(arg)) {
+        Py_ssize_t len = 0;
+        const char *utf8 = PyUnicode_AsUTF8AndSize(arg, &len);
+        if (utf8 && len > 0) {
+            g_active_stream_cb(utf8, (size_t)len, g_active_stream_ctx);
+        } else if (!utf8) {
+            PyErr_Clear();
+        }
+    }
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef g_dsbot_stream_method_def = {
+    "__dsbot_stream_emit",
+    dsbot_py_stream_emit,
+    METH_O,
+    "Internal streaming stdout/stderr chunk callback."
+};
+
 static DSBotPythonResult execute_python_session(
     const char *code,
     size_t length,
@@ -351,7 +429,9 @@ static DSBotPythonResult execute_python_session(
     const char *session_id,
     int stateful,
     int reset_state,
-    int prepared
+    int prepared,
+    DSBotPythonStreamCallback stream_cb,
+    void *stream_ctx
 ) {
     DSBotPythonResult result = {0};
     if (!code || length == 0 || length > 65536 || timeout_ms <= 0) {
@@ -403,6 +483,9 @@ static DSBotPythonResult execute_python_session(
         return result;
     }
 
+    g_active_stream_cb = stream_cb;
+    g_active_stream_ctx = stream_ctx;
+
     PyObject *main_mod = PyImport_AddModule("__main__");
     PyObject *main_dict = main_mod ? PyModule_GetDict(main_mod) : NULL;
     PyObject *runner = main_dict ? PyDict_GetItemString(main_dict, "__dsbot_run") : NULL;
@@ -416,22 +499,28 @@ static DSBotPythonResult execute_python_session(
         PyObject *py_sid = PyUnicode_FromString(session_id ? session_id : "");
         PyObject *py_stateful = stateful ? Py_True : Py_False;
         PyObject *py_reset = reset_state ? Py_True : Py_False;
-        if (!py_code || !py_ws || !py_sp || !py_sid) {
+        PyObject *py_max_chars = PyLong_FromLong(32000);
+        PyObject *py_stream_fn = stream_cb ? PyCFunction_New(&g_dsbot_stream_method_def, NULL) : Py_NewRef(Py_None);
+        if (!py_code || !py_ws || !py_sp || !py_sid || !py_max_chars || !py_stream_fn) {
             Py_XDECREF(py_code);
             Py_XDECREF(py_ws);
             Py_XDECREF(py_sp);
             Py_XDECREF(py_sid);
+            Py_XDECREF(py_max_chars);
+            Py_XDECREF(py_stream_fn);
             PyErr_Clear();
             result.error = strdup("Invalid UTF-8 in Python execution arguments.");
             result.exit_code = 2;
         } else {
             PyObject *ret = PyObject_CallFunctionObjArgs(
-                runner, py_code, py_ws, py_sp, py_sid, py_stateful, py_reset, NULL
+                runner, py_code, py_ws, py_sp, py_sid, py_stateful, py_reset, py_max_chars, py_stream_fn, NULL
             );
             Py_DECREF(py_code);
             Py_DECREF(py_ws);
             Py_DECREF(py_sp);
             Py_DECREF(py_sid);
+            Py_DECREF(py_max_chars);
+            Py_DECREF(py_stream_fn);
             if (!ret) {
                 PyErr_Clear();
                 result.error = strdup("Embedded Python execution aborted unexpectedly.");
@@ -459,6 +548,8 @@ static DSBotPythonResult execute_python_session(
         }
     }
 
+    g_active_stream_cb = NULL;
+    g_active_stream_ctx = NULL;
     atomic_store(&g_active_worker_tid, 0);
     pthread_mutex_lock(&watchdog_lock);
     // A C extension may hold the GIL beyond the deadline, or user code may
@@ -493,7 +584,7 @@ DSBotPythonResult dsbot_execute_python_session(
     int stateful, int reset_state
 ) {
     return execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
-                                  site_packages_dir, session_id, stateful, reset_state, 0);
+                                  site_packages_dir, session_id, stateful, reset_state, 0, NULL, NULL);
 }
 
 DSBotPythonResult dsbot_execute_prepared_python_session(
@@ -502,7 +593,16 @@ DSBotPythonResult dsbot_execute_prepared_python_session(
     int stateful, int reset_state
 ) {
     return execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
-                                  site_packages_dir, session_id, stateful, reset_state, 1);
+                                  site_packages_dir, session_id, stateful, reset_state, 1, NULL, NULL);
+}
+
+DSBotPythonResult dsbot_execute_prepared_python_session_streaming(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state, DSBotPythonStreamCallback stream_cb, void *stream_ctx
+) {
+    return execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
+                                  site_packages_dir, session_id, stateful, reset_state, 1, stream_cb, stream_ctx);
 }
 
 DSBotPythonResult dsbot_execute_python(
@@ -555,6 +655,16 @@ DSBotPythonResult dsbot_execute_prepared_python_session(
     const char *workspace_dir, const char *site_packages_dir, const char *session_id,
     int stateful, int reset_state
 ) {
+    return dsbot_execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
+                                        site_packages_dir, session_id, stateful, reset_state);
+}
+
+DSBotPythonResult dsbot_execute_prepared_python_session_streaming(
+    const char *code, size_t length, int timeout_ms, const char *python_home,
+    const char *workspace_dir, const char *site_packages_dir, const char *session_id,
+    int stateful, int reset_state, DSBotPythonStreamCallback stream_cb, void *stream_ctx
+) {
+    (void)stream_cb; (void)stream_ctx;
     return dsbot_execute_python_session(code, length, timeout_ms, python_home, workspace_dir,
                                         site_packages_dir, session_id, stateful, reset_state);
 }

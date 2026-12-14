@@ -5632,7 +5632,17 @@ public final class LocalAgentHost: ObservableObject {
             let timeoutMs = params["timeoutMs"] as? Int ?? 45_000
             let stateful = params["stateful"] as? Bool ?? false
             let resetState = params["reset"] as? Bool ?? false
+            let streamChunks = params["streamChunks"] as? Bool ?? false
             let ws = await MainActor.run { self.workspace }
+            var chunkHandler: (@Sendable (String) -> Void)? = nil
+            if streamChunks {
+                chunkHandler = { chunk in
+                    Task.detached(priority: .utility) {
+                        let payload: [String: Any] = ["turnId": turnId, "chunk": chunk]
+                        try? await rpc.notify("job.chunk", params: payload)
+                    }
+                }
+            }
             let execution = try await EmbeddedPythonRunner.shared.executeDetailed(
                 code: code,
                 sessionID: botId,
@@ -5640,7 +5650,8 @@ public final class LocalAgentHost: ObservableObject {
                 timeoutMilliseconds: timeoutMs,
                 workspace: ws,
                 stateful: stateful,
-                resetState: resetState
+                resetState: resetState,
+                onOutputChunk: chunkHandler
             )
             if execution.exitCode != 0 || execution.error?.isEmpty == false {
                 let failure = EmbeddedPythonRunner.ScriptFailure(exitCode: execution.exitCode,

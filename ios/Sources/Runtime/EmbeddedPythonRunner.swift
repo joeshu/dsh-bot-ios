@@ -258,6 +258,14 @@ public actor EmbeddedPythonRunner {
         return execution.output.isEmpty ? "(无输出)" : execution.output
     }
 
+    private final class PythonStreamCallbackBox: @unchecked Sendable {
+        let onChunk: @Sendable (String) -> Void
+        init(_ onChunk: @escaping @Sendable (String) -> Void) { self.onChunk = onChunk }
+    }
+
+    private static let toolkitVerificationLock = NSLock()
+    private static var verifiedToolkitPaths: Set<String> = []
+
     /// Runs Python and returns structured `(output, error, exitCode)` without throwing `-32000`
     /// on normal Python runtime exceptions, so callers can present clean tracebacks instead of
     /// confusing them with IPC bridge crashes.
@@ -268,7 +276,8 @@ public actor EmbeddedPythonRunner {
         timeoutMilliseconds: Int = 45_000,
         workspace: URL? = nil,
         stateful: Bool = false,
-        resetState: Bool = false
+        resetState: Bool = false,
+        onOutputChunk: (@Sendable (String) -> Void)? = nil
     ) async throws -> (output: String, error: String?, exitCode: Int32) {
         guard Self.isAvailable else {
             throw IPCFrameError.remoteError(
@@ -309,24 +318,55 @@ public actor EmbeddedPythonRunner {
                 throw IPCFrameError.remoteError(code: -32000, message: "无法恢复 Python 软件包目录。")
             }
             Self.ensureToolkitInstalled(sitePackagesPath: sitePackagesPath)
+
+            let lease = await MainActor.run {
+                TriEngineMemoryArbiter.shared.requestLease(
+                    engine: .nativePython,
+                    sessionId: sessionID,
+                    requestedMB: 48,
+                    priority: .activeTool
+                )
+            }
+            defer {
+                if let lease {
+                    Task { @MainActor in
+                        TriEngineMemoryArbiter.shared.releaseLease(lease.id)
+                    }
+                }
+            }
+
             return await Task.detached(priority: .userInitiated) {
                 let utf8 = Array(code.utf8)
-                let res = utf8.withUnsafeBufferPointer { buf -> DSBotPythonResult in
-                    pythonHome.withCString { homePtr in
-                        workspacePath.withCString { wsPtr in
-                            sitePackagesPath.withCString { spPtr in
-                                sessionID.withCString { sidPtr in
-                                    dsbot_execute_prepared_python_session(
-                                        UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self),
-                                        utf8.count,
-                                        boundedTimeout,
-                                        homePtr,
-                                        wsPtr,
-                                        spPtr,
-                                        sidPtr,
-                                        statefulFlag,
-                                        resetFlag
-                                    )
+                let box = onOutputChunk.map { PythonStreamCallbackBox($0) }
+                let rawCtx: UnsafeMutableRawPointer? = box.map { Unmanaged.passUnretained($0).toOpaque() }
+                let streamTrampoline: DSBotPythonStreamCallback? = box == nil ? nil : { chunkPtr, len, ctx in
+                    guard let chunkPtr, len > 0, let ctx else { return }
+                    let buffer = UnsafeBufferPointer(start: UnsafeRawPointer(chunkPtr).assumingMemoryBound(to: UInt8.self), count: len)
+                    let text = String(decoding: buffer, as: UTF8.self)
+                    guard !text.isEmpty else { return }
+                    let callbackBox = Unmanaged<PythonStreamCallbackBox>.fromOpaque(ctx).takeUnretainedValue()
+                    callbackBox.onChunk(text)
+                }
+                let res = withExtendedLifetime(box) {
+                    utf8.withUnsafeBufferPointer { buf -> DSBotPythonResult in
+                        pythonHome.withCString { homePtr in
+                            workspacePath.withCString { wsPtr in
+                                sitePackagesPath.withCString { spPtr in
+                                    sessionID.withCString { sidPtr in
+                                        dsbot_execute_prepared_python_session_streaming(
+                                            UnsafeRawPointer(buf.baseAddress)?.assumingMemoryBound(to: CChar.self),
+                                            utf8.count,
+                                            boundedTimeout,
+                                            homePtr,
+                                            wsPtr,
+                                            spPtr,
+                                            sidPtr,
+                                            statefulFlag,
+                                            resetFlag,
+                                            streamTrampoline,
+                                            rawCtx
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -371,12 +411,23 @@ public actor EmbeddedPythonRunner {
     /// TCP/HTTP probing, `/workspace` path mapping, and local timezone helpers out of the box.
     public static func ensureToolkitInstalled(sitePackagesPath: String) {
         guard !sitePackagesPath.isEmpty else { return }
+        toolkitVerificationLock.lock()
+        let alreadyVerified = verifiedToolkitPaths.contains(sitePackagesPath)
+        toolkitVerificationLock.unlock()
         let targetURL = URL(fileURLWithPath: sitePackagesPath, isDirectory: true)
             .appendingPathComponent("dsbot_toolkit.py")
+        if alreadyVerified && FileManager.default.fileExists(atPath: targetURL.path) {
+            return
+        }
         if let file = try? FileHandle(forReadingFrom: targetURL) {
             defer { try? file.close() }
             let header = Data((toolkitVersionMarker + "\n").utf8)
-            if (try? file.read(upToCount: header.count)) == header { return }
+            if (try? file.read(upToCount: header.count)) == header {
+                toolkitVerificationLock.lock()
+                verifiedToolkitPaths.insert(sitePackagesPath)
+                toolkitVerificationLock.unlock()
+                return
+            }
         }
         let source = """
         \(toolkitVersionMarker)

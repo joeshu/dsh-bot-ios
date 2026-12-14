@@ -136,7 +136,7 @@ function launch() {
     ready = false
     if (wasReady && restart === undefined) {
       send({ jsonrpc: '2.0', method: 'runtime.recovering',
-        params: { kind: failureKind, exitCode, interruptedTurns: activeTurns.size } })
+        params: { kind: failureKind, exitCode, interruptedTurns: activeTurns.size, reason: lastBootError || undefined } })
     }
     // Settle active turns first. A lost response is not evidence of non-delivery.
     for (const { sessionId, turnId } of activeTurns.values()) {
@@ -152,16 +152,17 @@ function launch() {
       safeMode = restartSafeMode
       lastBootError = ''
       launch()
-    } else if (wasReady && restart === undefined && unexpectedCrashCount < 2) {
+    } else if (wasReady && restart === undefined && unexpectedCrashCount < 3) {
       unexpectedCrashCount += 1
-      recoveryTimer = setTimeout(() => { if (!closed) launch() }, 750).unref()
+      const backoffMs = Math.min(3_000, 600 * (2 ** (unexpectedCrashCount - 1)))
+      recoveryTimer = setTimeout(() => { if (!closed) launch() }, backoffMs).unref()
     } else if (restart !== undefined && !recoveringRevision && !safeMode) {
       recoveringRevision = true
       launch()
     } else if (!safeMode) {
       recoveringRevision = false
       safeMode = true
-      recoveryTimer = setTimeout(() => { if (!closed) launch() }, 750).unref()
+      recoveryTimer = setTimeout(() => { if (!closed) launch() }, 1_000).unref()
     } else {
       recoveringRevision = false
       if (restart !== undefined) {

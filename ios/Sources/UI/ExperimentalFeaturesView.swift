@@ -401,9 +401,34 @@ private struct ARM64PTYTerminalSurface: UIViewRepresentable {
     }
 }
 
+private struct VirtualTerminalNavigationChromeModifier: ViewModifier {
+    let embedded: Bool
+    let isConnected: Bool
+    let onClear: () -> Void
+    let onRestart: () -> Void
+
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content
+                .navigationTitle("ARM64 Linux 终端")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("清屏", action: onClear)
+                            .disabled(!isConnected)
+                        Button("重启 Shell", action: onRestart)
+                    }
+                }
+        }
+    }
+}
+
 @MainActor
 public struct VirtualTerminalFeatureView: View {
     @ObservedObject var host: LocalAgentHost
+    let embedded: Bool
     @State private var terminalChannel = ARM64PTYTerminalChannel()
     @State private var inputQueue = ARM64PTYInputQueue()
     @State private var sessionID: String?
@@ -414,6 +439,11 @@ public struct VirtualTerminalFeatureView: View {
     @State private var rows = 24
     @State private var columns = 80
 
+    public init(host: LocalAgentHost, embedded: Bool = false) {
+        self.host = host
+        self.embedded = embedded
+    }
+
     private let quickCommands = ["help", "uname -a", "pwd", "ls -la", "env | sort"]
 
     public var body: some View {
@@ -422,6 +452,23 @@ public struct VirtualTerminalFeatureView: View {
                 HStack(spacing: 8) {
                     DSStatusBadge("ARM64 Linux · PTY", color: DS.Color.statusSuccess)
                     DSStatusBadge(statusText, color: isConnected ? DS.Color.statusSuccess : .orange)
+                    if embedded {
+                        Button("清屏") { terminalChannel.clearScreen() }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(SwiftUI.Color(.secondarySystemFill))
+                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                            .disabled(!isConnected)
+                        Button("重启") { Task { await restartTerminal() } }
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(SwiftUI.Color(.secondarySystemFill))
+                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                    }
                     ForEach(quickCommands, id: \.self) { command in
                         Button(command) { send(command + "\n") }
                             .font(.caption2.monospaced())
@@ -493,15 +540,12 @@ public struct VirtualTerminalFeatureView: View {
             }
             .background(SwiftUI.Color(.secondarySystemBackground))
         }
-        .navigationTitle("ARM64 Linux 终端")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("清屏") { terminalChannel.clearScreen() }
-                    .disabled(!isConnected)
-                Button("重启 Shell") { Task { await restartTerminal() } }
-            }
-        }
+        .modifier(VirtualTerminalNavigationChromeModifier(
+            embedded: embedded,
+            isConnected: isConnected,
+            onClear: { terminalChannel.clearScreen() },
+            onRestart: { Task { await restartTerminal() } }
+        ))
         .task {
             await connectTerminal()
             await readOutputLoop()

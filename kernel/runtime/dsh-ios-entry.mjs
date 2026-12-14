@@ -28,6 +28,7 @@ import { mountIOSPythonJobTool } from '@dsbot/dsh-ios-host/ios-python-jobs'
 import { mountIOSPythonPkgTool, registerWorkbenchPackages } from '@dsbot/dsh-ios-host/ios-python-pkg-tool'
 import { mountIOSNodeTools, terminateAllActiveNodeWorkers } from '@dsbot/dsh-ios-host/ios-node-tool'
 import { mountIOSTerminalJobTool, dispatchTerminalJobChunk } from '@dsbot/dsh-ios-host/ios-terminal-jobs'
+import { dispatchPythonJobChunk } from '@dsbot/dsh-ios-host/ios-python-jobs'
 import { mountIOSScheduleTools, iosSchedulePublicTask, iosScheduleTaskVisible } from '@dsbot/dsh-ios-host/ios-schedule-tools'
 import { isIOSPrivateSessionId } from '@dsbot/dsh-ios-host/private-session-access'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
@@ -3389,14 +3390,16 @@ rpc.handle('session.skills.save', async ({ skillId } = {}) => {
   return saveDistilledSkill(WORKSPACE_FILES, candidate)
 })
 
-// Native PTYs send notifications without an RPC id. Keep the request form
-// for peers that explicitly wait for an acknowledgement.
+// Native PTYs and Python jobs send notifications without an RPC id. Keep the
+// request form for peers that explicitly wait for an acknowledgement.
 rpc.onNotification((method, params) => {
-  if (method === 'job.chunk') dispatchTerminalJobChunk(params)
+  if (method === 'job.chunk') {
+    if (!dispatchTerminalJobChunk(params)) dispatchPythonJobChunk(params)
+  }
 })
 
 rpc.handle('job.chunk', async (params = {}) => {
-  return { ok: dispatchTerminalJobChunk(params) }
+  return { ok: dispatchTerminalJobChunk(params) || dispatchPythonJobChunk(params) }
 })
 
 rpc.handle('runtime.memory.evict', async (params = {}) => {
@@ -4081,9 +4084,11 @@ async function releaseSessionAgent(id, { forceCancel = false } = {}) {
 }
 
 const MAX_ACTIVE_AGENTS = 3
+const V8_HEAP_SOFT_WATERMARK = 0.78
+const V8_HEAP_HARD_WATERMARK = 0.88
 
-async function evictIdleAgentsIfNeeded(keepId) {
-  if (runtime.activeAgents.size <= MAX_ACTIVE_AGENTS) return
+async function evictIdleAgentsIfNeeded(keepId, maxAllowed = MAX_ACTIVE_AGENTS) {
+  if (runtime.activeAgents.size <= maxAllowed) return 0
   const candidates = [...runtime.activeAgents.entries()]
     .filter(([id, active]) => {
       if (id === keepId) return false
@@ -4093,15 +4098,46 @@ async function evictIdleAgentsIfNeeded(keepId) {
       return !ownsJobs
     })
     .sort((a, b) => (a[1].lastUsedAt ?? 0) - (b[1].lastUsedAt ?? 0))
+  let evictedCount = 0
   for (const [id, active] of candidates) {
-    if (runtime.activeAgents.size <= MAX_ACTIVE_AGENTS) break
+    if (runtime.activeAgents.size <= maxAllowed) break
     try {
       await drainAndDispose(id, active)
+      evictedCount += 1
     } catch {
       // Best-effort eviction; keep going if another idle agent can be freed.
     }
   }
+  return evictedCount
 }
+
+async function proactiveV8HeapGuard(keepId) {
+  if (runtime.shuttingDown || runtime.suspended) return { triggered: false, ratio: 0, evictedAgents: 0 }
+  const stats = getHeapStatistics()
+  const limit = stats.heap_size_limit || 1
+  const ratio = stats.used_heap_size / limit
+  if (ratio < V8_HEAP_SOFT_WATERMARK) {
+    return { triggered: false, ratio, evictedAgents: 0 }
+  }
+  const maxAllowed = ratio >= V8_HEAP_HARD_WATERMARK ? 0 : 1
+  const evictedAgents = await evictIdleAgentsIfNeeded(keepId, maxAllowed)
+  if (typeof v4Lifecycle?.hibernateIdle === 'function') {
+    await v4Lifecycle.hibernateIdle({
+      idleMs: ratio >= V8_HEAP_HARD_WATERMARK ? 15_000 : 60_000,
+      force: ratio >= V8_HEAP_HARD_WATERMARK,
+      preserveSessionIds: keepId ? [keepId] : [],
+    }).catch(() => {})
+  }
+  if (ratio >= V8_HEAP_HARD_WATERMARK && typeof globalThis.gc === 'function') {
+    try { globalThis.gc() } catch {}
+  }
+  return { triggered: true, ratio, evictedAgents }
+}
+
+const v8HeapGuardTimer = setInterval(() => {
+  void proactiveV8HeapGuard(undefined).catch(() => {})
+}, 30_000)
+v8HeapGuardTimer.unref?.()
 
 function clearRedteamApprovalGrants(sessionId) {
   runtime.redteamTurnPolicies.delete(sessionId)
@@ -4406,6 +4442,11 @@ rpc.handle('runtime.memory_pressure', async (params = {}) => {
 
 rpc.handle('runtime.health', async () => {
   const mem = process.memoryUsage()
+  const v8Stats = getHeapStatistics()
+  const heapUsedMB = Math.round((mem.heapUsed / 1_048_576) * 10) / 10
+  const heapLimitMB = Math.max(1, Math.round(v8Stats.heap_size_limit / 1_048_576))
+  const v8UsedHeapMB = Math.round((v8Stats.used_heap_size / 1_048_576) * 10) / 10
+  const v8HeapRatio = Math.round((v8Stats.used_heap_size / Math.max(1, v8Stats.heap_size_limit)) * 1000) / 1000
   const webPort = ctx?.webServer?.port
   let webServerAlive = false
   if (Number.isInteger(webPort) && webPort > 0) {
@@ -4417,10 +4458,14 @@ rpc.handle('runtime.health', async () => {
     suspended: runtime.suspended,
     uptimeSeconds: Math.round(process.uptime()),
     rssMB: Math.round((mem.rss / 1_048_576) * 10) / 10,
-    heapUsedMB: Math.round((mem.heapUsed / 1_048_576) * 10) / 10,
+    heapUsedMB,
     heapTotalMB: Math.round((mem.heapTotal / 1_048_576) * 10) / 10,
-    heapLimitMB: Math.round(getHeapStatistics().heap_size_limit / 1_048_576),
+    heapLimitMB,
+    v8UsedHeapMB,
+    v8HeapLimitMB: heapLimitMB,
+    v8HeapRatio,
     activeAgents: runtime.activeAgents.size,
+    activeAgentFibers: runtime.activeAgents.size,
     retainedHandles: runtime.allAgentHandles.size,
     activeTurns: runtime.activeTurns.size,
     webPort: Number.isInteger(webPort) ? webPort : 0,

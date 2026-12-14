@@ -834,6 +834,23 @@ public struct ToolsHubTabView: View {
                     }
 
                     NavigationLink {
+                        PythonWorkspaceView(host: host)
+                            .onAppear {
+                                activeCardRoute = nil
+                                WorkbenchRecentDestinations.shared.record(.python)
+                                recordNavigation("pythonWorkspace", haptic: .soft)
+                            }
+                    } label: {
+                        toolRow(
+                            icon: "cube.transparent.fill",
+                            color: DS.Color.statusWarning,
+                            title: "原生 Python 3.15 沙盒与包管理",
+                            subtitle: "交互运行 CPython 脚本，管理 PyPI 纯轮子依赖（免重启热加载）",
+                            selected: isSplitRegular && activeSplitSelection == "pythonWorkspace"
+                        )
+                    }
+
+                    NavigationLink {
                         JSSandboxPlaygroundView(host: host)
                             .onAppear { activeCardRoute = nil; recordNavigation("quickjs", haptic: .soft) }
                     } label: {
@@ -856,7 +873,7 @@ public struct ToolsHubTabView: View {
                             Text("高级沙盒与探针")
                                 .dsFont(.intentTitle)
                                 .foregroundStyle(DS.Color.inkPrimary)
-                            Text("终端说明与端侧 QuickJS 探针（2 项）")
+                            Text("终端、原生 Python 3.15 与 QuickJS 探针（3 项）")
                                 .dsFont(.captionRegular)
                                 .foregroundStyle(DS.Color.inkSecondary)
                                 .lineLimit(1)

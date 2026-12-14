@@ -15,7 +15,7 @@ public struct JobsBotPickerView: View {
     public var body: some View {
         List {
             Section {
-                Text("后台任务按 Bot 会话隔离。仅标准和创造模式可启动离线 Python/NumPy 任务；私密 Bot 不开放 Jobs。")
+                Text("后台任务按 Bot 会话隔离。支持原生 CPython 3.15、Alpine Linux 终端与 Node 沙盒长耗时流式作业；私密 Bot 不开放 Jobs。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -75,7 +75,7 @@ public struct JobsManagerView: View {
     public var body: some View {
         List {
             Section {
-                Text("标准和创造模式可让 Bot 启动经审批的离线 Python/NumPy 计算。任务与输出由 DSH Jobs 的进程内注册表管理，按 Bot 会话隔离；每个 Bot 最多登记一个任务，整个 App 同时只运行一个 Python Worker。App 切到后台时会尽量保留有 Jobs 记录的 Bot；iOS 可能挂起或终止 Host，因此后台执行不保证。完成通知会留在会话收件箱，并由下一次用户输入带入。打开页面时每 3 秒自动刷新任务状态和保留输出。")
+                Text("标准与创造模式可启动原生 CPython 3.15、Alpine Linux 终端与 Node 沙盒后台作业，输出通过实时流式通道增量回传。任务按 Bot 会话隔离，打开页面时每 3 秒自动刷新状态与输出。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -86,7 +86,7 @@ public struct JobsManagerView: View {
                 DSEmptyStateView(
                     icon: "hourglass",
                     title: "暂无后台任务",
-                    subtitle: "可以在标准或创造模式的对话中要求智能体将较长的离线 Python/NumPy 计算作为后台任务运行。"
+                    subtitle: "可在对话中让智能体将较长的原生 Python、Alpine 终端或 Node 计算作为后台流式任务运行。"
                 )
                 .listRowBackground(Color.clear)
             }

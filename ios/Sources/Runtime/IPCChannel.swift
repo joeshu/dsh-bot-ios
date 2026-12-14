@@ -169,7 +169,7 @@ public actor IPCChannel {
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
                 pending[id] = continuation
                 deadlines[id] = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: min(timeoutSeconds, 300) * 1_000_000_000) } catch { return }
+                    do { try await Task.sleep(nanoseconds: min(timeoutSeconds, 900) * 1_000_000_000) } catch { return }
                     await self?.cancelRequest(id, error: IPCFrameError.timeout(method: method))
                 }
                 transport.write(frame)
