@@ -737,7 +737,8 @@ public final class LocalAgentHost: ObservableObject {
                 if !loopbackAlive && !didAutoRestartDeadWebPort && !self.isStreaming {
                     didAutoRestartDeadWebPort = true
                     self.cachedLoopbackSession = nil
-                    if await self.restartRuntime() {
+                    _ = await self.restartRuntime()
+                    if self.runtimeReady {
                         continue
                     }
                 }
@@ -780,7 +781,8 @@ public final class LocalAgentHost: ObservableObject {
                 if exchanged.statusCode == NSURLErrorCannotConnectToHost && !didAutoRestartDeadWebPort && !self.isStreaming {
                     didAutoRestartDeadWebPort = true
                     self.cachedLoopbackSession = nil
-                    if await self.restartRuntime() {
+                    _ = await self.restartRuntime()
+                    if self.runtimeReady {
                         continue
                     }
                 }
@@ -3321,7 +3323,7 @@ public final class LocalAgentHost: ObservableObject {
             if redteamModeEnabled && redteamStatus.installed && !redteamStatus.redteamModeActive {
                 if let mounted = try? await rpc.request("redteam.setMode", params: ["enabled": true], timeoutSeconds: 30) {
                     redteamStatus = RedteamPluginStatus(mounted)
-                    await loadDSHAgentPresets(on: rpc)
+                    if let channel { await loadDSHAgentPresets(on: channel) }
                 }
             }
         }
@@ -3381,7 +3383,7 @@ public final class LocalAgentHost: ObservableObject {
             ], timeoutSeconds: 15) {
                 redteamStatus = RedteamPluginStatus(synced)
             }
-            await loadDSHAgentPresets(on: rpc)
+            if let channel { await loadDSHAgentPresets(on: channel) }
             pluginStatus = enabled
                 ? (redteamStatus.toolCount > 0 ? "红队演练模式已开启（已挂载 \(redteamStatus.toolCount) 个工具）" : "红队演练模式已开启")
                 : "红队演练模式已关闭"
