@@ -655,8 +655,16 @@ public struct StreamingTurnRow: View, Equatable {
         return groups
     }
 
+    private var streamingWorklogSplit: (folded: [StreamingSegment], live: [StreamingSegment]) {
+        Self.splitStreamingWorklog(
+            segments: liveStream.segments,
+            activitiesByID: indexedActivities,
+            enabled: foldProcessDuringStreaming
+        )
+    }
+
     private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
-        groupSegments(liveStream.segments)
+        groupSegments(streamingWorklogSplit.live)
     }
 
     /// Splits leading completed thinking/tool segments into a collapsible worklog prefix
@@ -869,20 +877,16 @@ public struct StreamingTurnRow: View, Equatable {
 
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
-                let split = Self.splitStreamingWorklog(
-                    segments: liveStream.segments,
-                    activitiesByID: activitiesByID,
-                    enabled: foldProcessDuringStreaming
-                )
-                if !split.folded.isEmpty {
+                let foldedSegments = streamingWorklogSplit.folded
+                if !foldedSegments.isEmpty {
                     streamingWorklogSection(
-                        foldedSegments: split.folded,
+                        foldedSegments: foldedSegments,
                         activitiesByID: activitiesByID,
                         hasMultipleTextSegments: hasMultipleTextSegments,
                         focusedToolRowID: focusedToolRowID
                     )
                 }
-                ForEach(groupSegments(split.live)) { group in
+                ForEach(groupedTimelineSegments) { group in
                     timelineGroupView(group, activitiesByID: activitiesByID,
                                       hasMultipleTextSegments: hasMultipleTextSegments,
                                       focusedToolRowID: focusedToolRowID)
