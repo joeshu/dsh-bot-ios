@@ -350,7 +350,7 @@ public struct DSHWebUIView: View {
                     Button("重启引擎并重连") {
                         recoveryTimestamps.removeAll()
                         authRecoveryAttempts = 0
-                        errorMessage = nil
+                        self.errorMessage = nil
                         launchURL = nil
                         Task {
                             _ = await host.restartRuntime()
