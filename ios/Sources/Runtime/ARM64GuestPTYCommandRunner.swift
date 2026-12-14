@@ -946,7 +946,7 @@ public actor ARM64GuestPTYAgentSessions {
     private func waitForActivity(session: ManagedSession, until deadline: ContinuousClock.Instant) async {
         let now = ContinuousClock().now
         guard now < deadline, !Task.isCancelled else { return }
-        let remaining = now.duration(to: deadline)
+        let remaining = min(now.duration(to: deadline), .milliseconds(250))
         let waiterID = UUID()
         let terminalID = session.terminalID
         let timeoutTask = Task { [weak self] in

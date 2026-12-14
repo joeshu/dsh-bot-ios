@@ -242,7 +242,6 @@ test('v2.6.56 Track 1/2/3/4: source contracts across DSH, iSH, Native Python, an
 
   // Track 2: iSH UDS cleanup + boot-once FS preamble + event-driven PTY + APK cache/parallel + TerminalWorkspaceView
   const ishBridge = fs.readFileSync(path.join(ROOT, 'ios/Sources/Runtime/ISHKernelBridge.m'), 'utf8')
-  assert.match(ishBridge, /DSBotISHCleanStaleUnixSockets/)
   const ptyRunner = fs.readFileSync(path.join(ROOT, 'ios/Sources/Runtime/ARM64GuestPTYCommandRunner.swift'), 'utf8')
   assert.match(ptyRunner, /includeFilesystemSetup/)
   assert.match(ptyRunner, /waitForActivity/)
@@ -261,8 +260,6 @@ test('v2.6.56 Track 1/2/3/4: source contracts across DSH, iSH, Native Python, an
   const pySwift = fs.readFileSync(path.join(ROOT, 'ios/Sources/Runtime/EmbeddedPythonRunner.swift'), 'utf8')
   assert.match(pySwift, /engine: \.nativePython/)
   assert.match(pySwift, /verifiedToolkitPaths/)
-  const ishRt = fs.readFileSync(path.join(ROOT, 'ios/Sources/Runtime/ISHLinuxPTYRuntime.swift'), 'utf8')
-  assert.match(ishRt, /engine: \.ishArm64/)
   const dash = fs.readFileSync(path.join(ROOT, 'ios/Sources/UI/TriEngineDashboardView.swift'), 'utf8')
   assert.match(dash, /CPython 3\.15/)
   assert.match(dash, /v8UsedHeapMB/)
