@@ -1,13 +1,18 @@
 import SwiftUI
 
-/// System Console Section: DSH / iSH / Pyodide status rings, 4-zone Jetsam memory pressure bar,
-/// and transparent L0/L1/L2 risk governance summary.
+/// System Console Section: DSH (Node 24 V8) / iSH (ARM64 PTY) / Python (CPython 3.15) status rings,
+/// 4-zone Jetsam memory pressure bar, and transparent L0/L1/L2 risk governance summary.
 public struct TriEngineDashboardSection: View {
     @ObservedObject var host: LocalAgentHost
     @ObservedObject private var memoryGovernor = MemoryGovernor.shared
     @ObservedObject private var arbiter = TriEngineMemoryArbiter.shared
     @State private var isEvicting = false
     @State private var lastEvictNote: String?
+    @State private var v8UsedHeapMB: Double?
+    @State private var v8HeapLimitMB: Double?
+    @State private var activeAgentFibers: Int = 0
+    @State private var ptyActiveCount: Int = 0
+    @State private var ptyMaxCount: Int = MemoryGovernor.recommendedTriEngineBudget().ishMaxSessions
 
     public init(host: LocalAgentHost) {
         self.host = host
@@ -20,20 +25,20 @@ public struct TriEngineDashboardSection: View {
                 HStack(spacing: DS.Space.s12) {
                     engineRing(
                         title: "DSH",
-                        subtitle: "Node 24",
-                        ratio: engineRatio(.nodeWorker, ceiling: Double(max(1, memoryGovernor.snapshot.nodeHeapLimitMB))),
+                        subtitle: v8UsedHeapMB != nil ? "V8 \(Int(v8UsedHeapMB ?? 0))MB" : "Node 24",
+                        ratio: dshHeapRatio(),
                         color: DS.Color.statusRunning
                     )
                     engineRing(
                         title: "iSH",
-                        subtitle: "ARM64",
-                        ratio: engineRatio(.ishArm64, ceiling: 192),
+                        subtitle: "PTY \(ptyActiveCount)/\(ptyMaxCount)",
+                        ratio: ishUtilizationRatio(),
                         color: DS.Color.accent
                     )
                     engineRing(
-                        title: "Pyodide",
-                        subtitle: "WASM",
-                        ratio: engineRatio(.pyodideWasm, ceiling: 256),
+                        title: "Python",
+                        subtitle: EmbeddedPythonRunner.isAvailable ? "CPython 3.15" : "未链接",
+                        ratio: pythonUtilizationRatio(),
                         color: DS.Color.statusWarning
                     )
                 }
@@ -50,10 +55,11 @@ public struct TriEngineDashboardSection: View {
                     }
                     jetsamSegmentedBar(tier: memoryGovernor.tier)
                     Text(String(
-                        format: "占用 %.0f MB · 可用余量 %.0f MB · 活跃租约 %d 项",
+                        format: "占用 %.0f MB · 可用余量 %.0f MB · 活跃租约 %d 项 · Fiber %d",
                         memoryGovernor.snapshot.physFootprintMB,
                         memoryGovernor.snapshot.availableMB,
-                        arbiter.activeLeases.count
+                        arbiter.activeLeases.count,
+                        activeAgentFibers
                     ))
                     .font(DS.Font.monoFootnote)
                     .foregroundStyle(.secondary)
@@ -78,6 +84,7 @@ public struct TriEngineDashboardSection: View {
                             let result = await host.triggerManualMemoryEvict()
                             isEvicting = false
                             lastEvictNote = result.summaryText
+                            await refreshLiveTelemetry()
                             DSHaptics.notify(result.rpcSucceeded ? .success : .warning)
                         }
                     }
@@ -90,9 +97,57 @@ public struct TriEngineDashboardSection: View {
                 }
             }
             .padding(.vertical, 6)
+            .task {
+                await refreshLiveTelemetry()
+            }
         } header: {
             Text("三引擎实时状态与内存仲裁")
         }
+    }
+
+    private func refreshLiveTelemetry() async {
+        _ = MemoryGovernor.shared.refreshSnapshot()
+#if DSBOT_ISH_RUNTIME_ENABLED
+        let slots = await ISHLinuxPTYRuntime.shared.activeSessionTelemetry()
+        ptyActiveCount = slots.active
+        ptyMaxCount = slots.max
+#endif
+        if let rpc = host.rpc(),
+           let health = try? await rpc.request("runtime.health", params: [:], timeoutSeconds: 5) {
+            if let used = (health["v8UsedHeapMB"] as? Double) ?? (health["heapUsedMB"] as? Double) {
+                v8UsedHeapMB = used
+            }
+            if let limit = (health["v8HeapLimitMB"] as? Double) ?? (health["heapLimitMB"] as? Double) {
+                v8HeapLimitMB = limit
+            } else if let limitInt = (health["v8HeapLimitMB"] as? Int) ?? (health["heapLimitMB"] as? Int) {
+                v8HeapLimitMB = Double(limitInt)
+            }
+            if let fibers = (health["activeAgentFibers"] as? Int) ?? (health["activeAgents"] as? Int) {
+                activeAgentFibers = fibers
+            }
+        }
+    }
+
+    private func dshHeapRatio() -> Double {
+        if let used = v8UsedHeapMB, let limit = v8HeapLimitMB, limit > 0 {
+            return min(1.0, max(0.01, used / limit))
+        }
+        return engineRatio(.nodeWorker, ceiling: Double(max(1, memoryGovernor.snapshot.nodeHeapLimitMB)))
+    }
+
+    private func ishUtilizationRatio() -> Double {
+        let leaseRatio = engineRatio(.ishArm64, ceiling: 192)
+        if leaseRatio > 0 { return leaseRatio }
+        guard ptyMaxCount > 0, ptyActiveCount > 0 else { return 0.0 }
+        return min(1.0, max(0.01, Double(ptyActiveCount) / Double(ptyMaxCount)))
+    }
+
+    private func pythonUtilizationRatio() -> Double {
+        let nativeGranted = Double(arbiter.grantedMB(for: .nativePython))
+        let wasmGranted = Double(arbiter.grantedMB(for: .pyodideWasm))
+        let total = nativeGranted + wasmGranted
+        guard total > 0 else { return 0.0 }
+        return min(1.0, max(0.01, total / 192.0))
     }
 
     /// Computes live memory utilization ratios from active arbiter leases and real OS

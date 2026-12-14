@@ -91,6 +91,20 @@ static BOOL DSBotISHCanBindUnixSocketAtPrefix(NSString *prefix) {
     return bound;
 }
 
+static void DSBotISHCleanStaleUnixSockets(NSString *directoryPath) {
+    if (directoryPath.length == 0) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:directoryPath error:nil];
+    for (NSString *name in entries) {
+        if (![name hasPrefix:@"u"] && ![name hasPrefix:@"dsbot-uds-"]) continue;
+        NSString *fullPath = [directoryPath stringByAppendingPathComponent:name];
+        struct stat st;
+        if (lstat(fullPath.fileSystemRepresentation, &st) == 0 && S_ISSOCK(st.st_mode)) {
+            unlink(fullPath.fileSystemRepresentation);
+        }
+    }
+}
+
 static void *DSBotISHBootThread(void *context) {
     ISHKernelBridge *bridge = (__bridge_transfer ISHKernelBridge *)context;
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
@@ -387,6 +401,7 @@ static void DSBotISHTerminateProcessSession(int processSessionID) {
     // 8 bytes, and using a 1-char prefix ("u") instead of "dsh-uds-" saves 7
     // more bytes (79 B + 17 B suffix = 96 B < 104 B).
     NSString *rawTmp = [NSTemporaryDirectory() stringByStandardizingPath];
+    DSBotISHCleanStaleUnixSockets(rawTmp);
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     if ([rawTmp hasPrefix:@"/private/var/"]) {
         NSString *shortTmp = [rawTmp substringFromIndex:[@"/private" length]];

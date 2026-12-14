@@ -167,8 +167,11 @@ public enum HostAlpineAPKInstaller {
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
 
-        // Resolve exact package filenames + D:/p: dependency graph from Alpine v3.23 main/community APKINDEX via host.
-        let index = try await fetchPackageIndex(session: session)
+        let persistentCacheRoot = Self.persistentAPKCacheDirectory()
+        try? FileManager.default.createDirectory(at: persistentCacheRoot, withIntermediateDirectories: true)
+
+        // Resolve exact package filenames + D:/p: dependency graph from Alpine v3.23 main/community APKINDEX via host (with 6h disk cache + offline fallback).
+        let index = try await fetchPackageIndex(session: session, cacheRoot: persistentCacheRoot)
 
         // Expand transitive dependencies in topological order (deps first), capped at 36 packages for safety.
         var ordered: [String] = []
@@ -199,18 +202,13 @@ public enum HostAlpineAPKInstaller {
             throw ARM64GuestPTYProtocolError.guestRejected("Alpine 软件源缺少依赖或请求的包：\(missing.sorted().joined(separator: ", "))。")
         }
 
-        var downloadedNames: [String] = []
-        for pkg in ordered {
-            guard let entry = index.entries[pkg] else { continue }
-            let localURL = cacheDir.appendingPathComponent(entry.filename)
-            let (data, resp) = try await session.data(from: entry.url)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200, !data.isEmpty, data.count <= 32 * 1024 * 1024 else {
-                throw ARM64GuestPTYProtocolError.guestRejected("宿主下载 \(entry.filename) 失败（HTTP \(code)）。")
-            }
-            try data.write(to: localURL, options: .atomic)
-            downloadedNames.append(entry.filename)
-        }
+        let entriesToInstall: [IndexEntry] = ordered.compactMap { index.entries[$0] }
+        let downloadedNames = try await fetchAndStagePackages(
+            entries: entriesToInstall,
+            session: session,
+            persistentCacheRoot: persistentCacheRoot,
+            stagingDir: cacheDir
+        )
 
         let guestPaths = downloadedNames.map { "/workspace/\(stagingName)/\($0)" }.joined(separator: " ")
         let requestedPackages = requested.map { index.entries[$0] != nil ? $0 : (index.provides[$0] ?? $0) }
@@ -228,15 +226,88 @@ public enum HostAlpineAPKInstaller {
         return InstallResult(installed: requested, cachedFiles: downloadedNames, output: res.output)
     }
 
-    private struct IndexEntry {
+    private struct IndexEntry: Sendable {
         let filename: String
         let url: URL
         let depends: [String]
+        let checksum: String?
     }
 
-    private struct PackageIndex {
+    private struct PackageIndex: Sendable {
         let entries: [String: IndexEntry]
         let provides: [String: String]
+    }
+
+    private static let indexCacheTTL: TimeInterval = 6 * 60 * 60
+
+    private static func persistentAPKCacheDirectory() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches
+            .appendingPathComponent("DSBot", isDirectory: true)
+            .appendingPathComponent("AlpineAPK", isDirectory: true)
+            .appendingPathComponent(alpineBranch, isDirectory: true)
+    }
+
+    private static func isValidAPKArchive(_ data: Data) -> Bool {
+        data.count >= 18 && data.count <= 32 * 1024 * 1024 && data[0] == 0x1f && data[1] == 0x8b
+    }
+
+    /// Downloads missing `.apk` packages concurrently (bounded to 4x) with persistent disk cache reuse,
+    /// then stages them in topological order into the temporary workspace cache directory.
+    private static func fetchAndStagePackages(
+        entries: [IndexEntry],
+        session: URLSession,
+        persistentCacheRoot: URL,
+        stagingDir: URL
+    ) async throws -> [String] {
+        guard !entries.isEmpty else { return [] }
+        let maxConcurrency = 4
+        var stagedByIndex = Array(repeating: "", count: entries.count)
+
+        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+            var nextIndex = 0
+
+            func enqueue(_ idx: Int) {
+                let entry = entries[idx]
+                group.addTask {
+                    let checksumTag = (entry.checksum ?? "nocsum")
+                        .replacingOccurrences(of: "/", with: "_")
+                        .replacingOccurrences(of: "+", with: "-")
+                    let cachedFile = persistentCacheRoot.appendingPathComponent("\(entry.filename).\(checksumTag.prefix(12)).apk")
+                    let localURL = stagingDir.appendingPathComponent(entry.filename)
+
+                    if let cachedData = try? Data(contentsOf: cachedFile), isValidAPKArchive(cachedData) {
+                        try cachedData.write(to: localURL, options: .atomic)
+                        return (idx, entry.filename)
+                    }
+
+                    let (data, resp) = try await session.data(from: entry.url)
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    guard code == 200, isValidAPKArchive(data) else {
+                        throw ARM64GuestPTYProtocolError.guestRejected("宿主下载 \(entry.filename) 失败或归档校验无效（HTTP \(code)）。")
+                    }
+                    try? data.write(to: cachedFile, options: .atomic)
+                    try data.write(to: localURL, options: .atomic)
+                    return (idx, entry.filename)
+                }
+            }
+
+            while nextIndex < min(maxConcurrency, entries.count) {
+                enqueue(nextIndex)
+                nextIndex += 1
+            }
+
+            for try await (idx, filename) in group {
+                stagedByIndex[idx] = filename
+                if nextIndex < entries.count {
+                    enqueue(nextIndex)
+                    nextIndex += 1
+                }
+            }
+        }
+
+        return stagedByIndex.filter { !$0.isEmpty }
     }
 
     private static func stripVersionConstraint(_ token: String) -> String {
@@ -249,19 +320,41 @@ public enum HostAlpineAPKInstaller {
     }
 
     /// Fetches Alpine `APKINDEX.tar.gz` from `main` and `community` repositories via host URLSession
-    /// and extracts `P:<name>`, `V:<version>`, `D:<depends>`, and `p:<provides>` for aarch64.
-    private static func fetchPackageIndex(session: URLSession) async throws -> PackageIndex {
+    /// (with 6-hour disk cache and offline fallback) and extracts `P:<name>`, `V:<version>`,
+    /// `C:<checksum>`, `D:<depends>`, and `p:<provides>` for aarch64.
+    private static func fetchPackageIndex(session: URLSession, cacheRoot: URL) async throws -> PackageIndex {
         var entries: [String: IndexEntry] = [:]
         var provides: [String: String] = [:]
         for repo in ["main", "community"] {
             let base = "https://dl-cdn.alpinelinux.org/alpine/\(alpineBranch)/\(repo)/aarch64"
-            guard let indexURL = URL(string: "\(base)/APKINDEX.tar.gz") else { continue }
-            let (gzData, resp) = try await session.data(from: indexURL)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200, !gzData.isEmpty else { continue }
-            if let indexText = decompressAPKIndex(gzData) {
+            let cachedIndexURL = cacheRoot.appendingPathComponent("APKINDEX-\(repo).txt")
+            var indexText: String?
+
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: cachedIndexURL.path),
+               let mtime = attrs[.modificationDate] as? Date,
+               Date().timeIntervalSince(mtime) < indexCacheTTL,
+               let cached = try? String(contentsOf: cachedIndexURL, encoding: .utf8),
+               !cached.isEmpty {
+                indexText = cached
+            }
+
+            if indexText == nil, let indexURL = URL(string: "\(base)/APKINDEX.tar.gz") {
+                if let (gzData, resp) = try? await session.data(from: indexURL),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   !gzData.isEmpty,
+                   let freshText = decompressAPKIndex(gzData) {
+                    indexText = freshText
+                    try? freshText.write(to: cachedIndexURL, atomically: true, encoding: .utf8)
+                } else if let stale = try? String(contentsOf: cachedIndexURL, encoding: .utf8), !stale.isEmpty {
+                    // Offline fallback to cached index
+                    indexText = stale
+                }
+            }
+
+            if let indexText {
                 var curName: String?
                 var curVer: String?
+                var curChecksum: String?
                 var curDeps: [String] = []
                 var curProvides: [String] = []
                 for rawLine in indexText.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -270,7 +363,7 @@ public enum HostAlpineAPKInstaller {
                            n.range(of: #"^[a-z0-9._+-]{1,100}$"#, options: .regularExpression) != nil,
                            v.range(of: #"^[A-Za-z0-9._+~-]{1,100}$"#, options: .regularExpression) != nil,
                            let pkgURL = URL(string: "\(base)/\(n)-\(v).apk") {
-                            entries[n] = IndexEntry(filename: "\(n)-\(v).apk", url: pkgURL, depends: curDeps)
+                            entries[n] = IndexEntry(filename: "\(n)-\(v).apk", url: pkgURL, depends: curDeps, checksum: curChecksum)
                             for prov in curProvides {
                                 let key = stripVersionConstraint(prov)
                                 if !key.isEmpty && provides[key] == nil {
@@ -280,12 +373,15 @@ public enum HostAlpineAPKInstaller {
                         }
                         curName = nil
                         curVer = nil
+                        curChecksum = nil
                         curDeps = []
                         curProvides = []
                     } else if rawLine.hasPrefix("P:") {
                         curName = String(rawLine.dropFirst(2))
                     } else if rawLine.hasPrefix("V:") {
                         curVer = String(rawLine.dropFirst(2))
+                    } else if rawLine.hasPrefix("C:") {
+                        curChecksum = String(rawLine.dropFirst(2))
                     } else if rawLine.hasPrefix("D:") {
                         curDeps = rawLine.dropFirst(2).split(separator: " ").map(String.init)
                     } else if rawLine.hasPrefix("p:") {

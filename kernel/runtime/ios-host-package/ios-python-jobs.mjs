@@ -26,6 +26,21 @@ function renderJob(value) {
   return [{ type: 'text', text: `已启动离线 Python 计算任务 ${value.jobId}（${value.status}）。用 job_output 读取结果，用 job_list 查看任务，用 job_kill 取消。` }]
 }
 
+const activePythonJobStreams = new Map()
+
+export function dispatchPythonJobChunk({ turnId, chunk } = {}) {
+  if (!turnId || typeof chunk !== 'string' || !chunk) return false
+  const entry = activePythonJobStreams.get(String(turnId))
+  if (!entry) return false
+  const remaining = MAX_OUTPUT_BYTES - entry.streamedBytes
+  if (remaining > 0) {
+    const slice = chunk.slice(0, remaining)
+    entry.streamedBytes += Buffer.byteLength(slice, 'utf8')
+    entry.job.append(slice, { channel: 'stdout' })
+  }
+  return true
+}
+
 function createPythonJob(job, code, ownerSessionId = 'main') {
   const releaseSlot = claimIOSPythonWorker()
   if (!releaseSlot) throw new Error('本机 Python 正忙；请先等待或取消其他 Python 任务，再重试。')
@@ -38,8 +53,13 @@ function createPythonJob(job, code, ownerSessionId = 'main') {
     if (rpc && typeof rpc.request === 'function') {
       const jobTurnId = `pyjob_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
       const ac = new AbortController()
+      const streamEntry = { job, streamedBytes: 0 }
+      activePythonJobStreams.set(jobTurnId, streamEntry)
       let released = false
-      const release = () => { if (!released) { released = true; releaseSlot() } }
+      const release = () => {
+        activePythonJobStreams.delete(jobTurnId)
+        if (!released) { released = true; releaseSlot() }
+      }
       job.updateProgress('本机原生 CPython 正在后台计算')
       // Cancel through native.python.cancel. Aborting the RPC would free the slot early.
       const done = rpc.request('native.python.execute', {
@@ -47,10 +67,11 @@ function createPythonJob(job, code, ownerSessionId = 'main') {
         botId: ownerSessionId,
         turnId: jobTurnId,
         timeoutMs: MAX_EXECUTION_MS,
+        streamChunks: true,
       }, MAX_EXECUTION_MS + 40_000 /* native queue + RPC margin */).then((res) => {
         if (ac.signal.aborted) return { status: 'killed', detail: 'Python job cancelled.' }
         const text = String(res?.output ?? '')
-        if (text) job.append(text, { channel: 'stdout' })
+        if (text && streamEntry.streamedBytes === 0) job.append(text, { channel: 'stdout' })
         if (res?.error || (Number.isInteger(res?.exitCode) && res.exitCode !== 0)) {
           return { status: 'failed', detail: String(res?.error || `Native CPython exited with code ${res.exitCode}.`) }
         }

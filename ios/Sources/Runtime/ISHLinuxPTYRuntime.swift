@@ -148,6 +148,7 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
     private struct Lease {
         let id: String
         let outputBuffer: ISHPTYOutputBuffer
+        let arbiterLeaseID: UUID?
     }
 
     private let bridge = ISHKernelBridge.shared()
@@ -242,7 +243,15 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
             throw error
         }
 
-        leases[owner] = Lease(id: sessionID, outputBuffer: outputBuffer)
+        let arbiterLeaseID = await MainActor.run {
+            TriEngineMemoryArbiter.shared.requestLease(
+                engine: .ishArm64,
+                sessionId: owner.sessionID,
+                requestedMB: 24,
+                priority: .activeTool
+            )?.id
+        }
+        leases[owner] = Lease(id: sessionID, outputBuffer: outputBuffer, arbiterLeaseID: arbiterLeaseID)
         return pair.stream
     }
 
@@ -287,6 +296,11 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
         }
         if closed, leases[owner]?.id == lease.id {
             leases.removeValue(forKey: owner)
+            if let leaseID = lease.arbiterLeaseID {
+                Task { @MainActor in
+                    TriEngineMemoryArbiter.shared.releaseLease(leaseID)
+                }
+            }
             lease.outputBuffer.finish()
         }
     }
@@ -310,6 +324,11 @@ public actor ISHLinuxPTYRuntime: LinuxPTYRuntime {
         }
         guard closed, leases[owner]?.id == sessionID else { return }
         leases.removeValue(forKey: owner)
+        if let leaseID = lease.arbiterLeaseID {
+            Task { @MainActor in
+                TriEngineMemoryArbiter.shared.releaseLease(leaseID)
+            }
+        }
         lease.outputBuffer.finish()
     }
 

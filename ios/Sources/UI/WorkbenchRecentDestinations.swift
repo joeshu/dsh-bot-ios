@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum WorkbenchDestination: String, CaseIterable, Identifiable {
-    case capabilities, files, jobs, schedules, skills, memory, plugins, connections, terminal, git
+    case capabilities, files, jobs, schedules, skills, memory, plugins, connections, terminal, python, git
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum WorkbenchDestination: String, CaseIterable, Identifiable {
         case .plugins: return "插件管理"
         case .connections: return "外部连接器"
         case .terminal: return "终端工作区"
+        case .python: return "Python 沙盒"
         case .git: return "Git 变更与 PR"
         }
     }
@@ -54,6 +55,7 @@ struct WorkbenchDestinationView: View {
             case .plugins: PluginManagerView(host: host)
             case .connections: ConnectorMarketplaceView(host: host)
             case .terminal: TerminalWorkspaceView(host: host)
+            case .python: PythonWorkspaceView(host: host)
             case .git: GitWorktreeTrackerView(host: host)
             }
         }.onAppear { WorkbenchRecentDestinations.shared.record(destination) }
