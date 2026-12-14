@@ -585,7 +585,12 @@ struct ChatSessionConfigSheet: View {
                         get: { liveBot.agentPreset },
                         set: { host.setAgentPreset(sessionId: liveBot.id, presetId: $0) }
                     )) {
-                        let presets = host.dshAgentPresets.filter { $0.id != "redteam" && $0.isAvailable }
+                        let presets = host.dshAgentPresets.filter { preset in
+                            if preset.id == "redteam" {
+                                return !liveBot.isPrivate && (preset.isAvailable || host.redteamStatus.installed || liveBot.agentPreset == "redteam")
+                            }
+                            return preset.isAvailable
+                        }
                         ForEach(presets) { preset in Text(preset.name).tag(preset.id) }
                         if !presets.contains(where: { $0.id == liveBot.agentPreset }) {
                             Text(host.agentPresetName(liveBot.agentPreset)).tag(liveBot.agentPreset)
@@ -613,6 +618,105 @@ struct ChatSessionConfigSheet: View {
                     if let profileId = liveBot.providerProfileId,
                        let profile = providerStore.profiles.first(where: { $0.id == profileId }) {
                         LabeledContent("专属服务商", value: profile.name)
+                    }
+                }
+
+                if !liveBot.isPrivate {
+                    Section {
+                        let redteamActive = liveBot.redteamToolsEnabled || liveBot.agentPreset == "redteam"
+                        Toggle(isOn: Binding(
+                            get: { redteamActive },
+                            set: { enabled in
+                                host.setBotRedteamPermissions(
+                                    sessionId: liveBot.id,
+                                    enabled: enabled,
+                                    writeEnabled: enabled ? liveBot.redteamWriteEnabled : false,
+                                    sensitiveEnabled: enabled ? liveBot.redteamSensitiveDataEnabled : false
+                                )
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("启用红队演练模式")
+                                Text(host.redteamStatus.installed
+                                     ? (host.redteamStatus.redteamModeActive
+                                        ? "已挂载 \(host.redteamStatus.toolCount) 项红队工具，开启后同步授权本 Bot"
+                                        : "开启后将自动挂载红队工具宿主并授权本 Bot")
+                                     : "未检测到 dsh-purge-safe 插件，请先在插件管理中安装")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(host.isBotStreaming(liveBot.id) || (!host.redteamStatus.installed && !redteamActive))
+
+                        if redteamActive {
+                            Toggle(isOn: Binding(
+                                get: { liveBot.redteamWriteEnabled },
+                                set: { enabled in
+                                    host.setBotRedteamPermissions(
+                                        sessionId: liveBot.id,
+                                        enabled: true,
+                                        writeEnabled: enabled,
+                                        sensitiveEnabled: liveBot.redteamSensitiveDataEnabled
+                                    )
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("允许写入演练数据")
+                                    Text("允许保存资产评估、凭证、打点与链路记录")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(host.isBotStreaming(liveBot.id) || liveBot.permissionMode == "readOnly")
+
+                            Toggle(isOn: Binding(
+                                get: { liveBot.redteamSensitiveDataEnabled },
+                                set: { enabled in
+                                    host.setBotRedteamPermissions(
+                                        sessionId: liveBot.id,
+                                        enabled: true,
+                                        writeEnabled: liveBot.redteamWriteEnabled,
+                                        sensitiveEnabled: enabled
+                                    )
+                                }
+                            )) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("允许访问敏感演练数据")
+                                    Text("允许读取/记录高敏感凭证与会话凭据")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(host.isBotStreaming(liveBot.id) || liveBot.permissionMode == "readOnly")
+
+                            if !host.redteamStatus.mountError.isEmpty
+                                || (!host.redteamStatus.redteamModeActive && host.redteamStatus.installed) {
+                                let detail = !host.redteamStatus.mountError.isEmpty
+                                    ? host.redteamStatus.mountError
+                                    : (!host.redteamStatus.compatibilityWarning.isEmpty
+                                        ? host.redteamStatus.compatibilityWarning
+                                        : "红队宿主尚未挂载，点击下方按钮立即挂载。")
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(DS.Color.statusWarning)
+                                        .font(.caption)
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Button {
+                                    Task { await host.setRedteamMode(true) }
+                                } label: {
+                                    Label("重新挂载红队工具", systemImage: "arrow.clockwise")
+                                        .font(.subheadline)
+                                }
+                                .disabled(host.isBotStreaming(liveBot.id))
+                            }
+                        }
+                    } header: {
+                        Text("红队模式 · 授权与护栏")
+                    } footer: {
+                        Text("仅在明确授权的演练范围内生效；标准审批模式下写入与敏感红队工具仍会弹窗确认，只读保护模式自动禁用。")
                     }
                 }
 
@@ -706,6 +810,11 @@ struct ChatSessionConfigSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task {
+            if !liveBot.isPrivate {
+                await host.refreshRedteamStatus()
+            }
+        }
     }
 
     private func exportBotJSON() {

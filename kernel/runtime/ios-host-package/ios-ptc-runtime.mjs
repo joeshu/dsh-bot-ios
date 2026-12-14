@@ -3,6 +3,7 @@ import net from 'node:net'
 import { Worker } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 import {
+  PtcInspectableValue,
   PtcRuntime,
   RESERVED_BINDING_GLOBALS,
   RESERVED_BINDING_WORDS,
@@ -27,6 +28,31 @@ const MAX_BINDING_CALLS = 60
 const MAX_TIMEOUT_MS = 120_000
 const DEFAULT_TIMEOUT_MS = 90_000
 const MAX_JSON_DEPTH = 100
+
+function unwrapBindingResult(value) {
+  return value instanceof PtcInspectableValue ? value.value : value
+}
+
+function formatPtcOutputBlocks(logsText, hasValue = false, value = undefined) {
+  const blocks = []
+  const trimmedLogs = typeof logsText === 'string' ? logsText.slice(0, MAX_OUTPUT_CHARACTERS) : ''
+  if (trimmedLogs) blocks.push({ type: 'text', text: trimmedLogs })
+  if (hasValue) {
+    let serialized = ''
+    try {
+      serialized = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+    } catch {
+      serialized = String(value)
+    }
+    if (serialized && !trimmedLogs.includes(serialized)) {
+      const remaining = Math.max(0, MAX_OUTPUT_CHARACTERS - trimmedLogs.length - (trimmedLogs ? 1 : 0))
+      if (remaining > 0) {
+        blocks.push({ type: 'text', text: (trimmedLogs ? '\n' : '') + serialized.slice(0, remaining) })
+      }
+    }
+  }
+  return blocks
+}
 
 function isJsonValue(value, depth = 0, ancestors = new Set()) {
   if (depth > MAX_JSON_DEPTH) return false
@@ -85,7 +111,12 @@ function pythonBindings(bindings) {
 }
 
 function failure(kind, message, logs = '') {
-  return { logs: logs ? [logs.slice(0, MAX_OUTPUT_CHARACTERS)] : [], error: { kind, message: String(message).slice(0, 4_000) } }
+  const clippedLogs = logs ? logs.slice(0, MAX_OUTPUT_CHARACTERS) : ''
+  return {
+    output: clippedLogs ? [{ type: 'text', text: clippedLogs }] : [],
+    logs: clippedLogs ? [clippedLogs] : [],
+    error: { kind, message: String(message).slice(0, 4_000) },
+  }
 }
 
 /** Builds a restricted stateless CPython 3.15 asyncio bootstrap for iOS PTC loopback execution. */
@@ -239,9 +270,27 @@ async def _dsh_ptc_entry():
                     raise err_type(item, str(exc)) from exc
             return invoke
 
+    def _dsh_inspect(*values):
+        parts = []
+        for v in values:
+            if isinstance(v, str):
+                parts.append(v)
+            else:
+                try:
+                    parts.append(_dsh_json.dumps(v, ensure_ascii=False, indent=2))
+                except Exception:
+                    parts.append(repr(v))
+        if parts:
+            print(' '.join(parts))
+
     safe_builtins = {k: getattr(_dsh_builtins, k) for k in _DSH_SAFE_BUILTINS_NAMES if hasattr(_dsh_builtins, k)}
     safe_builtins['__import__'] = _dsh_safe_import
-    sandbox_globals = {'__builtins__': safe_builtins, '__name__': '__dsbot_ptc__', 'asyncio': _dsh_asyncio}
+    sandbox_globals = {
+        '__builtins__': safe_builtins,
+        '__name__': '__dsbot_ptc__',
+        'asyncio': _dsh_asyncio,
+        'inspect': _dsh_inspect,
+    }
     for b in _DSH_BINDINGS:
         err_spec = b.get('errorClass')
         err_type = None
@@ -296,7 +345,12 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
     this._jobs = new Set()
   }
 
-  get language() { return 'python' }
+  // Upstream @deepseek-ai/dsh-tool-executor-ptc 0.2.3-alpha.2 asserts
+  // `runtime.language === 'typescript'` inside requireRuntimeLanguage().
+  // IOSPtcExecutor reads `executionLanguage` to render Python SDK guidance
+  // while letting the upstream nested-call scheduler run cleanly.
+  get language() { return 'typescript' }
+  get executionLanguage() { return 'python' }
   get isolation() { return process.env.DS_BOT_IOS_HOST === '1' ? 'native-cpython-sandbox' : 'worker-thread' }
   get programFormat() { return 'function-body' }
   get retainsState() { return false }
@@ -384,6 +438,11 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
           return
         }
         activeSocket = sock
+        sock.on('error', (error) => {
+          if (!settled) {
+            settle(failure('protocol', `PTC loopback socket error: ${error?.message ?? String(error)}`, logs))
+          }
+        })
         let buf = ''
         const sendLine = (obj) => {
           if (!sock.destroyed) {
@@ -424,7 +483,11 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
               } else if (message.hasValue && jsonByteLength(message.value) > MAX_BINDING_VALUE_BYTES) {
                 settle(failure('output-limit', 'PTC Python return value exceeds the 96 KiB result limit.', combined))
               } else {
-                settle({ logs: combined ? [combined] : [], ...(message.hasValue ? { value: message.value } : {}) })
+                settle({
+                  output: formatPtcOutputBlocks(combined, message.hasValue === true, message.value),
+                  logs: combined ? [combined] : [],
+                  ...(message.hasValue ? { value: message.value } : {}),
+                })
               }
               return
             }
@@ -436,6 +499,9 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
             }
             void (async () => {
               try {
+                if (message.name === 'python_exec' || message.name === 'python_pkg') {
+                  throw new Error(`Cannot invoke ${message.name} recursively from inside a native CPython PTC run (the interpreter is already executing this script). Run the Python computation directly inside run_code instead.`)
+                }
                 const namespace = spec.bindings.find((candidate) => candidate.global === message.global)
                 const binding = namespace && Object.hasOwn(namespace.functions, message.name) ? namespace.functions[message.name] : undefined
                 if (typeof binding !== 'function') throw new Error('This tool binding is not available to the current PTC run.')
@@ -449,7 +515,7 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
                 if (!Number.isFinite(argumentBytes) || bridgeBytes > MAX_BRIDGE_BYTES) {
                   throw new Error('PTC tool calls exceeded the 256 KiB total binding traffic limit.')
                 }
-                const value = await binding(args)
+                const value = unwrapBindingResult(await binding(args))
                 if (!isJsonValue(value)) throw new Error('PTC tool returned a value outside the lossless JSON contract.')
                 const valueJSON = JSON.stringify(value)
                 const valueBytes = Buffer.byteLength(valueJSON, 'utf8')
@@ -576,7 +642,13 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
             if (message.error) settle(failure(message.error.kind === 'protocol' ? 'protocol' : 'exception', message.error.message, combined))
             else if (message.hasValue && !isJsonValue(message.value)) settle(failure('invalid-output', 'PTC Python returned a value outside the lossless JSON contract.', combined))
             else if (message.hasValue && jsonByteLength(message.value) > MAX_BINDING_VALUE_BYTES) settle(failure('output-limit', 'PTC Python return value exceeds the 96 KiB result limit.', combined))
-            else settle({ logs: combined ? [combined] : [], ...(message.hasValue ? { value: message.value } : {}) })
+            else {
+              settle({
+                output: formatPtcOutputBlocks(combined, message.hasValue === true, message.value),
+                logs: combined ? [combined] : [],
+                ...(message.hasValue ? { value: message.value } : {}),
+              })
+            }
             return
           }
           if (message?.type !== 'binding.call') return
@@ -598,7 +670,7 @@ export class IOSPythonPtcRuntime extends PtcRuntime {
               const argumentBytes = Buffer.byteLength(message.argsJSON, 'utf8')
               bridgeBytes += argumentBytes
               if (!Number.isFinite(argumentBytes) || bridgeBytes > MAX_BRIDGE_BYTES) throw new Error('PTC tool calls exceeded the 256 KiB total binding traffic limit.')
-              const value = await binding(args)
+              const value = unwrapBindingResult(await binding(args))
               if (!isJsonValue(value)) throw new Error('PTC tool returned a value outside the lossless JSON contract.')
               const valueJSON = JSON.stringify(value)
               const valueBytes = Buffer.byteLength(valueJSON, 'utf8')

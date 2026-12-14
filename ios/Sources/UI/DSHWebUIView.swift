@@ -339,12 +339,28 @@ public struct DSHWebUIView: View {
                     .font(.subheadline)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
-                Button("重试加载") {
-                    recoveryTimestamps.removeAll()
-                    authRecoveryAttempts = 0
-                    Task { await loadWebUIInfo(forceReload: true) }
+                HStack(spacing: 10) {
+                    Button("重试加载") {
+                        recoveryTimestamps.removeAll()
+                        authRecoveryAttempts = 0
+                        Task { await loadWebUIInfo(forceReload: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("重启引擎并重连") {
+                        recoveryTimestamps.removeAll()
+                        authRecoveryAttempts = 0
+                        self.errorMessage = nil
+                        launchURL = nil
+                        Task {
+                            _ = await host.restartRuntime()
+                            reloadToken = UUID()
+                            await loadWebUIInfo(forceReload: true)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(host.isStreaming)
                 }
-                .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding()
@@ -422,7 +438,7 @@ public struct DSHWebUIView: View {
         if !preserveIfSamePort {
             errorMessage = nil
         }
-        guard let rpc = host.rpc() else {
+        guard host.rpc() != nil else {
             launchURL = nil
             authCookies = []
             errorMessage = "DSH 运行时尚未就绪，请稍候重试。"
@@ -430,7 +446,7 @@ public struct DSHWebUIView: View {
         }
         do {
             let session = try await host.resolveLoopbackWebSession(forceRefresh: forceReload || preferDirectTokenNavigation)
-            guard !Task.isCancelled, generation == host.runtimeGeneration else { return }
+            guard !Task.isCancelled, session.runtimeGeneration == host.runtimeGeneration else { return }
             let port = session.port
 
             if preferDirectTokenNavigation && session.authenticated {
