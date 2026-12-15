@@ -774,14 +774,14 @@ struct ChatSessionConfigSheet: View {
                                     if enabled {
                                         next.remove(tool.id)
                                         if tool.id == "browser_open" {
-                                            for name in ["browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_press_key", "browser_scroll", "browser_screenshot", "browser_back", "browser_wait", "browser_eval", "browser_handoff"] {
+                                            for name in ["browser_open", "browser_search", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_press_key", "browser_scroll", "browser_screenshot", "browser_back", "browser_forward", "browser_reload", "browser_wait", "browser_eval", "browser_handoff"] {
                                                 next.remove(name)
                                             }
                                         }
                                     } else {
                                         next.insert(tool.id)
                                         if tool.id == "browser_open" {
-                                            for name in ["browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_press_key", "browser_scroll", "browser_screenshot", "browser_back", "browser_wait", "browser_eval", "browser_handoff"] {
+                                            for name in ["browser_open", "browser_search", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_press_key", "browser_scroll", "browser_screenshot", "browser_back", "browser_forward", "browser_reload", "browser_wait", "browser_eval", "browser_handoff"] {
                                                 next.insert(name)
                                             }
                                         }

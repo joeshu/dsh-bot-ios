@@ -1117,14 +1117,19 @@ public struct ChatView: View {
                         .padding(.horizontal, DS.Space.s12)
                         .padding(.vertical, 4)
                     }
-                    if !liveBot.isPrivate, !browserController.currentURL.isEmpty,
-                       browserController.needsHumanTakeover || browserController.isHumanControlling {
+                    if !liveBot.isPrivate,
+                       browserController.isBotActive
+                        || browserController.needsHumanTakeover
+                        || browserController.isHumanControlling
+                        || (!browserController.currentURL.isEmpty && browserController.isLoading) {
                         let isTakeoverActive = browserController.needsHumanTakeover || browserController.isHumanControlling
                         Button {
                             activeSheet = .agentBrowser
                         } label: {
                             HStack(spacing: 8) {
-                                Image(systemName: isTakeoverActive ? (browserController.needsHumanTakeover ? "hand.raised.fill" : "lock.fill") : (browserController.isLoading ? "globe.badge.chevron.backward" : "safari.fill"))
+                                Image(systemName: isTakeoverActive
+                                      ? (browserController.needsHumanTakeover ? "hand.raised.fill" : "lock.fill")
+                                      : (browserController.isBotActive || browserController.isLoading ? "safari.fill" : "globe"))
                                     .font(.caption)
                                     .foregroundStyle(isTakeoverActive ? DS.Color.statusWarning : DS.Color.accent)
                                 VStack(alignment: .leading, spacing: 1) {
@@ -1132,7 +1137,9 @@ public struct ChatView: View {
                                          ? "内置浏览器 · 需要你手动接管"
                                          : (browserController.isHumanControlling
                                             ? "内置浏览器 · 人工接管中（已暂停 Bot）"
-                                            : (browserController.pageTitle.isEmpty ? (URL(string: browserController.currentURL)?.host ?? browserController.currentURL) : browserController.pageTitle)))
+                                            : (browserController.isBotActive
+                                               ? "内置浏览器 · Bot 正在控制页面"
+                                               : (browserController.pageTitle.isEmpty ? (URL(string: browserController.currentURL)?.host ?? browserController.currentURL) : browserController.pageTitle))))
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -1144,13 +1151,13 @@ public struct ChatView: View {
                                     }
                                 }
                                 Spacer()
-                                Text(browserController.needsHumanTakeover ? "立即接管" : (browserController.isHumanControlling ? "继续操作" : "查看 / 接管"))
+                                Text(browserController.needsHumanTakeover ? "立即接管" : (browserController.isHumanControlling ? "继续操作" : "实时查看 / 接管"))
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(isTakeoverActive ? DS.Color.statusWarning : DS.Color.accent)
                             }
                             .padding(.horizontal, DS.Space.md)
                             .padding(.vertical, DS.Space.xs)
-                            .background(isTakeoverActive ? DS.Color.statusWarning.opacity(0.14) : DS.Color.surfaceElevated)
+                            .background(isTakeoverActive ? DS.Color.statusWarning.opacity(0.14) : DS.Color.accentSoft.opacity(0.55))
                         }
                         .buttonStyle(DSPressableButtonStyle(scale: 0.98))
                     }

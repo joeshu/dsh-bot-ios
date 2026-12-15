@@ -177,6 +177,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
         case "subagent": return "子智能体"
         case "git_workspace": return "工作区 Git"
         case "browser_open": return "内置浏览器 · 打开网页"
+        case "browser_search": return "内置浏览器 · 搜索网页"
         case "browser_snapshot": return "内置浏览器 · 读取页面"
         case "browser_click": return "内置浏览器 · 点击元素"
         case "browser_type": return "内置浏览器 · 填写表单"
@@ -185,6 +186,8 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
         case "browser_scroll": return "内置浏览器 · 滚动页面"
         case "browser_screenshot": return "内置浏览器 · 页面截图与 OCR"
         case "browser_back": return "内置浏览器 · 返回上页"
+        case "browser_forward": return "内置浏览器 · 前进下页"
+        case "browser_reload": return "内置浏览器 · 刷新页面"
         case "browser_wait": return "内置浏览器 · 等待加载"
         case "browser_eval": return "内置浏览器 · 提取数据"
         case "browser_handoff": return "内置浏览器 · 请求人工接管"
@@ -244,7 +247,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
             if let p { return compactSummary(p) }
         case "web_fetch", "browser_open":
             if let u = str(["url", "uri"]) { return compactSummary(u) }
-        case "web_search", "memory_list":
+        case "web_search", "browser_search", "memory_list":
             if let q = str(["query", "q", "keyword"]) { return compactSummary(q) }
         case "memory_save":
             if let t = str(["title", "content"]) { return compactSummary(t) }

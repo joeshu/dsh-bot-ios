@@ -1012,8 +1012,8 @@ const NATIVE_TOOL_NAMES = [
   'terminal_exec', 'terminal_session', 'terminal_job_start', 'git_workspace',
   'schedule_create', 'schedule_list', 'schedule_view', 'schedule_history', 'schedule_edit',
   'job_output', 'job_list', 'job_kill',
-  'browser_open', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press_key', 'browser_scroll', 'browser_screenshot',
-  'browser_back', 'browser_wait', 'browser_eval', 'browser_handoff',
+  'browser_open', 'browser_search', 'browser_snapshot', 'browser_click', 'browser_type', 'browser_select', 'browser_press_key', 'browser_scroll', 'browser_screenshot',
+  'browser_back', 'browser_forward', 'browser_reload', 'browser_wait', 'browser_eval', 'browser_handoff',
 ]
 const DEVELOPER_TOOL_NAMES = [
   'read', 'read_image', 'write', 'edit', 'apply_patch', 'glob', 'grep',
@@ -1434,7 +1434,7 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       const allowedRedteamTools = rtTools.filter((name) => !redteamToolDenial(redteamPolicy, name))
       const promptParts = []
       if (enabled && !isPrivateBotOrThread(botId)) {
-        promptParts.push('App 内置浏览器可用：需要交互浏览网页、点击、填表、下拉选择、等待动态渲染或截图识图时，可直接调用 browser_open / browser_snapshot / browser_click / browser_type / browser_select / browser_press_key / browser_wait / browser_eval / browser_screenshot；遇到登录、2FA 或人机验证时必须立即调用 browser_handoff 请用户在内置浏览器中手动接管。')
+        promptParts.push('App 内置浏览器可用：需要通过内置浏览器搜索网页、交互浏览、点击、填表、下拉选择、等待动态渲染或截图识图时，可直接调用 browser_search（支持 bing/google/duckduckgo/baidu/github/wikipedia 并返回结构化搜索结果）/ browser_open / browser_snapshot / browser_click / browser_type / browser_select / browser_press_key / browser_scroll / browser_back / browser_forward / browser_reload / browser_wait / browser_eval / browser_screenshot；遇到登录、2FA 或人机验证时必须立即调用 browser_handoff 请用户在内置浏览器中手动接管。')
       }
       if (thirdPartyTools.length > 0) {
         const listed = thirdPartyTools.slice(0, 24).map((t) => t.description ? `- ${t.name}: ${t.description}` : `- ${t.name}`).join('\n')

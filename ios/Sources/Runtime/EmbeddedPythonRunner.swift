@@ -404,7 +404,7 @@ public actor EmbeddedPythonRunner {
         }.value
     }
 
-    private static let toolkitVersionMarker = "# dsbot_toolkit v4"
+    private static let toolkitVersionMarker = "# dsbot_toolkit v5"
 
     /// Idempotently writes the pure-Python `dsbot_toolkit.py` helper module into `site-packages/`
     /// so `python_exec` and `python_job_start` have zero-dependency host HTTP/HTTPS, DNS, concurrent
@@ -433,6 +433,8 @@ public actor EmbeddedPythonRunner {
         \(toolkitVersionMarker)
         import concurrent.futures
         import datetime
+        import ipaddress
+        import json
         import os
         import re
         import socket
@@ -443,6 +445,20 @@ public actor EmbeddedPythonRunner {
         import urllib.request
 
         WORKSPACE = os.environ.get("WORKSPACE") or os.getcwd()
+
+        def _resolve_timeout_seconds(timeout, timeout_ms=None, default=15.0):
+            if timeout_ms is not None:
+                return float(timeout_ms) / 1000.0
+            if timeout is None:
+                return float(default)
+            return float(timeout)
+
+        def _is_fake_ip(addr):
+            try:
+                ip = ipaddress.ip_address(str(addr))
+                return ip in ipaddress.ip_network("198.18.0.0/15")
+            except ValueError:
+                return False
 
         def resolve_path(p="."):
             raw = os.fsdecode(p or ".")
@@ -468,10 +484,41 @@ public actor EmbeddedPythonRunner {
         def local_time():
             return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
-        def dns_resolve(host):
-            infos = socket.getaddrinfo(str(host), None)
-            addrs = sorted({info[4][0] for info in infos if info and len(info) > 4})
-            return {"host": str(host), "addresses": addrs}
+        def dns_resolve(host, doh=False, timeout=8, timeout_ms=None):
+            target = str(host).strip()
+            addrs = []
+            try:
+                infos = socket.getaddrinfo(target, None)
+                addrs = sorted({info[4][0] for info in infos if info and len(info) > 4})
+            except Exception as exc:
+                if not doh:
+                    raise exc
+            fake_ip = any(_is_fake_ip(a) for a in addrs)
+            result = {"host": target, "addresses": addrs, "fake_ip_detected": fake_ip}
+            if fake_ip:
+                result["note"] = "Detected RFC 2544 Fake-IP (198.18.0.0/15) from an iOS VPN/proxy tunnel. Pass doh=True to query public DNS-over-HTTPS for authoritative public IPs."
+            if doh:
+                secs = max(1.0, min(_resolve_timeout_seconds(timeout, timeout_ms, 8.0), 30.0))
+                doh_addrs = []
+                for endpoint in (
+                    f"https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(target)}&type=A",
+                    f"https://dns.google/resolve?name={urllib.parse.quote(target)}&type=A",
+                ):
+                    resp = http_request(endpoint, headers={"Accept": "application/dns-json"}, timeout=secs, max_bytes=32768)
+                    if resp.get("ok"):
+                        try:
+                            payload = json.loads(resp.get("body", "{}"))
+                            for ans in payload.get("Answer") or []:
+                                data = str(ans.get("data", "")).strip()
+                                if ans.get("type") in (1, 28) and data and data not in doh_addrs:
+                                    doh_addrs.append(data)
+                            if doh_addrs:
+                                result["doh_provider"] = urllib.parse.urlsplit(endpoint).hostname
+                                break
+                        except Exception:
+                            pass
+                result["doh_addresses"] = doh_addrs
+            return result
 
         def _build_ssl_context():
             cafile = os.environ.get("SSL_CERT_FILE")
@@ -514,7 +561,7 @@ public actor EmbeddedPythonRunner {
                 out["hint"] = hint
             return out
 
-        def http_request(url, method="GET", headers=None, data=None, timeout=15, verify=True, max_bytes=262144):
+        def http_request(url, method="GET", headers=None, data=None, timeout=15, verify=True, max_bytes=262144, timeout_ms=None):
             if verify is not True:
                 return _http_failure(url, "tls_verification_required", "TLS verification cannot be disabled in this helper.")
             req_headers = {"User-Agent": "DS-Bot-iOS/2.6 Python-Toolkit"}
@@ -529,7 +576,7 @@ public actor EmbeddedPythonRunner {
                 payload = data.encode("utf-8") if isinstance(data, str) else data
                 req = urllib.request.Request(str(url), data=payload, headers=req_headers, method=str(method or "GET").upper())
                 limit = max(0, min(int(max_bytes), 4 * 1024 * 1024))
-                seconds = float(timeout)
+                seconds = _resolve_timeout_seconds(timeout, timeout_ms, 15.0)
                 if not 0 < seconds <= 90:
                     raise ValueError("HTTP timeout must be greater than 0 and no more than 90 seconds.")
             except (ValueError, TypeError, OverflowError) as exc:
@@ -570,14 +617,16 @@ public actor EmbeddedPythonRunner {
                     return _http_failure(url, "dns", reason)
                 return _http_failure(url, "transport", reason)
 
-        def http_head(url, headers=None, timeout=10, verify=True):
-            return http_request(url, method="HEAD", headers=headers, timeout=timeout, verify=verify, max_bytes=0)
+        def http_head(url, headers=None, timeout=10, verify=True, timeout_ms=None):
+            return http_request(url, method="HEAD", headers=headers, timeout=timeout, verify=verify, max_bytes=0, timeout_ms=timeout_ms)
 
-        def dir_probe(base_url, paths, timeout=8, concurrency=10, verify=True):
+        def dir_probe(base_url, paths, timeout=8, concurrency=10, verify=True, timeout_ms=None):
             base = str(base_url).rstrip("/")
-            path_list = [("/" + str(p).lstrip("/")) for p in paths if str(p).strip()]
+            raw_paths = [paths] if isinstance(paths, (str, bytes)) else list(paths)
+            path_list = [("/" + str(p).lstrip("/")) for p in raw_paths if str(p).strip()]
+            secs = _resolve_timeout_seconds(timeout, timeout_ms, 8.0)
             def _probe(rel):
-                res = http_request(base + rel, method="GET", timeout=timeout, verify=verify, max_bytes=8192)
+                res = http_request(base + rel, method="GET", timeout=secs, verify=verify, max_bytes=8192)
                 m = re.search(r"<title[^>]*>(.*?)</title>", res.get("body", ""), re.I | re.S)
                 title = re.sub(r"\\s+", " ", m.group(1)).strip()[:120] if m else ""
                 row = {"path": rel, "status": res.get("status", 0), "length": len(res.get("body", "")), "title": title}
@@ -589,14 +638,16 @@ public actor EmbeddedPythonRunner {
                 rows = list(pool.map(_probe, path_list))
             return {"base_url": base, "checked": len(rows), "hits": [r for r in rows if r["status"] and r["status"] != 404], "results": rows}
 
-        def tcp_probe(host, ports, timeout=2.0, concurrency=20, grab_banner=False):
-            port_list = [int(p) for p in ports if 1 <= int(p) <= 65535]
+        def tcp_probe(host, ports, timeout=2.0, concurrency=20, grab_banner=False, timeout_ms=None):
+            raw_ports = [ports] if isinstance(ports, (int, str)) else list(ports)
+            port_list = [int(p) for p in raw_ports if 1 <= int(p) <= 65535]
+            secs = _resolve_timeout_seconds(timeout, timeout_ms, 2.0)
             def _check(port):
                 try:
-                    with socket.create_connection((str(host), port), timeout=float(timeout)) as sock:
+                    with socket.create_connection((str(host), port), timeout=secs) as sock:
                         banner = ""
                         if grab_banner:
-                            sock.settimeout(min(1.0, float(timeout)))
+                            sock.settimeout(min(1.0, secs))
                             try:
                                 banner = sock.recv(256).decode("utf-8", errors="replace").strip()
                             except Exception:

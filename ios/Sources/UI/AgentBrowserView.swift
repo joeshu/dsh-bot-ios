@@ -62,10 +62,10 @@ public struct AgentBrowserSheet: View {
                 }
 
                 HStack(spacing: 8) {
-                    TextField("输入 HTTPS 网址（或由 Bot 自动控制）", text: $addressText)
+                    TextField("搜索关键词或输入 HTTPS 网址（支持 Bot 自动控制）", text: $addressText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                        .keyboardType(.webSearch)
                         .submitLabel(.go)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)

@@ -94,6 +94,8 @@ public final class AgentBrowserController: NSObject, ObservableObject {
     @Published public var humanTakeoverReason: String = ""
     /// When true, mutating/navigating Bot tool calls yield immediately instead of fighting the user.
     @Published public var isHumanControlling: Bool = false
+    /// True while a Bot `browser_*` action is actively executing so ChatView can surface a live control bar.
+    @Published public private(set) var isBotActive: Bool = false
 
     public var workspaceDirectory: URL?
     /// Exact loopback port of the app's own local DSH Web UI (127.0.0.1:<port>)
@@ -230,10 +232,44 @@ public final class AgentBrowserController: NSObject, ObservableObject {
         return url
     }
 
+    public static func buildSearchURL(query: String, engine: String = "bing") -> URL? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return nil
+        }
+        let raw: String
+        switch engine.lowercased() {
+        case "google":
+            raw = "https://www.google.com/search?q=\(encoded)"
+        case "duckduckgo", "ddg":
+            raw = "https://duckduckgo.com/?q=\(encoded)"
+        case "baidu":
+            raw = "https://www.baidu.com/s?wd=\(encoded)"
+        case "github":
+            raw = "https://github.com/search?q=\(encoded)"
+        case "wikipedia", "wiki":
+            raw = "https://zh.wikipedia.org/w/index.php?search=\(encoded)"
+        default:
+            raw = "https://www.bing.com/search?q=\(encoded)"
+        }
+        return URL(string: raw)
+    }
+
     public func loadManualURL(_ raw: String) {
-        guard let url = try? validatePublicHTTPS(raw) else { return }
-        recordLog("手动打开 \(url.host ?? url.absoluteString)", actor: .user)
-        webView.load(URLRequest(url: url))
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let looksLikeURL = trimmed.contains("://")
+            || (!trimmed.contains(" ") && trimmed.contains(".") && !trimmed.hasPrefix("."))
+        if looksLikeURL, let url = try? validatePublicHTTPS(trimmed) {
+            recordLog("手动打开 \(url.host ?? url.absoluteString)", actor: .user)
+            webView.load(URLRequest(url: url))
+            return
+        }
+        if let searchURL = Self.buildSearchURL(query: trimmed, engine: "bing") {
+            recordLog("手动搜索 \(trimmed)", actor: .user)
+            webView.load(URLRequest(url: searchURL))
+        }
     }
 
     public func clearBrowsingData() {
@@ -263,9 +299,13 @@ public final class AgentBrowserController: NSObject, ObservableObject {
     public func handleAction(_ action: String, args: [String: Any], workspace: URL) async throws -> [String: Any] {
         workspaceDirectory = workspace
         await acquireActionSlot()
-        defer { releaseActionSlot() }
+        isBotActive = true
+        defer {
+            isBotActive = false
+            releaseActionSlot()
+        }
 
-        let mutatingOrNavActions: Set<String> = ["open", "click", "type", "select", "press_key", "back", "eval"]
+        let mutatingOrNavActions: Set<String> = ["open", "search", "click", "type", "select", "press_key", "back", "forward", "reload", "eval"]
         if isHumanControlling && mutatingOrNavActions.contains(action) {
             return [
                 "pausedForHuman": true,
@@ -301,6 +341,76 @@ public final class AgentBrowserController: NSObject, ObservableObject {
             let openMaxInteractive = max(10, min(args["maxInteractive"] as? Int ?? 50, 80))
             return try await captureSnapshot(maxChars: openMaxChars, mode: openMode, maxInteractive: openMaxInteractive)
 
+        case "search":
+            let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                throw IPCFrameError.remoteError(code: -32602, message: "browser_search 需要提供非空的 query 搜索词。")
+            }
+            let engine = (args["engine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "bing"
+            let maxResults = max(1, min(args["maxResults"] as? Int ?? 8, 15))
+            guard let url = Self.buildSearchURL(query: query, engine: engine) else {
+                throw IPCFrameError.remoteError(code: -32602, message: "无法构造有效的搜索链接。")
+            }
+            needsHumanTakeover = false
+            humanTakeoverReason = ""
+            recordLog("Bot 正在内置浏览器搜索「\(query)」(\(engine))…", actor: .bot)
+            try await navigateAndWait(url: url, timeoutSeconds: 20)
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            let extractScript = """
+            (function() {
+              const limit = \(maxResults);
+              const items = [];
+              const seen = new Set();
+              const add = (title, href, snippet) => {
+                if (items.length >= limit) return;
+                const t = (title || '').replace(/\\s+/g, ' ').trim();
+                const u = (href || '').trim();
+                if (!t || !u || !/^https?:\\/\\//i.test(u) || seen.has(u)) return;
+                seen.add(u);
+                items.push({ rank: items.length + 1, title: t.slice(0, 180), url: u.slice(0, 500), snippet: (snippet || '').replace(/\\s+/g, ' ').trim().slice(0, 260) });
+              };
+              const selectors = [
+                { card: 'li.b_algo', title: 'h2 a', snippet: '.b_caption p, p' },
+                { card: 'div.g, div[data-hveid]', title: 'a h3', snippet: '.VwiC3b, [data-sncf], .IsZvec' },
+                { card: 'article[data-testid="result"], .result', title: 'a[data-testid="result-title-a"], a.result__a', snippet: '[data-result="snippet"], .result__snippet' },
+                { card: '.result, .c-container', title: 'h3 a', snippet: '.c-abstract, .content-right_8Zs40, p' },
+                { card: '[data-testid="results-list"] > div, .repo-list-item', title: 'a', snippet: 'p' },
+                { card: '.mw-search-result', title: '.mw-search-result-heading a', snippet: '.searchresult' }
+              ];
+              for (const spec of selectors) {
+                const cards = document.querySelectorAll(spec.card);
+                for (const card of cards) {
+                  if (items.length >= limit) break;
+                  const tEl = card.querySelector(spec.title);
+                  if (!tEl) continue;
+                  const link = tEl.tagName === 'A' ? tEl : tEl.closest('a');
+                  if (!link) continue;
+                  const snipEl = card.querySelector(spec.snippet);
+                  add(tEl.innerText || link.innerText, link.href, snipEl ? snipEl.innerText : '');
+                }
+                if (items.length > 0) break;
+              }
+              if (items.length === 0) {
+                for (const a of document.querySelectorAll('a[href]')) {
+                  if (items.length >= limit) break;
+                  const text = (a.innerText || '').trim();
+                  if (text.length >= 8 && /^https?:\\/\\//i.test(a.href)) add(text, a.href, '');
+                }
+              }
+              return JSON.stringify({ results: items });
+            })();
+            """
+            let extracted = (try? await evalJSONString(extractScript)) ?? [:]
+            let results = extracted["results"] as? [[String: Any]] ?? []
+            recordLog("Bot 搜索「\(query)」返回 \(results.count) 条结果", actor: .bot)
+            let snapMode = (args["snapshotMode"] as? String)?.lowercased() ?? "compact"
+            var snap = try await captureSnapshot(maxChars: args["maxChars"] as? Int ?? 3_500, mode: snapMode)
+            snap["query"] = query
+            snap["engine"] = engine
+            snap["results"] = results
+            snap["resultCount"] = results.count
+            return snap
+
         case "snapshot":
             let snapMode = (args["snapshotMode"] as? String)?.lowercased() ?? "full"
             let maxChars = max(500, min(args["maxChars"] as? Int ?? 6_000, 16_000))
@@ -321,6 +431,28 @@ public final class AgentBrowserController: NSObject, ObservableObject {
             recordLog("Bot 已返回 \(webView.title ?? webView.url?.host ?? "上一页")", actor: .bot)
             let backMode = (args["snapshotMode"] as? String)?.lowercased() ?? "compact"
             return try await captureSnapshot(maxChars: args["maxChars"] as? Int ?? 3_500, mode: backMode)
+
+        case "forward":
+            guard webView.canGoForward else {
+                return ["ok": false, "message": "当前没有可前进的下一页。"]
+            }
+            recordLog("Bot 正在前进下一页…", actor: .bot)
+            webView.goForward()
+            await waitForLoadSettle(initialDelayMs: 350, maxSeconds: 8)
+            recordLog("Bot 已前进至 \(webView.title ?? webView.url?.host ?? "下一页")", actor: .bot)
+            let fwdMode = (args["snapshotMode"] as? String)?.lowercased() ?? "compact"
+            return try await captureSnapshot(maxChars: args["maxChars"] as? Int ?? 3_500, mode: fwdMode)
+
+        case "reload":
+            guard webView.url != nil else {
+                return ["ok": false, "message": "当前没有已打开的网页可刷新。"]
+            }
+            recordLog("Bot 正在刷新当前网页…", actor: .bot)
+            webView.reload()
+            await waitForLoadSettle(initialDelayMs: 400, maxSeconds: 12)
+            recordLog("Bot 已刷新 \(webView.title ?? webView.url?.host ?? "当前网页")", actor: .bot)
+            let reloadMode = (args["snapshotMode"] as? String)?.lowercased() ?? "compact"
+            return try await captureSnapshot(maxChars: args["maxChars"] as? Int ?? 3_500, mode: reloadMode)
 
         case "wait":
             let selector = (args["selector"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
