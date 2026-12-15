@@ -315,6 +315,7 @@ async function collectRedactedRuntimeInspect(context, runtime, exec) {
       diskCount: diskSkillNames.length,
       names: mergedSkillNames,
       redteamAvailable,
+      note: 'registeredCount reflects core Cordis-registered skills; diskCount also includes workspace & dsh-purge-safe skills loaded on demand via the skill tool.',
     },
     credentials: credentialStatus,
     redteam: {
@@ -722,6 +723,21 @@ function apply(context) {
           }),
         }),
         defineTool({
+          ...common, name: 'browser_search',
+          description: 'Search the web directly inside the live iOS in-app WKWebView browser (bing default, plus google, duckduckgo, baidu, github, wikipedia) and return structured search results (rank, title, url, snippet) plus interactive elements so you can immediately open or click results.',
+          parameters: {
+            query: { type: 'string', required: true, description: 'Search query keywords.' },
+            engine: { type: 'string', enum: ['bing', 'google', 'duckduckgo', 'baidu', 'github', 'wikipedia'], description: 'Search engine to use inside the built-in browser (default bing).' },
+            maxResults: { type: 'number', description: 'Max structured search results to extract (1–15, default 8).' },
+            snapshotMode: { type: 'string', enum: ['full', 'compact', 'none'], description: 'Snapshot verbosity (default compact).' },
+          },
+          timeoutMs: 45_000,
+          execute: (args, exec) => runBrowserAction('search', args, exec, {
+            mutating: false, askInStandard: false,
+            summary: `允许 Bot 在 App 内置浏览器搜索？\n${String(args?.query ?? '')}`,
+          }),
+        }),
+        defineTool({
           ...common, name: 'browser_snapshot',
           description: 'Read the current URL, title, visible text, and indexed interactive elements ([0], [1], ...) of the active iOS in-app browser page.',
           parameters: {
@@ -812,6 +828,20 @@ function apply(context) {
           parameters: {},
           timeoutMs: 25_000,
           execute: (args, exec) => runBrowserAction('back', args, exec, { mutating: false, askInStandard: false }),
+        }),
+        defineTool({
+          ...common, name: 'browser_forward',
+          description: 'Navigate forward one step in the iOS in-app browser history and return the updated page snapshot.',
+          parameters: {},
+          timeoutMs: 25_000,
+          execute: (args, exec) => runBrowserAction('forward', args, exec, { mutating: false, askInStandard: false }),
+        }),
+        defineTool({
+          ...common, name: 'browser_reload',
+          description: 'Reload the active iOS in-app browser page and return the updated page snapshot.',
+          parameters: {},
+          timeoutMs: 30_000,
+          execute: (args, exec) => runBrowserAction('reload', args, exec, { mutating: false, askInStandard: false }),
         }),
         defineTool({
           ...common, name: 'browser_wait',
