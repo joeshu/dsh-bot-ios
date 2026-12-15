@@ -187,8 +187,8 @@ test('continuation drafts stay short and describe tool success as an unverified 
 test('streaming layout protects compact titles, dark metadata, and separates live speed from session average', () => {
   const chat = readFileSync(new URL('../../ios/Sources/UI/ChatView.swift', import.meta.url), 'utf8')
   const timeline = readFileSync(new URL('../../ios/Sources/UI/ChatTimelineComponents.swift', import.meta.url), 'utf8')
-  assert.match(timeline, /minHeight: expanded \? 32 : 24\)[\s\S]*?background\(expanded \? Color\.clear : ChatSurface\.thought[\s\S]*?maxWidth: expanded \? \.infinity : nil/)
-  assert.match(timeline, /struct CompactToolReceiptLabel[\s\S]*?conversationFont\(\.streamToolTitle\)[\s\S]*?padding\(\.vertical, 3\)[\s\S]*?frame\(minHeight: 26\)/)
+  assert.match(timeline, /minHeight: expanded \? max\(32, cardHeight \+ 4\) : cardHeight\)[\s\S]*?background\(expanded \? Color\.clear : ChatSurface\.thought[\s\S]*?maxWidth: expanded \? \.infinity : nil/)
+  assert.match(timeline, /struct CompactToolReceiptLabel[\s\S]*?conversationFont\(\.streamToolTitle\)[\s\S]*?padding\(\.vertical, cardVPad\)[\s\S]*?frame\(minHeight: cardHeight\)[\s\S]*?background\(ChatSurface\.tool/)
   const streaming = readFileSync(new URL('../../ios/Sources/UI/ChatStreamingViews.swift', import.meta.url), 'utf8')
   assert.match(chat, /VStack\(alignment: \.leading, spacing: 4\) \{\s*ForEach\(slices\)/)
   assert.match(streaming, /VStack\(alignment: \.leading, spacing: 4\) \{\s*ForEach\(group\.segments\)/)

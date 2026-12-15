@@ -587,6 +587,7 @@ public struct StreamingTurnRow: View, Equatable {
     @State private var expandedStreamingWorklog: Bool = false
     @State private var manualFoldInCurrentTurn: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var typography = DSTypographySettings.shared
 
     public init(
         botName: String,
@@ -865,7 +866,7 @@ public struct StreamingTurnRow: View, Equatable {
     private var provisionalTimeline: some View {
         let hasMultipleTextSegments = liveStream.textSegmentCount > 1
         let activitiesByID = indexedActivities
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: CGFloat(typography.processCardSpacing)) {
             if let steer = liveStream.recentSteerNote, !steer.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
@@ -908,11 +909,11 @@ public struct StreamingTurnRow: View, Equatable {
                             Image(systemName: "rectangle.compress.vertical")
                                 .font(.system(size: 10, weight: .semibold))
                             Text("收起已完成前序 \(foldable) 步")
-                                .font(.system(size: 11, weight: .medium))
+                                .conversationFont(.streamToolTitle)
                         }
                         .foregroundStyle(DS.Color.inkSecondary)
-                        .padding(.horizontal, 9)
-                        .frame(minHeight: 24)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: CGFloat(typography.processCardHeight))
                         .background(DS.Color.surface.opacity(0.65), in: Capsule())
                         .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.75), lineWidth: DS.Border.hairline))
                     }
@@ -1018,7 +1019,7 @@ public struct StreamingTurnRow: View, Equatable {
                         .foregroundStyle(DS.Color.inkSecondary)
                         .accessibilityHidden(true)
                     Text(title)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .conversationFont(.streamToolTitle)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -1028,7 +1029,7 @@ public struct StreamingTurnRow: View, Equatable {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 10)
-                .frame(minHeight: 26)
+                .frame(minHeight: CGFloat(typography.processCardHeight))
                 .background(DS.Color.surface.opacity(0.7), in: Capsule())
                 .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.8), lineWidth: DS.Border.hairline))
             }
@@ -1042,7 +1043,7 @@ public struct StreamingTurnRow: View, Equatable {
                         .frame(width: 1.5)
                         .padding(.leading, 8)
                         .padding(.vertical, 2)
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: CGFloat(typography.processCardSpacing)) {
                         ForEach(groupSegments(foldedSegments)) { group in
                             timelineGroupView(group, activitiesByID: activitiesByID,
                                               hasMultipleTextSegments: hasMultipleTextSegments,

@@ -188,21 +188,32 @@ public struct ExperimentalFeaturesView: View {
 
 private final class ARM64PTYTerminalChannel {
     private static let maxQueuedOutputBytes = 512 * 1024
+    private static let maxChunkPerTickBytes = 16 * 1024
     private let lock = NSLock()
-    private let feedQueue = DispatchQueue(label: "io.github.dsbot.terminal.feed", qos: .userInitiated)
     private weak var terminalView: TerminalView?
-    private var queuedOutputBytes = 0
+    private var pendingOutput: [UInt8] = []
+    private var drainScheduled = false
     private var outputWasDropped = false
 
     func attach(_ view: TerminalView) {
         lock.lock()
         terminalView = view
+        let shouldSchedule = !pendingOutput.isEmpty && !drainScheduled
+        if shouldSchedule { drainScheduled = true }
         lock.unlock()
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drainOnMain() }
+        }
     }
 
     func detach(_ view: TerminalView) {
         lock.lock()
-        if terminalView === view { terminalView = nil }
+        if terminalView === view {
+            terminalView = nil
+            pendingOutput.removeAll(keepingCapacity: false)
+            outputWasDropped = false
+            drainScheduled = false
+        }
         lock.unlock()
     }
 
@@ -210,27 +221,56 @@ private final class ARM64PTYTerminalChannel {
         guard !bytes.isEmpty else { return }
         let buffer = Array(bytes)
         lock.lock()
-        guard let terminalView else { lock.unlock(); return }
-        let available = max(0, Self.maxQueuedOutputBytes - queuedOutputBytes)
+        guard terminalView != nil else { lock.unlock(); return }
+        let available = max(0, Self.maxQueuedOutputBytes - pendingOutput.count)
         let acceptedCount = min(buffer.count, available)
-        queuedOutputBytes += acceptedCount
-        if acceptedCount < buffer.count { outputWasDropped = true }
+        if acceptedCount > 0 {
+            pendingOutput.append(contentsOf: buffer.prefix(acceptedCount))
+        }
+        if acceptedCount < buffer.count {
+            outputWasDropped = true
+        }
+        let shouldSchedule = (!pendingOutput.isEmpty || outputWasDropped) && !drainScheduled
+        if shouldSchedule { drainScheduled = true }
         lock.unlock()
-        guard acceptedCount > 0 else { return }
+        if shouldSchedule {
+            DispatchQueue.main.async { [weak self] in self?.drainOnMain() }
+        }
+    }
 
-        let accepted = Array(buffer.prefix(acceptedCount))
-        feedQueue.async { [weak self, weak terminalView] in
-            terminalView?.feed(byteArray: accepted[...])
-            guard let self else { return }
-            self.lock.lock()
-            self.queuedOutputBytes = max(0, self.queuedOutputBytes - accepted.count)
-            let shouldReportDrop = self.outputWasDropped
-            self.outputWasDropped = false
-            self.lock.unlock()
-            if shouldReportDrop, let terminalView {
-                let warning = Array("\r\n[Terminal display fell behind; some output was omitted.]\r\n".utf8)
-                terminalView.feed(byteArray: warning[...])
-            }
+    private func drainOnMain() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        lock.lock()
+        guard let view = terminalView else {
+            pendingOutput.removeAll(keepingCapacity: false)
+            outputWasDropped = false
+            drainScheduled = false
+            lock.unlock()
+            return
+        }
+        let chunkCount = min(pendingOutput.count, Self.maxChunkPerTickBytes)
+        let chunk: [UInt8]
+        if chunkCount > 0 {
+            chunk = Array(pendingOutput.prefix(chunkCount))
+            pendingOutput.removeFirst(chunkCount)
+        } else {
+            chunk = []
+        }
+        let shouldReportDrop = pendingOutput.isEmpty && outputWasDropped
+        if shouldReportDrop { outputWasDropped = false }
+        let hasMore = !pendingOutput.isEmpty || outputWasDropped
+        if !hasMore { drainScheduled = false }
+        lock.unlock()
+
+        if !chunk.isEmpty {
+            view.feed(byteArray: chunk[...])
+        }
+        if shouldReportDrop {
+            let warning = Array("\r\n[Terminal display fell behind; some output was omitted.]\r\n".utf8)
+            view.feed(byteArray: warning[...])
+        }
+        if hasMore {
+            DispatchQueue.main.async { [weak self] in self?.drainOnMain() }
         }
     }
 
