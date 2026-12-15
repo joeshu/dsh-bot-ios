@@ -92,6 +92,7 @@ struct ChatThinkingDisclosure: View, Equatable {
     @Environment(\.chatPresentationSession) private var session
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
+    @ObservedObject private var typography = DSTypographySettings.shared
     private var presentation: ChatPresentationState { ChatPresentationState.shared }
     @State private var localExpanded: Bool?
     @AppStorage("dsbot.timeline.readingMode") private var readingMode = "standard"
@@ -161,17 +162,20 @@ struct ChatThinkingDisclosure: View, Equatable {
     }
 
     var body: some View {
+        let cardHeight = CGFloat(typography.processCardHeight)
+        let cardRadius = CGFloat(typography.processCardCornerRadius)
+        let cardVPad = typography.processCardVerticalPadding
         VStack(alignment: .leading, spacing: DS.Space.xxs) {
             Button(action: toggleExpanded) {
-                HStack(spacing: DS.Space.xs) {
+                HStack(spacing: 6) {
                     if !isComplete && !reduceMotion {
                         ProgressView().controlSize(.mini).tint(ChatSurface.thoughtInk)
-                            .frame(width: 16, height: 20).accessibilityHidden(true)
+                            .frame(width: 15, height: 15).accessibilityHidden(true)
                     } else {
                         Image(systemName: "lightbulb")
                             .conversationFont(.reasoningTitle)
                             .foregroundStyle(ChatSurface.thoughtInk)
-                            .frame(width: 16, height: 20)
+                            .frame(width: 15, height: 15)
                             .accessibilityHidden(true)
                     }
                     if dynamicType >= .xxLarge {
@@ -194,11 +198,17 @@ struct ChatThinkingDisclosure: View, Equatable {
                     }
                     disclosureChevron
                 }
-                .padding(.horizontal, expanded ? 10 : 9)
-                .padding(.vertical, expanded ? 4 : 2.5)
-                .frame(minHeight: expanded ? 32 : 24)
+                .padding(.horizontal, 10)
+                .padding(.vertical, expanded ? max(4, cardVPad) : cardVPad)
+                .frame(minHeight: expanded ? max(32, cardHeight + 4) : cardHeight)
                 .background(expanded ? Color.clear : ChatSurface.thought,
-                            in: RoundedRectangle(cornerRadius: expanded ? DS.Radius.sm : 10, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: expanded ? DS.Radius.sm : cardRadius, style: .continuous))
+                .overlay {
+                    if !expanded && typography.processCardShowsBorder {
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                            .strokeBorder(ChatSurface.thoughtInk.opacity(0.22), lineWidth: DS.Border.hairline)
+                    }
+                }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -385,6 +395,7 @@ struct CompactToolReceiptLabel: View {
     var running: DSHToolActivity? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var type
+    @ObservedObject private var typography = DSTypographySettings.shared
 
     private var failedCount: Int {
         activities.filter { $0.phase == "failed" && !$0.wasBlockedByTextOnlyRetry }.count
@@ -406,6 +417,9 @@ struct CompactToolReceiptLabel: View {
         let title = running != nil || activities.count == 1 ? (first?.title ?? "工具") : ToolIntentPresenter.receiptTitle(activities)
         let duration = running == nil ? ToolIntentPresenter.receiptDuration(activities) : nil
         let hasFailure = running == nil && failedCount > 0
+        let cardHeight = CGFloat(typography.processCardHeight)
+        let cardRadius = CGFloat(typography.processCardCornerRadius)
+        let cardVPad = typography.processCardVerticalPadding
         HStack(spacing: 6) {
             Group {
                 if running != nil && !reduceMotion {
@@ -419,7 +433,7 @@ struct CompactToolReceiptLabel: View {
                 }
             }
             .font(.system(size: 11.5, weight: .medium))
-            .frame(width: 14, height: 14)
+            .frame(width: 15, height: 15)
             .accessibilityHidden(true)
             Text(title)
                 .conversationFont(.streamToolTitle)
@@ -450,16 +464,18 @@ struct CompactToolReceiptLabel: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 3)
-        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, cardVPad)
+        .frame(minHeight: cardHeight)
+        .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    hasFailure ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline.opacity(0.65),
-                    lineWidth: DS.Border.hairline
-                )
+            if hasFailure || typography.processCardShowsBorder {
+                RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                    .strokeBorder(
+                        hasFailure ? DS.Color.statusDanger.opacity(0.28) : DS.Color.hairline.opacity(0.65),
+                        lineWidth: DS.Border.hairline
+                    )
+            }
         }
-        .frame(minHeight: 26)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
@@ -1770,6 +1786,7 @@ struct ChatProcessWorklogCard: View {
 
     @State private var isExpanded: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var typography = DSTypographySettings.shared
 
     private var summaryTitle: String {
         var parts: [String] = []
@@ -1793,6 +1810,8 @@ struct ChatProcessWorklogCard: View {
     private var effectiveExpanded: Bool { isExpanded }
 
     var body: some View {
+        let cardHeight = CGFloat(typography.processCardHeight)
+        let cardSpacing = CGFloat(typography.processCardSpacing)
         VStack(alignment: .leading, spacing: 3) {
             Button {
                 DSHaptics.impact(.soft)
@@ -1807,7 +1826,7 @@ struct ChatProcessWorklogCard: View {
                         .accessibilityHidden(true)
 
                     Text(summaryTitle)
-                        .font(.system(size: 11.5, weight: .medium))
+                        .conversationFont(.streamToolTitle)
                         .foregroundStyle(group.hasUnresolvedFailure ? DS.Color.statusDanger : DS.Color.inkSecondary)
                         .lineLimit(1)
 
@@ -1829,7 +1848,7 @@ struct ChatProcessWorklogCard: View {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 10)
-                .frame(minHeight: 26)
+                .frame(minHeight: cardHeight)
                 .background(
                     (group.hasUnresolvedFailure ? DS.Color.statusDanger.opacity(0.08) : DS.Color.surface.opacity(0.7)),
                     in: Capsule()
@@ -1853,7 +1872,7 @@ struct ChatProcessWorklogCard: View {
                         .padding(.vertical, 2)
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: cardSpacing) {
                         ForEach(group.unresolvedFailedActivities) { failedActivity in
                             let fileAction: (() -> Void)? = {
                                 guard let open = onOpenFile,
@@ -1886,7 +1905,7 @@ struct ChatProcessWorklogCard: View {
                         .padding(.leading, 8)
                         .padding(.vertical, 2)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: cardSpacing) {
                         ForEach(group.rows) { inner in
                             worklogRow(inner)
                         }

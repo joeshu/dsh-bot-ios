@@ -42,6 +42,12 @@ public final class DSTypographySettings: ObservableObject {
         static let chatBodySize = "dsbot.typography.chatBodySize"
         static let codeBlockSize = "dsbot.typography.codeBlockSize"
         static let toolCardSize = "dsbot.typography.toolCardSize"
+        static let thinkingTitleSize = "dsbot.typography.thinkingTitleSize"
+        static let thinkingBodySize = "dsbot.typography.thinkingBodySize"
+        static let processCardHeight = "dsbot.typography.processCardHeight"
+        static let processCardSpacing = "dsbot.typography.processCardSpacing"
+        static let processCardCornerRadius = "dsbot.typography.processCardCornerRadius"
+        static let processCardShowsBorder = "dsbot.typography.processCardShowsBorder"
         static let composerSize = "dsbot.typography.composerSize"
         static let headingSize = "dsbot.typography.headingSize"
         static let metaCaptionSize = "dsbot.typography.metaCaptionSize"
@@ -58,6 +64,24 @@ public final class DSTypographySettings: ObservableObject {
     }
     @Published public var toolCardSize: Double {
         didSet { UserDefaults.standard.set(toolCardSize, forKey: Keys.toolCardSize) }
+    }
+    @Published public var thinkingTitleSize: Double {
+        didSet { UserDefaults.standard.set(thinkingTitleSize, forKey: Keys.thinkingTitleSize) }
+    }
+    @Published public var thinkingBodySize: Double {
+        didSet { UserDefaults.standard.set(thinkingBodySize, forKey: Keys.thinkingBodySize) }
+    }
+    @Published public var processCardHeight: Double {
+        didSet { UserDefaults.standard.set(processCardHeight, forKey: Keys.processCardHeight) }
+    }
+    @Published public var processCardSpacing: Double {
+        didSet { UserDefaults.standard.set(processCardSpacing, forKey: Keys.processCardSpacing) }
+    }
+    @Published public var processCardCornerRadius: Double {
+        didSet { UserDefaults.standard.set(processCardCornerRadius, forKey: Keys.processCardCornerRadius) }
+    }
+    @Published public var processCardShowsBorder: Bool {
+        didSet { UserDefaults.standard.set(processCardShowsBorder, forKey: Keys.processCardShowsBorder) }
     }
     @Published public var composerSize: Double {
         didSet { UserDefaults.standard.set(composerSize, forKey: Keys.composerSize) }
@@ -86,9 +110,17 @@ public final class DSTypographySettings: ObservableObject {
             let v = d.object(forKey: key) as? Double ?? fallback
             return v.isFinite ? min(max(v, range.lowerBound), range.upperBound) : fallback
         }
-        self.chatBodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
+        let bodySize = load(Keys.chatBodySize, 14.5, 12.0...22.0)
+        let toolSize = load(Keys.toolCardSize, 12.0, 10.0...16.0)
+        self.chatBodySize = bodySize
         self.codeBlockSize = load(Keys.codeBlockSize, 12.5, 10.0...18.0)
-        self.toolCardSize = load(Keys.toolCardSize, 12.5, 10.0...16.0)
+        self.toolCardSize = toolSize
+        self.thinkingTitleSize = load(Keys.thinkingTitleSize, toolSize, 10.0...16.0)
+        self.thinkingBodySize = load(Keys.thinkingBodySize, max(10.0, bodySize - 2.0), 10.0...17.0)
+        self.processCardHeight = load(Keys.processCardHeight, 28.0, 22.0...40.0)
+        self.processCardSpacing = load(Keys.processCardSpacing, 6.0, 2.0...14.0)
+        self.processCardCornerRadius = load(Keys.processCardCornerRadius, 10.0, 6.0...16.0)
+        self.processCardShowsBorder = d.object(forKey: Keys.processCardShowsBorder) as? Bool ?? true
         self.composerSize = load(Keys.composerSize, 14.5, 13.0...20.0)
         self.headingSize = load(Keys.headingSize, 15.5, 14.0...22.0)
         self.metaCaptionSize = load(Keys.metaCaptionSize, 11.0, 9.0...14.0)
@@ -131,9 +163,12 @@ public final class DSTypographySettings: ObservableObject {
         .system(size: scaledPointSize(toolCardSize, for: .subheadline), weight: .medium, design: fontDesign.swiftUIDesign)
     }
 
-    // Keep the original 12 / 11.5 pt hierarchy at the default card and caption sizes.
+    public var streamToolTitleFont: Font {
+        .system(size: scaledPointSize(toolCardSize, for: .caption1), weight: .medium, design: fontDesign.swiftUIDesign)
+    }
+
     var reasoningTitleFont: Font {
-        .system(size: scaledPointSize(max(10, toolCardSize - 1), for: .caption1),
+        .system(size: scaledPointSize(thinkingTitleSize, for: .caption1),
                 weight: .semibold, design: fontDesign.swiftUIDesign)
     }
 
@@ -147,7 +182,7 @@ public final class DSTypographySettings: ObservableObject {
     }
 
     private var reasoningPointSize: CGFloat {
-        scaledPointSize(max(10, chatBodySize - 2), for: .footnote)
+        scaledPointSize(thinkingBodySize, for: .footnote)
     }
 
     var reasoningReaderFont: UIFont {
@@ -185,14 +220,54 @@ public final class DSTypographySettings: ObservableObject {
         .system(size: scaledPointSize(metaCaptionSize, for: .caption1), weight: .regular, design: fontDesign.swiftUIDesign)
     }
 
+    public var processCardVerticalPadding: CGFloat {
+        max(2.5, min(8.0, (CGFloat(processCardHeight) - 18.0) * 0.35))
+    }
+
     public var summaryLabel: String {
-        "正文 \(String(format: "%.1f", chatBodySize))pt · 代码 \(String(format: "%.1f", codeBlockSize))pt · \(fontDesign.label)"
+        "正文 \(String(format: "%.1f", chatBodySize))pt · 卡片 \(Int(processCardHeight))pt/\(String(format: "%.1f", toolCardSize))pt · \(fontDesign.label)"
+    }
+
+    public func applyCardCompactPreset() {
+        thinkingTitleSize = 11.5
+        thinkingBodySize = 12.0
+        toolCardSize = 11.5
+        processCardHeight = 24.0
+        processCardSpacing = 4.0
+        processCardCornerRadius = 9.0
+        processCardShowsBorder = true
+    }
+
+    public func applyCardStandardPreset() {
+        thinkingTitleSize = 12.0
+        thinkingBodySize = 12.5
+        toolCardSize = 12.0
+        processCardHeight = 28.0
+        processCardSpacing = 6.0
+        processCardCornerRadius = 10.0
+        processCardShowsBorder = true
+    }
+
+    public func applyCardRelaxedPreset() {
+        thinkingTitleSize = 13.5
+        thinkingBodySize = 13.5
+        toolCardSize = 13.5
+        processCardHeight = 34.0
+        processCardSpacing = 8.0
+        processCardCornerRadius = 12.0
+        processCardShowsBorder = true
     }
 
     public func applyPrecisionPreset() {
         chatBodySize = 14.5
         codeBlockSize = 12.5
-        toolCardSize = 12.5
+        toolCardSize = 12.0
+        thinkingTitleSize = 12.0
+        thinkingBodySize = 12.5
+        processCardHeight = 28.0
+        processCardSpacing = 6.0
+        processCardCornerRadius = 10.0
+        processCardShowsBorder = true
         composerSize = 14.5
         headingSize = 15.5
         metaCaptionSize = 11.0
@@ -207,12 +282,19 @@ public final class DSTypographySettings: ObservableObject {
 
     public func applyCompactPreset() {
         applyPrecisionPreset()
+        applyCardCompactPreset()
     }
 
     public func applyStandardPreset() {
         chatBodySize = 15.0
         codeBlockSize = 12.5
         toolCardSize = 12.0
+        thinkingTitleSize = 12.0
+        thinkingBodySize = 13.0
+        processCardHeight = 28.0
+        processCardSpacing = 6.0
+        processCardCornerRadius = 10.0
+        processCardShowsBorder = true
         composerSize = 15.0
         headingSize = 16.5
         metaCaptionSize = 11.0
@@ -224,6 +306,12 @@ public final class DSTypographySettings: ObservableObject {
         chatBodySize = 17.5
         codeBlockSize = 14.0
         toolCardSize = 13.5
+        thinkingTitleSize = 13.5
+        thinkingBodySize = 14.5
+        processCardHeight = 34.0
+        processCardSpacing = 8.0
+        processCardCornerRadius = 12.0
+        processCardShowsBorder = true
         composerSize = 17.0
         headingSize = 19.0
         metaCaptionSize = 12.5
@@ -282,7 +370,93 @@ public struct TypographySettingsView: View {
                 Text("预设调整会话排版。系统菜单和设置控件跟随 iOS 字号，终端可单独调整。")
             }
 
-            Section("各构件字体大小") {
+            Section {
+                presetLayout {
+                    presetButton(title: "卡片紧凑", subtitle: "24pt · 11.5pt", tint: DS.Color.statusThinking) {
+                        settings.applyCardCompactPreset()
+                    }
+                    presetButton(title: "卡片标准", subtitle: "28pt · 12pt", tint: DS.Color.accent) {
+                        settings.applyCardStandardPreset()
+                    }
+                    presetButton(title: "卡片舒展", subtitle: "34pt · 13.5pt", tint: DS.Color.statusSuccess) {
+                        settings.applyCardRelaxedPreset()
+                    }
+                }
+                .padding(.vertical, 4)
+
+                fontSliderRow(
+                    title: "思考卡片标题字号",
+                    subtitle: "「正在思考 / 深度思考」胶囊标题",
+                    icon: "lightbulb.fill",
+                    tint: DS.Color.statusThinking,
+                    value: $settings.thinkingTitleSize,
+                    range: 10...16,
+                    step: 0.5
+                )
+                fontSliderRow(
+                    title: "思考正文内容字号",
+                    subtitle: "展开思考卡片与阅读器内的推理文字",
+                    icon: "text.alignleft",
+                    tint: DS.Color.statusThinking,
+                    value: $settings.thinkingBodySize,
+                    range: 10...17,
+                    step: 0.5
+                )
+                fontSliderRow(
+                    title: "工具卡片标题字号",
+                    subtitle: "流式工具胶囊、工具轨迹与摘要标题",
+                    icon: "wrench.and.screwdriver.fill",
+                    tint: .orange,
+                    value: $settings.toolCardSize,
+                    range: 10...16,
+                    step: 0.5
+                )
+                fontSliderRow(
+                    title: "卡片统一高度",
+                    subtitle: "思考卡片、流式工具卡片与过程胶囊一致高度",
+                    icon: "arrow.up.and.down",
+                    tint: DS.Color.accent,
+                    value: $settings.processCardHeight,
+                    range: 22...40,
+                    step: 1.0,
+                    unit: "pt"
+                )
+                fontSliderRow(
+                    title: "卡片垂直间距",
+                    subtitle: "思考卡片与工具卡片之间的上下间距",
+                    icon: "rectangle.split.1x2",
+                    tint: .teal,
+                    value: $settings.processCardSpacing,
+                    range: 2...14,
+                    step: 1.0,
+                    unit: "pt"
+                )
+                fontSliderRow(
+                    title: "卡片圆角弧度",
+                    subtitle: "思考卡片与工具卡片的统一圆角半径",
+                    icon: "square.on.circle",
+                    tint: .indigo,
+                    value: $settings.processCardCornerRadius,
+                    range: 6...16,
+                    step: 1.0,
+                    unit: "pt"
+                )
+                Toggle(isOn: $settings.processCardShowsBorder) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("显示卡片细描边")
+                            .dsFont(.intentTitle)
+                        Text("开启后为思考卡片与工具卡片统一绘制细边框，层次更清晰。")
+                            .dsFont(.captionRegular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                    }
+                }
+            } header: {
+                Text("思考与工具卡片外观")
+            } footer: {
+                Text("思考卡片与工具卡片共享统一高度、圆角与间距设置，拖动上方滑块可在顶部预览区实时查看效果，无需重启会话。")
+            }
+
+            Section("其他构件字体大小") {
                 fontSliderRow(
                     title: "聊天正文",
                     subtitle: "对话气泡与 Markdown 段落",
@@ -308,15 +482,6 @@ public struct TypographySettingsView: View {
                     tint: .teal,
                     value: $settings.codeBlockSize,
                     range: 10...18,
-                    step: 0.5
-                )
-                fontSliderRow(
-                    title: "工具与思考卡片",
-                    subtitle: "工具标题、运行轨迹与思考标题",
-                    icon: "wrench.and.screwdriver.fill",
-                    tint: .orange,
-                    value: $settings.toolCardSize,
-                    range: 10...16,
                     step: 0.5
                 )
                 fontSliderRow(
@@ -356,7 +521,7 @@ public struct TypographySettingsView: View {
                 } label: {
                     HStack {
                         Spacer()
-                        Label("恢复全部构件默认字体", systemImage: "arrow.counterclockwise")
+                        Label("恢复全部构件默认外观与字体", systemImage: "arrow.counterclockwise")
                             .font(.subheadline.weight(.medium))
                         Spacer()
                     }
@@ -376,7 +541,10 @@ public struct TypographySettingsView: View {
     }
 
     private var livePreviewCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let cardRadius = CGFloat(settings.processCardCornerRadius)
+        let cardHeight = CGFloat(settings.processCardHeight)
+        let cardVPad = settings.processCardVerticalPadding
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(DS.Color.accent.gradient)
@@ -392,6 +560,58 @@ public struct TypographySettingsView: View {
                     .font(settings.metaCaptionFont)
                     .foregroundStyle(.tertiary)
                 Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: CGFloat(settings.processCardSpacing)) {
+                HStack(spacing: 6) {
+                    Image(systemName: "lightbulb")
+                        .font(settings.reasoningTitleFont)
+                        .foregroundStyle(DS.Color.statusThinking)
+                        .frame(width: 15, height: 15)
+                    Text("深度思考")
+                        .font(settings.reasoningTitleFont)
+                        .foregroundStyle(DS.Color.statusThinking)
+                    Text("2.4s · 128 字")
+                        .font(settings.timingFont)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(DS.Color.inkTertiary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, cardVPad)
+                .frame(minHeight: cardHeight)
+                .background(ChatSurface.thought, in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+                .overlay {
+                    if settings.processCardShowsBorder {
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                            .strokeBorder(DS.Color.statusThinking.opacity(0.22), lineWidth: DS.Border.hairline)
+                    }
+                }
+
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(DS.Color.statusSuccess)
+                        .frame(width: 15, height: 15)
+                    Text("检查工作区文件并运行验证")
+                        .font(settings.streamToolTitleFont)
+                        .foregroundStyle(DS.Color.inkPrimary)
+                        .lineLimit(1)
+                    Text("0.8s")
+                        .font(settings.timingFont)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, cardVPad)
+                .frame(minHeight: cardHeight)
+                .background(ChatSurface.tool, in: RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+                .overlay {
+                    if settings.processCardShowsBorder {
+                        RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+                            .strokeBorder(DS.Color.hairline.opacity(0.65), lineWidth: DS.Border.hairline)
+                    }
+                }
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -415,37 +635,6 @@ public struct TypographySettingsView: View {
                 RoundedRectangle(cornerRadius: DS.Radius.md, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
             )
-
-            HStack(spacing: 8) {
-                Label("深度思考", systemImage: "brain.head.profile")
-                    .font(settings.reasoningTitleFont)
-                    .foregroundStyle(DS.Color.statusThinking)
-                Spacer(minLength: 4)
-                Text("2.4s  128 字")
-                    .font(settings.timingFont)
-                    .foregroundStyle(DS.Color.inkSecondary)
-            }
-            .padding(10)
-            .background(DS.Color.statusThinking.opacity(0.16), in: RoundedRectangle(cornerRadius: DS.Radius.sm))
-
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(DS.Color.statusSuccess)
-                Text("执行了 2 项工具调用 · 全部成功")
-                    .font(settings.toolCardFont)
-                Spacer()
-                Text("node_exec")
-                    .font(settings.toolPillFont)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(DS.Color.canvas)
-                    .clipShape(Capsule())
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
-            .background(DS.Color.surface.opacity(0.75))
-            .clipShape(RoundedRectangle(cornerRadius: DS.Radius.sm, style: .continuous))
 
             HStack {
                 Text("给 Chief 发消息…")
@@ -551,7 +740,7 @@ private struct ConversationFont: ViewModifier {
     func body(content: Content) -> some View {
         switch role {
         case .toolTitle: content.font(settings.toolCardFont)
-        case .streamToolTitle: content.font(settings.reasoningTitleFont.weight(.medium))
+        case .streamToolTitle: content.font(settings.streamToolTitleFont)
         case .reasoningTitle: content.font(settings.reasoningTitleFont)
         case .reasoningBody: content.font(settings.reasoningBodyFont)
         case .diagnostic: content.font(settings.diagnosticFont)

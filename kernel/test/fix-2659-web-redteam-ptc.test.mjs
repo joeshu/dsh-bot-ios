@@ -124,5 +124,10 @@ test('v2.6.59 RedTeam & Web -1004: kernel and Swift source contracts', () => {
   const webView = fs.readFileSync(path.join(ROOT, 'ios/Sources/UI/DSHWebUIView.swift'), 'utf8')
   assert.match(webView, /session\.runtimeGeneration == host\.runtimeGeneration/)
   assert.match(webView, /重启引擎并重连/)
+
+  const expView = fs.readFileSync(path.join(ROOT, 'ios/Sources/UI/ExperimentalFeaturesView.swift'), 'utf8')
+  assert.ok(!expView.includes('io.github.dsbot.terminal.feed'), 'TerminalView.feed must never run on a background queue')
+  assert.match(expView, /dispatchPrecondition\(condition:\s*\.onQueue\(\.main\)\)/)
+  assert.match(expView, /DispatchQueue\.main\.async\s*\{\s*\[weak self\] in self\?\.drainOnMain\(\)\s*\}/)
 })
 // Release v2.6.59 (Build 113): Web -1004 self-healing, RedTeam session toggle & mounting, PTC crash fixes.

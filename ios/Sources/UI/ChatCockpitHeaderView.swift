@@ -41,42 +41,42 @@ extension ChatView {
             }
             Button { dispatchSessionAction(.topics) } label: {
                 let phaseTint = headerPhaseColor(isRunning: isRunning)
-                HStack(spacing: 4) {
-                    if isRunning && horizontalSize == .compact {
-                        Circle()
-                            .fill(phaseTint)
-                            .frame(width: 6, height: 6)
-                            .accessibilityHidden(true)
-                    }
-                    VStack(spacing: 0.5) {
+                VStack(spacing: 1) {
+                    HStack(spacing: 4) {
+                        if isRunning && horizontalSize == .compact {
+                            Circle()
+                                .fill(phaseTint)
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                        }
                         Text(activeThread.isDefault ? liveBot.name : activeThread.title)
                             .font(DS.Font.navTitle)
                             .foregroundStyle(DS.Color.inkPrimary)
                             .lineLimit(1)
-                            .truncationMode(.middle)
-                        if isRunning, horizontalSize != .compact, let routed = model.routed {
-                            Text("本轮 · \(ToolIntentPresenter.shortModelName(routed))")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(DS.Color.inkSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        } else if let subtitle = headerCompactSubtitle(isRunning: isRunning, routedModel: model.routed) {
-                            Text(subtitle)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(isRunning ? phaseTint : DS.Color.inkTertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(DS.Color.inkTertiary)
+                            .accessibilityHidden(true)
                     }
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(DS.Color.inkTertiary)
-                        .accessibilityHidden(true)
+                    if isRunning, horizontalSize != .compact, let routed = model.routed {
+                        Text("本轮 · \(ToolIntentPresenter.shortModelName(routed))")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else if let subtitle = headerCompactSubtitle(isRunning: isRunning, routedModel: model.routed) {
+                        Text(subtitle)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isRunning ? phaseTint : DS.Color.inkTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 4)
-                .background(DS.Color.surface.opacity(0.78), in: Capsule())
-                .overlay(Capsule().strokeBorder(DS.Color.hairline.opacity(0.75), lineWidth: DS.Border.hairline))
+                .padding(.horizontal, 6)
+                .frame(minWidth: 88, maxWidth: 260, minHeight: 36)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .frame(height: DS.Space.minTap)
