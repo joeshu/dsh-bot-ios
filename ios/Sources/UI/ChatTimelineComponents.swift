@@ -18,9 +18,9 @@ enum ChatSurface {
         #endif
     }
     static let canvas = adaptive(DS.Color.canvas, .black)
-    static let thought = adaptive(DS.Color.accent.opacity(0.12), Color(red: 0.082, green: 0.094, blue: 0.125))
+    static let thought = adaptive(DS.Color.accent.opacity(0.14), Color(red: 0.105, green: 0.12, blue: 0.17))
     static let thoughtInk = adaptive(DS.Color.statusThinking, Color(red: 0.60, green: 0.71, blue: 0.94))
-    static let tool = adaptive(DS.Color.surface, Color(white: 0.13))
+    static let tool = adaptive(DS.Color.surface, Color(white: 0.15))
     static let bubble = adaptive(DS.Color.accent.opacity(0.14), Color(white: 0.15))
     static let composer = adaptive(DS.Color.surfaceElevated, Color(red: 0.11, green: 0.114, blue: 0.13))
     static let inlineCodeBg = adaptive(DS.Color.surface, Color(white: 0.16))
@@ -408,7 +408,8 @@ struct CompactToolReceiptLabel: View {
     private var statusTint: Color {
         if running != nil { return DS.Color.statusRunning }
         if failedCount > 0 { return DS.Color.statusDanger }
-        if notExecutedCount > 0 || activities.contains(where: { $0.phase == "cancelled" }) { return DS.Color.statusWarning }
+        if activities.contains(where: { $0.phase == "unknown" }) { return DS.Color.statusWarning }
+        if notExecutedCount > 0 || activities.contains(where: { $0.phase == "cancelled" }) { return DS.Color.inkSecondary }
         return DS.Color.statusSuccess
     }
 
@@ -438,10 +439,14 @@ struct CompactToolReceiptLabel: View {
             Text(title)
                 .conversationFont(.streamToolTitle)
                 .foregroundStyle(DS.Color.inkPrimary)
-                .lineLimit(type.isAccessibilitySize ? nil : 1)
+                .lineLimit(type.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
                 .truncationMode(.tail)
             if approval?.isEmpty == false {
                 Image(systemName: "checkmark.shield").foregroundStyle(DS.Color.inkSecondary)
+            }
+            if running == nil, activities.contains(where: { $0.phase == "unknown" }) {
+                Text("未确认").conversationFont(.timing).foregroundStyle(DS.Color.statusWarning).fixedSize()
             }
             if hasFailure, type < .xxLarge {
                 Text(activities.count == 1 ? "失败" : "\(failedCount) 项失败")
@@ -883,6 +888,16 @@ struct ChatTimelineProcessTool: View {
                     .buttonStyle(.plain)
                     if showOutputTail {
                         let tail = ChatOutputPreview.render(activity.result, complete: execState != .running, lineLimit: 6)
+                        Button {
+                            #if canImport(UIKit)
+                            UIPasteboard.general.string = tail
+                            #endif
+                            DSHaptics.impact(.light)
+                        } label: {
+                            Label("复制预览", systemImage: "doc.on.doc")
+                                .conversationFont(.metadata)
+                                .frame(minHeight: 32)
+                        }.buttonStyle(.plain).foregroundStyle(DS.Color.accent)
                         ScrollView(.horizontal, showsIndicators: true) {
                             Text(verbatim: tail)
                                 .conversationFont(.diagnostic)
@@ -905,7 +920,7 @@ struct ChatTimelineProcessTool: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Label("错误详情", systemImage: "doc.text.magnifyingglass")
-                                    .font(.caption.weight(.medium))
+                                    .conversationFont(.metadata)
                                     .foregroundStyle(DS.Color.inkSecondary)
                                 Spacer(minLength: 0)
                                 Image(systemName: showRawResult ? "chevron.down" : "chevron.right")
@@ -1309,6 +1324,7 @@ struct ChatParallelToolClusterView: View, Equatable {
     private var isExpanded: Bool {
         if activeFocusedToolRowID != nil { return true }
         if let localExpanded { return localExpanded }
+        if let first = activities.first, let saved = ChatPresentationState.shared.expanded(session: sessionID, item: "cluster-" + first.id) { return saved }
         let counts = statusCounts
         let hasAwaiting = activities.contains { ChatToolExecutionState(phase: $0.phase) == .awaitingApproval }
         let tailIsFailedOrBlocked = autoExpandFailure && counts.running == 0
@@ -1389,6 +1405,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                 Button {
                     pauseFollow()
                     localExpanded = true
+                    if let first = activities.first { ChatPresentationState.shared.setExpanded(true, session: sessionID, item: "cluster-" + first.id) }
                     DSHaptics.impact(.soft)
                 } label: {
                     CompactToolReceiptLabel(activities: activities, running: running)
@@ -1399,6 +1416,7 @@ struct ChatParallelToolClusterView: View, Equatable {
                         pauseFollow()
                         let next = !isExpanded
                         localExpanded = next
+                        if let first = activities.first { ChatPresentationState.shared.setExpanded(next, session: sessionID, item: "cluster-" + first.id) }
                         dismissedFocusedToolRowID = next ? nil : activeFocusedToolRowID
                         DSHaptics.impact(.soft)
                     } label: {
@@ -1694,10 +1712,10 @@ struct ChatTimelineNavigator: View {
             .contextMenu {
                 Button("查看运行轨迹", action: onOpenTrajectory)
                 if let nextFailure {
-                    Button(nextFailure == position ? "定位当前失败" : "定位下一项失败") { onStep(nextFailure) }
+                    Button(nextFailure == position ? "定位当前异常" : "定位下一项异常") { onStep(nextFailure) }
                 }
             }
-            .accessibilityHint(isToolRecord ? (nextFailure == nil ? "轻点定位，长按查看轨迹" : "轻点定位，长按查看轨迹或定位失败记录") : "打开运行轨迹")
+            .accessibilityHint(isToolRecord ? (nextFailure == nil ? "轻点定位，长按查看轨迹" : "轻点定位，长按查看轨迹或定位失败或未确认记录") : "打开运行轨迹")
             .accessibilityAction(named: "查看运行轨迹") { onOpenTrajectory() }
 
             HStack(spacing: 0) {
@@ -1775,6 +1793,7 @@ struct ChatAssistantIdentity: View {
 /// Compact collapsible worklog card folding multi-step intermediate thinking + tool chains
 /// preceding a final assistant answer into a single scannable 26pt summary pill.
 struct ChatProcessWorklogCard: View {
+    @Environment(\.pauseChatFollow) private var pauseFollow
     let group: ChatWorklogGroup
     let sessionID: String
     let approvalSummaries: [String: String]
@@ -1816,7 +1835,9 @@ struct ChatProcessWorklogCard: View {
             Button {
                 DSHaptics.impact(.soft)
                 withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                    pauseFollow()
                     isExpanded.toggle()
+                    ChatPresentationState.shared.setExpanded(isExpanded, session: sessionID, item: "worklog-" + group.id)
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -1917,14 +1938,14 @@ struct ChatProcessWorklogCard: View {
             }
         }
         .onAppear {
-            if containsFocusedTool {
-                isExpanded = true
-            }
+            let saved = ChatPresentationState.shared.expanded(session: sessionID, item: "worklog-" + group.id)
+            isExpanded = containsFocusedTool || (saved ?? group.activities.contains { activity in
+                ChatPresentationState.shared.expanded(session: sessionID, item: activity.id) == true ||
+                ChatPresentationState.shared.expanded(session: sessionID, item: "cluster-" + activity.id) == true
+            })
         }
         .onChange(of: toolFocusRequest) { _ in
-            if containsFocusedTool {
-                isExpanded = true
-            }
+            if containsFocusedTool { isExpanded = true }
         }
     }
 

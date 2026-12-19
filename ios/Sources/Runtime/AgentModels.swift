@@ -106,6 +106,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
     public var phase: String { didSet { presentationRevision = UUID() } }
     public var arguments: String { didSet { presentationRevision = UUID() } }
     public var result: String { didSet { presentationRevision = UUID() } }
+    public var errorKind: String? = nil { didSet { presentationRevision = UUID() } }
     public var fileSummary: String? = nil { didSet { presentationRevision = UUID() } }
     public var timestamp: Date
     public var sequence: Int?
@@ -126,7 +127,7 @@ public struct DSHToolActivity: Identifiable, Equatable, Sendable {
         // Cache invalidation identity is not part of durable activity equality.
         lhs.id == rhs.id && lhs.callId == rhs.callId && lhs.sessionId == rhs.sessionId
             && lhs.turnId == rhs.turnId && lhs.toolName == rhs.toolName && lhs.phase == rhs.phase
-            && lhs.arguments == rhs.arguments && lhs.result == rhs.result && lhs.fileSummary == rhs.fileSummary
+            && lhs.arguments == rhs.arguments && lhs.result == rhs.result && lhs.errorKind == rhs.errorKind && lhs.fileSummary == rhs.fileSummary
             && lhs.timestamp == rhs.timestamp && lhs.sequence == rhs.sequence && lhs.callSequence == rhs.callSequence
             && lhs.checkpointTurn == rhs.checkpointTurn
             && lhs.durationMs == rhs.durationMs && lhs.startedAt == rhs.startedAt && lhs.finishedAt == rhs.finishedAt
@@ -426,6 +427,11 @@ public struct DSHApprovalAudit: Identifiable, Equatable {
 
 public struct SessionLiveTelemetry: Equatable, Sendable {
     public var latestRequestInputTokens: Int?
+    var latestContextLimit: Int?
+    var contextFraction: Double? {
+        guard let tokens = latestRequestInputTokens, let limit = latestContextLimit, limit > 0 else { return nil }
+        return Double(tokens) / Double(limit)
+    }
     public var latestRequestModel: String?
     public var inputTokens: Int = 0
     public var cacheReadTokens: Int = 0
@@ -1452,6 +1458,8 @@ enum TaskInterruption: String, Codable, Sendable {
         if has("重复推理", "仅有思考") { return .reasoning }
         if has("python", "traceback") { return .python }
         if has("ipc", "channel closed", "channelclosed", "运行时连接", "引擎断开") { return .ipc }
+        if has("model timeout", "model timed out", "model request timeout", "model request timed out",
+               "provider timeout", "provider timed out", "模型超时", "模型请求超时") { return .model }
         if has("network", "connection", "timed out", "timeout", "网络", "超时", "无新数据") { return .network }
         if status == "aborted" { return .stopped }
         if status == "incomplete" { return .incomplete }

@@ -74,7 +74,7 @@ export function mountIOSPythonTool(ctx) {
           isGroup: bridgeCtx.isGroup,
         }, timeoutMs + 25_000 + 10 * 60 * 1000, exec.signal)
         if (result.isError || (Number.isInteger(result.exitCode) && result.exitCode !== 0)) {
-          throw new Error(result.output || 'Python execution failed')
+          throw Object.assign(new Error(result.output || 'Python execution failed'), { errorKind: result?.errorKind })
         }
         const changed = diffWorkspaceArtifacts(filesDir, beforeArtifacts)
         return { output: appendArtifactSummary(String(result.output ?? ''), changed) }

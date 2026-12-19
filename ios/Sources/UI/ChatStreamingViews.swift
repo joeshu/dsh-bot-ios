@@ -586,6 +586,7 @@ public struct StreamingTurnRow: View, Equatable {
 
     @State private var expandedStreamingWorklog: Bool = false
     @State private var manualFoldInCurrentTurn: Bool = false
+    @Environment(\.pauseChatFollow) private var pauseFollow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var typography = DSTypographySettings.shared
 
@@ -657,27 +658,6 @@ public struct StreamingTurnRow: View, Equatable {
         return groups
     }
 
-    private var streamingWorklogSplit: (folded: [StreamingSegment], live: [StreamingSegment]) {
-        Self.splitStreamingWorklog(
-            segments: liveStream.segments,
-            activitiesByID: indexedActivities,
-            enabled: foldProcessDuringStreaming || manualFoldInCurrentTurn
-        )
-    }
-
-    private var manualFoldableStepCount: Int {
-        guard !foldProcessDuringStreaming && !manualFoldInCurrentTurn else { return 0 }
-        return Self.splitStreamingWorklog(
-            segments: liveStream.segments,
-            activitiesByID: indexedActivities,
-            enabled: true
-        ).folded.count
-    }
-
-    private var groupedTimelineSegments: [ChatProvisionalTimelineGroup] {
-        groupSegments(streamingWorklogSplit.live)
-    }
-
     /// Splits leading completed thinking/tool segments into a collapsible worklog prefix
     /// when `foldProcessDuringStreaming` is enabled and at least 4 completed intermediate
     /// steps precede the active frontier.
@@ -686,7 +666,7 @@ public struct StreamingTurnRow: View, Equatable {
         activitiesByID: [String: DSHToolActivity],
         enabled: Bool,
         minimumSteps: Int = 4,
-        keepTrailingCount: Int = 2
+        keepTrailingCount: Int = 3
     ) -> (folded: [StreamingSegment], live: [StreamingSegment]) {
         guard enabled, segments.count > minimumSteps else { return ([], segments) }
         let maxFoldableCount = max(0, segments.count - keepTrailingCount)
@@ -697,7 +677,7 @@ public struct StreamingTurnRow: View, Equatable {
                 if isComplete { foldablePrefix += 1 } else { break prefixLoop }
             case .toolGroup(let ids):
                 let allSettled = !ids.isEmpty && ids.allSatisfy { id in
-                    if let act = activitiesByID[id] { return act.phase != "started" }
+                    if let act = activitiesByID[id] { return act.phase == "completed" }
                     return false
                 }
                 if allSettled { foldablePrefix += 1 } else { break prefixLoop }
@@ -888,7 +868,11 @@ public struct StreamingTurnRow: View, Equatable {
 
             // Chronological interleaved timeline: thinking -> speech -> toolGroup -> thinking -> speech ...
             if !liveStream.segments.isEmpty {
-                let foldedSegments = streamingWorklogSplit.folded
+                let split = Self.splitStreamingWorklog(segments: liveStream.segments, activitiesByID: activitiesByID, enabled: true)
+                let folding = foldProcessDuringStreaming || manualFoldInCurrentTurn
+                let foldedSegments = folding ? split.folded : []
+                let manualFoldableStepCount = folding ? 0 : split.folded.count
+                let groupedTimelineSegments = groupSegments(folding ? split.live : liveStream.segments)
                 if !foldedSegments.isEmpty {
                     streamingWorklogSection(
                         foldedSegments: foldedSegments,
@@ -899,6 +883,7 @@ public struct StreamingTurnRow: View, Equatable {
                 } else if manualFoldableStepCount >= 4 {
                     let foldable = manualFoldableStepCount
                     Button {
+                        pauseFollow()
                         DSHaptics.impact(.soft)
                         withAnimation(reduceMotion ? nil : DS.Motion.micro) {
                             manualFoldInCurrentTurn = true
@@ -1010,6 +995,7 @@ public struct StreamingTurnRow: View, Equatable {
             Button {
                 DSHaptics.impact(.soft)
                 withAnimation(reduceMotion ? nil : DS.Motion.micro) {
+                    pauseFollow()
                     expandedStreamingWorklog.toggle()
                 }
             } label: {
@@ -1186,12 +1172,13 @@ struct ChatSessionMetricsButton: View {
     }
 
     private var isHighContextFootprint: Bool {
-        (contextTokens ?? 0) >= 96_000
+        (metrics?.contextFraction ?? 0) >= 0.75
     }
 
     private var contextLabel: String {
         if let input = contextTokens {
-            return "上下文 \(Self.compactCount(input))"
+            let percent = metrics?.contextFraction.map { " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
+            return "上下文 \(Self.compactCount(input))" + percent
         }
         return "上下文"
     }

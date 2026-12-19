@@ -120,12 +120,13 @@ enum ChatSessionMenu {
         if context.isGroup { sessionConfig.append(.goal) }
         if context.isPrivate { sessionConfig.append(.lock) }
         return groups([
-            ("本话题", nil, [.topics, .search, .export, .trace]),
+            ("本话题", nil, [.topics, .search, .export]),
+            ("任务与进度", "checklist", [.trace, .tasks]),
             ("上下文与用量", "chart.bar", [.statistics, .compact]),
             ("会话环境", "desktopcomputer", [.capabilities, .files, .terminal, .browser]),
             ("能力与权限", "wrench.and.screwdriver", [.tools, .settings, .skills, .connectors, .memory, .plugins]),
             ("会话设置", "slider.horizontal.3", sessionConfig),
-            ("更改历史", "arrow.uturn.backward.circle", [.rewind, .clear]),
+            ("维护与历史", "arrow.uturn.backward.circle", [.diagnostics, .rewind, .clear]),
         ], in: context)
     }
 

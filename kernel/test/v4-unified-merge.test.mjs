@@ -181,9 +181,10 @@ test('request context metrics use real input footprint without double-counting O
     ctx, runtime: {}, rpc: { notify: (method, params) => notices.push({ method, params }) },
     costTracker: { recordCall: (call) => { calls.push(call); return {} } },
   })
-  ctx.emit('llm/response', { sessionId: 'context-a', usage: { prompt_tokens: 100, cacheReadTokens: 20, completion_tokens: 5 } })
+  ctx.emit('llm/response', { sessionId: 'context-a', contextWindow: 128, usage: { prompt_tokens: 100, cacheReadTokens: 20, completion_tokens: 5 } })
   ctx.emit('llm/response', { sessionId: 'context-b', usage: { input_tokens: 80, cache_read_input_tokens: 20, cache_creation_input_tokens: 10, output_tokens: 5 } })
   const metrics = notices.filter((item) => item.method === 'usage.request.metrics')
+  assert.deepEqual(metrics.map(item => item.params.contextWindow), [128, undefined])
   assert.deepEqual(metrics.map((item) => [item.params.sessionId, item.params.inputTokens]), [['context-a', 100], ['context-b', 110]])
   assert.equal(calls.length, 2)
   ctx.emit('llm/response', { sessionId: 'output-only', usage: { output_tokens: 5 } })

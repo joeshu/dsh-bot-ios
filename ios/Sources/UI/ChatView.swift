@@ -1214,10 +1214,9 @@ public struct ChatView: View {
                                         } else if !isLocked, !composerFocused, topPill != .locating,
                                            let owner = timeline.replyChrome.latestUserID,
                                            !timeline.navigation.records.isEmpty,
-                                           (selectedTimelineStepID?.hasPrefix("tool-") == true
+                                           (host.isSessionStreaming(activeSessionId) || selectedTimelineStepID?.hasPrefix("tool-") == true
                                                || (!host.isSessionStreaming(activeSessionId)
-                                                   && timeline.navigation.failureCount > 0
-                                                   && ChatTurnToolSummary.laterSuccessfulCall(in: timeline.navigation.records) == nil)),
+                                                   && timeline.navigation.needsReviewCount > 0)),
                                            hiddenToolNavigation != activeSessionId + ":" + owner {
                                             toolRecordNavigator(owner: owner, timeline: timeline, proxy: proxy)
                                         }
@@ -1371,10 +1370,11 @@ public struct ChatView: View {
         let item = records[index]
         let nextFailure = navigation.nextFailure[index]
         let blocked = navigation.blocked.contains(index)
-        let prefix = blocked ? "未执行 · " : (item.phase == "failed" ? "失败 · " : "")
+        let prefix = blocked ? "未执行 · " : (item.phase == "failed" ? "失败 · " : item.phase == "unknown" ? "未确认 · " : "")
+        let title = prefix + ToolIntentPresenter.present(item).title
         return ChatTimelineNavigator(
             position: index + 1, count: records.count,
-            title: prefix + ToolIntentPresenter.present(item).title,
+            title: title,
             onStep: { ordinal in
                 guard session == activeSessionId, !isLocked, records.indices.contains(ordinal - 1) else { return }
                 let target = records[ordinal - 1]
@@ -1587,7 +1587,7 @@ public struct ChatView: View {
     private func conversationScrollView(proxy: ScrollViewProxy, timeline: ChatTranscriptProjection.Snapshot) -> some View {
         let targetId = activeSessionId
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: CGFloat(typography.processCardSpacing)) {
                 Color.clear.frame(height: 1).id("chat_top")
                 conversationHeaderSection(proxy: proxy)
                 conversationTranscriptSection(proxy: proxy, timeline: timeline)
@@ -1660,9 +1660,10 @@ public struct ChatView: View {
                 return
             case (let old?, let next?):
                 let crossedPinned = (old <= 4) != (next <= 4)
-                let crossedAway = (old < 36) != (next < 36)
+                let crossedAway = (old < 40) != (next < 40) || (old > 100) != (next > 100)
                 if !crossedPinned && !crossedAway { return }
                 bottomDistance = next
+                if next > 100 && scrollPosition.isUserInteracting && followsLiveOutput { pauseChatFollow() }
             default:
                 bottomDistance = value
             }
@@ -1693,6 +1694,10 @@ public struct ChatView: View {
         .scrollDismissesKeyboard(.interactively)
         .simultaneousGesture(
             DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    if followsLiveOutput && value.translation.height > 12 &&
+                        value.translation.height > abs(value.translation.width) { pauseChatFollow() }
+                }
                 .onEnded { value in
                     // Re-engage only from a user scroll toward the bottom, not
                     // from an arriving tool result or a growing live paragraph.
@@ -1710,7 +1715,7 @@ public struct ChatView: View {
                         }
                         guard !Task.isCancelled, activeSessionId == session, !isLocked,
                               !showsTrajectory, !scrollPosition.isUserInteracting,
-                              !restoringReaderPosition, let distance = bottomDistance, distance < 36 else { return }
+                              !restoringReaderPosition, let distance = bottomDistance, distance < 40 else { return }
                         followsLiveOutput = true
                         newProgressWhileReading = false
                         requestTailScroll(using: proxy, streaming: true)
@@ -2340,10 +2345,21 @@ public struct ChatView: View {
                     : "继续时将核对历史工具回执，敏感操作需审批。"
                 let detail = [streamErr, "原任务：" + String(task.goal.prefix(500)), resumePolicy]
                     .compactMap { $0 }.joined(separator: "\n")
-                flowStatusRow(task.cause.rawValue + " · 已保留进度", icon: "exclamationmark.triangle",
+                let navigation = currentTimelineSnapshot.navigation
+                let records = navigation.records
+                let pending = navigation.needsReviewCount
+                let summary = records.isEmpty ? "已保留进度" : "\(records.count) 步" + (pending > 0 ? " · \(pending) 项待核验" : "")
+                flowStatusRow(task.cause.rawValue + " · " + summary, icon: "exclamationmark.triangle",
                               tint: DS.Color.statusWarning, detail: detail,
                               title: submittingSessionIDs.contains(sessionId) ? nil : "继续任务",
                               action: { continueInterruptedTask(sessionId) })
+                    .contextMenu {
+                        Button("查看进度") { dispatchSessionAction(.trace) }
+                        if let previous {
+                            Button("填入续写提示") { fillContinuationPrompt(after: previous) }
+                                .disabled(!input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
             } else {
                 let explanation = feedback == .expired ? "原步骤已失效，请核对后续写"
                     : streamErr == nil ? "本轮未完成，请核对历史" : "本轮异常 · " + TaskInterruption.classify(streamErr, status: nil).rawValue
@@ -2995,6 +3011,13 @@ public struct ChatView: View {
                    let input = metrics.latestRequestInputTokens {
                     Section("最近一次模型请求") {
                         LabeledContent("上下文输入", value: "\(input) tokens")
+                        if let limit = metrics.latestContextLimit, let ratio = metrics.contextFraction {
+                            LabeledContent("上下文容量", value: "\(limit) · 已用 \(ratio.formatted(.percent.precision(.fractionLength(0))))")
+                            if ratio >= 0.9 {
+                                Button("压缩上下文") { activeSheet = nil; dispatchSessionAction(.compact) }
+                                    .disabled(host.isSessionStreaming(activeSessionId) || sessionMessages.isEmpty)
+                            }
+                        }
                         if let model = metrics.latestRequestModel { LabeledContent("请求模型", value: model) }
                         Text("这是服务商回执中的最近一次输入量。模型未提供上下文上限时，不估算占用百分比。")
                             .font(.footnote).foregroundStyle(.secondary)

@@ -113,7 +113,7 @@ extension ChatView {
     }
 
     func jumpToLatestTitle() -> String? {
-        let isAwayFromBottom = bottomDistance.map { $0 >= 36 } ?? false
+        let isAwayFromBottom = bottomDistance.map { $0 >= 40 } ?? false
         guard !followsLiveOutput, (isAwayFromBottom || newProgressWhileReading),
               !sessionMessages.isEmpty || host.isSessionStreaming(activeSessionId) else { return nil }
         let streaming = host.isSessionStreaming(activeSessionId)

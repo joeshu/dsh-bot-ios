@@ -62,13 +62,13 @@ extension ChatView {
                     }
                     if isRunning, horizontalSize != .compact, let routed = model.routed {
                         Text("本轮 · \(ToolIntentPresenter.shortModelName(routed))")
-                            .font(.system(size: 10, weight: .medium))
+                            .conversationFont(.metadata)
                             .foregroundStyle(DS.Color.inkSecondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     } else if let subtitle = headerCompactSubtitle(isRunning: isRunning, routedModel: model.routed) {
                         Text(subtitle)
-                            .font(.system(size: 10, weight: .medium))
+                            .conversationFont(.metadata)
                             .foregroundStyle(isRunning ? phaseTint : DS.Color.inkTertiary)
                             .lineLimit(1)
                             .truncationMode(.tail)

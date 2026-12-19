@@ -67,14 +67,14 @@ export function recoverTask(events, checkpoint) {
       }
     }
   }
-  const completed = new Set(), uncertain = new Set(), pending = [], done = []
+  const latestOutcome = new Map(), pending = [], done = []
   for (const [seq, item] of receipts) {
     const label = [seq, String(item.name).slice(0, 80), item.state]
     if (item.state === 'completed') {
-      completed.add(item.key)
+      latestOutcome.set(item.key, 'completed')
       done.push(label)
     } else {
-      uncertain.add(item.key)
+      latestOutcome.set(item.key, 'uncertain')
       pending.push(label)
     }
   }
@@ -90,8 +90,9 @@ export function recoverTask(events, checkpoint) {
     check(name, args) {
       if (inspect.has(name)) return
       const key = fingerprint(name, args)
-      if (completed.has(key)) return '已完成相同调用，请读取现有结果，不要重复执行。'
-      if (uncertain.has(key)) return '先前调用失败或结果未确认，请先只读核验，禁止原样重放。'
+      const outcome = latestOutcome.get(key)
+      if (outcome === 'uncertain') return '最近一次相同调用失败或结果未确认，请先只读核验，禁止原样重放。'
+      if (outcome === 'completed') return '已完成相同调用，请读取现有结果，不要重复执行。'
     },
     requiresApproval: name => !inspect.has(name)
   }

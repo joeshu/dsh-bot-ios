@@ -805,7 +805,8 @@ public struct DSMarkdownText: View, Equatable {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(headers.enumerated()), id: \.offset) { column, cell in
                             Text(verbatim: cell)
-                                .font(.caption.weight(.semibold))
+                                .conversationFont(.streamToolTitle)
+                                .fontWeight(.semibold)
                                 .accessibilityAddTraits(.isHeader)
                                 .modifier(ReportTableCell(width: widths[column], compact: compactSpacing))
                         }

@@ -45,5 +45,5 @@ test('trajectory numbers before filtering and the reader uses tool and paragraph
   assert.match(ui, /"burst-item-" \+ String\(partID\.dropFirst\(5\)\)/)
   assert.match(read('UI/ChatCardsAndSheets.swift'), /\.id\("burst-item-\\\(activity\.id\)"\)/)
   assert.match(ui, /ChatParagraphReader\.parentMessage\(of: anchor\)/)
-  assert.match(ui, /let distance = bottomDistance, distance < 36/)
+  assert.match(ui, /let distance = bottomDistance, distance < 40/)
 })

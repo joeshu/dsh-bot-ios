@@ -30,7 +30,7 @@ test('P2: Top nav bar is constrained to single <=44pt row and trajectory stays i
   const chatView = read('ios/Sources/UI/ChatView.swift');
   assert.doesNotMatch(chatView, /stepBadgeCount|Image\(systemName: "list.bullet.indent"\)/)
   assert.match(chatView, /toolRecordNavigator\(owner:[\s\S]*onOpenTrajectory: \{ trajectoryShowsTools = true; showsTrajectory = true \}/)
-  assert.match(read('ios/Sources/UI/ChatSessionMenu.swift'), /本话题", nil, \[[^\]]*\.trace/)
+  assert.match(read('ios/Sources/UI/ChatSessionMenu.swift'), /任务与进度", "checklist", \[[^\]]*\.trace/)
   assert.doesNotMatch(read('ios/Sources/UI/ChatSessionReadModel.swift'), /sessionActivityCount|host\.objectWillChange/)
 });
 
@@ -193,7 +193,7 @@ test('Round 2 deep streaming optimization: row inset parity, incremental liveTai
 
   const chatView = read('ios/Sources/UI/ChatView.swift');
   assert.match(chatView, /let crossedPinned = \(old <= 4\) != \(next <= 4\)/, 'ChatBottomDistance quantizer must track exact <= 4 pin boundary');
-  assert.match(chatView, /let crossedAway = \(old < 36\) != \(next < 36\)/, 'ChatBottomDistance quantizer must track exact < 36 jump-pill boundary');
+  assert.match(chatView, /let crossedAway = \(old < 40\) != \(next < 40\)/, 'ChatBottomDistance quantizer must track exact < 40 jump-pill boundary');
   assert.match(chatView, /StreamPhaseIndicatorDot\(streamMetrics: stream\.liveMetrics\)/);
 
   const ordering = read('ios/Sources/UI/ChatTimelineOrdering.swift');
@@ -399,8 +399,8 @@ test('approval, recovery, tool suggestions and navigation share one priority ord
   const timeline = read('ios/Sources/UI/ChatTimelineComponents.swift');
   assert.match(chat, /if sessionApprovals\.isEmpty && sessionQuestions\.isEmpty \{\s*chatFlowStatus \{\s*if let suggestion = suggestedToolActivity \{\s*toolchainHint\(suggestion\)\s*\} else if !isLocked/);
   assert.match(chat, /navigation\.nextFailure\[index\]/);
-  assert.match(chat, /selectedTimelineStepID\?\.hasPrefix\("tool-"\) == true[\s\S]*?!host\.isSessionStreaming\(activeSessionId\)\s*&& timeline\.navigation\.failureCount > 0/);
+  assert.match(chat, /selectedTimelineStepID\?\.hasPrefix\("tool-"\) == true[\s\S]*?!host\.isSessionStreaming\(activeSessionId\)\s*&& timeline\.navigation\.needsReviewCount > 0/);
   assert.match(timeline, /if isToolRecord \{ onStep\(position\) \} else \{ onOpenTrajectory\(\) \}/);
-  assert.match(timeline, /定位下一项失败.*onStep\(nextFailure\)/);
+  assert.match(timeline, /定位下一项异常.*onStep\(nextFailure\)/);
   assert.match(chat, /ChatAssistantIdentity\(name: liveBot.name, timestamp: receipts.*\n\s*ChatTurnToolSummary/);
 });

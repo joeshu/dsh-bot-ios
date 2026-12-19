@@ -87,3 +87,11 @@ test('autoReview keeps permissionMode on recovery and does not hard-deny large r
   assert.doesNotMatch(entry, /恢复操作参数过长，请拆分后逐项审批/)
 })
 
+
+test('latest identical operation determines recovery advice even when a prior attempt succeeded', () => {
+  const repeated = { ...call, seq: 3, data: { ...call.data, callId: 'again' } }
+  const events = [goal, call, result, repeated]
+  assert.match(recoverTask(events, anchor).check('write', call.data.arguments), /核验/)
+  const receipt = { ...result, seq: 4, sourceEventSeqs: [3], data: { message: { source: { callId: 'again' } } } }
+  assert.match(recoverTask([...events, receipt], anchor).check('write', call.data.arguments), /已完成/)
+})
