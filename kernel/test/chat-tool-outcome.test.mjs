@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { ChatToolCalls, chatToolID, chatToolOutcome, requestToolsForTextOnlyRetry } from '../runtime/chat-tool-outcome.mjs'
+import { ChatToolCalls, chatToolID, toolFailureKind, chatToolOutcome, requestToolsForTextOnlyRetry } from '../runtime/chat-tool-outcome.mjs'
 import { deepSeekRequestPolicy } from '../runtime/chat-request-policy.mjs'
 
 const withText = (text) => ({ message: { isError: false, content: [{ type: 'text', text }] } })
@@ -24,7 +24,7 @@ test('explicit failure, cancellation and actual exit status take precedence over
 test('live, full history and compact timeline use the same outcome function', () => {
   const entry = readFileSync(new URL('../runtime/dsh-ios-entry.mjs', import.meta.url), 'utf8')
   assert.match(entry, /activity\.phase = chatToolOutcome\(data, activity\.toolName\)/)
-  assert.match(entry, /phase: chatToolOutcome\(event\.data, toolName\)/)
+  assert.match(entry, /const phase = chatToolOutcome\(event\.data, toolName\)/)
   assert.match(entry, /phase: !resultEvent \? 'unknown' : chatToolOutcome\(/)
   const ui = readFileSync(new URL('../../ios/Sources/UI/ChatCardsAndSheets.swift', import.meta.url), 'utf8')
   assert.match(ui, /if allCompleted \{ return "全部执行完成" \}/)
@@ -202,4 +202,12 @@ test('streaming layout protects compact titles, dark metadata, and separates liv
   assert.ok(streaming.includes('实时 \\(streamMetrics.bytesPerSecond) B/s'))
   assert.ok(streaming.includes('会话均速'))
   assert.doesNotMatch(streaming, /if let rate = metrics\?\.tokensPerSecond \{ return String\(format: "均/)
+})
+
+test('tool failure diagnostics preserve typed reasons and classify older receipts', () => {
+  assert.equal(toolFailureKind({ errorKind: 'missing_module' }, 'IPC request timeout'), 'missing_module')
+  assert.equal(toolFailureKind({}, '[exit 127]\npython: not found'), 'command_not_found')
+  assert.equal(toolFailureKind({}, 'IPC channel closed'), 'transport_unknown')
+  assert.equal(toolFailureKind({}, '超过 IPC 上限'), 'frame_too_large')
+  assert.equal(toolFailureKind({}, 'File size: 19,563,856 bytes'), undefined)
 })

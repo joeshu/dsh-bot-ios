@@ -12,7 +12,7 @@ public enum IPCFrameError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .frameTooLarge(let size): return "IPC frame exceeds max size: \(size)"
+        case .frameTooLarge(let size): return "IPC 数据过大（\(size) 字节，上限 \(IPCFrameCodec.maxFrameBytes) 字节），请分批传输。"
         case .invalidFrameLength(let len): return "Invalid IPC frame length: \(len)"
         case .invalidJSON: return "Invalid UTF-8 JSON in IPC frame"
         case .remoteError(let code, let msg): return "IPC error (\(code)): \(msg)"
@@ -294,7 +294,18 @@ public actor IPCChannel {
             } catch {
                 let code: Int
                 let message: String
-                if case IPCFrameError.remoteError(let remoteCode, let reason) = error {
+                if case IPCFrameError.frameTooLarge(let size) = error {
+                    let name = method == "native.tool.execute" ? (params["name"] as? String ?? method) : method
+                    let label = String(decoding: name.utf8.prefix(80), as: UTF8.self)
+                    let limit = IPCFrameCodec.maxFrameBytes
+                    let detail: [String: Any] = ["kind": "frame_too_large", "method": label, "bytes": size, "limit": limit]
+                    let reason = "\(label) 返回 \(size) 字节，超过 IPC 上限 \(limit) 字节。请分页读取或保存为文件，先核对执行结果。"
+                    let fault: [String: Any] = ["code": -32041, "message": reason, "data": detail]
+                    if let reply = try? IPCFrameCodec.encode(["jsonrpc": "2.0", "id": id, "error": fault]) {
+                        transport.write(reply)
+                    }
+                    return
+                } else if case IPCFrameError.remoteError(let remoteCode, let reason) = error {
                     code = remoteCode
                     message = reason
                 } else {
@@ -304,7 +315,7 @@ public actor IPCChannel {
                 let reply = try? IPCFrameCodec.encode([
                     "jsonrpc": "2.0",
                     "id": id,
-                    "error": ["code": code, "message": message]
+                    "error": ["code": code, "message": String(decoding: message.utf8.prefix(65536), as: UTF8.self)]
                 ])
                 if let reply { transport.write(reply) }
             }

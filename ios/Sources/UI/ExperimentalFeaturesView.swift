@@ -91,7 +91,7 @@ public struct ExperimentalFeaturesView: View {
                                 .background(DS.Color.accent.opacity(0.14))
                                 .clipShape(Capsule())
                         }
-                        Text("流式进行中达到 ≥ 4 条思考/工具中间步骤时，自动将前序折叠为 1 条可展开的过程胶囊（保留末尾活跃步骤）；关闭时流式全展开、仅在回合结束后折叠。")
+                        Text("保留最近 3 个步骤。此前连续完成的思考与成功工具达到 4 步后自动收起，遇到正文或异常就停止。关闭后仍可手动收起。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

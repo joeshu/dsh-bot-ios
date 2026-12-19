@@ -380,13 +380,19 @@ public final class LocalAgentTransport: IPCByteTransport, @unchecked Sendable {
                                            terminalRunner: terminalRunner)
             return ["output": output]
         } catch let failure as EmbeddedPythonRunner.ScriptFailure {
-            return ["output": failure.localizedDescription, "exitCode": Int(failure.exitCode), "isError": true]
+            let detail = failure.localizedDescription
+            let kind = failure.traceback.contains("PermissionError") ? "permission_denied"
+                : failure.traceback.contains("ModuleNotFoundError") ? "missing_module"
+                : failure.traceback.contains("timed out") ? "execution_timeout" : "script_error"
+            return ["output": detail, "exitCode": Int(failure.exitCode), "isError": true, "errorKind": kind]
         } catch let failure as LocalCommandFailure {
-            return ["output": failure.receipt, "exitCode": Int(failure.exitCode), "isError": true]
+            return ["output": failure.receipt, "exitCode": Int(failure.exitCode), "isError": true,
+                    "errorKind": failure.exitCode == 127 ? "command_not_found" : "command_failed"]
         } catch let failure as ARM64GuestPTYProtocolError {
             return ["output": "iSH · " + failure.localizedDescription, "isError": true]
         } catch IPCFrameError.remoteError(_, let reason) where name == "python_exec" || name == "terminal_exec" {
-            return ["output": reason, "isError": true]
+            return ["output": reason, "isError": true,
+                    "errorKind": reason.contains("MemoryGovernor") ? "memory_pressure" : "runtime_error"]
         }
     }
 

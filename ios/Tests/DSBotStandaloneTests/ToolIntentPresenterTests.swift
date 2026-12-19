@@ -319,10 +319,16 @@ final class ConversationReceiptTests: XCTestCase {
         var other = item("e")
         other.intent = DSHToolIntent(summary: "生成报告", source: "argument")
         let groups = ChatTranscriptProjection.groupReceipts([a, b, child, named, other, item("f", turn: "next")])
-        XCTAssertEqual(groups.map(\.id), ["a", "c", "d", "f"])
+        XCTAssertEqual(groups.map(\.id), ["a", "b", "c", "d", "e", "f"])
         XCTAssertEqual(groups.flatMap(\.items).map(\.id), ["a", "b", "c", "d", "e", "f"])
         XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("g", turn: "next")))
-        XCTAssertTrue(ChatTranscriptProjection.canGroup(a, item("h", name: "workspace_read")))
+        XCTAssertFalse(ChatTranscriptProjection.canGroup(a, item("h", name: "workspace_read")))
+        XCTAssertEqual(ChatTranscriptProjection.groupReceipts([a, b, item("i")]).count, 1)
+    }
+
+    func testPreviewKeepsExitCodeAndSkipsEmptyPrompts() {
+        let source = "[exit 127]\nnoise\n\ndsbot:/workspace# > >\npython: not found\n"
+        XCTAssertEqual(ChatOutputPreview.render(source, complete: true, lineLimit: 2), "[exit 127]\npython: not found")
     }
 
     func testOutputPreviewIsBoundedAndUsesResultStreams() {

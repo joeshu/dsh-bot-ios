@@ -38,7 +38,7 @@ import { recoverTask, ReasoningGuard } from './task-recovery.mjs'
 import { ChatStreamRelay } from './chat-stream-relay.mjs'
 import { searchNativeTopicEvents } from './native-topic-search.mjs'
 import { capabilityCatalogPage } from './capability-catalog.mjs'
-import { CheckpointTurn, ChatToolCalls, chatToolID, chatToolOutcome, installTextOnlyRetryRestriction, requestToolsForTextOnlyRetry, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
+import { CheckpointTurn, ChatToolCalls, chatToolID, toolFailureKind, chatToolOutcome, installTextOnlyRetryRestriction, requestToolsForTextOnlyRetry, toolIntentMetadata, ToolDraftTracker, ToolParentLinks, ToolIntentDiagnostics } from './chat-tool-outcome.mjs'
 import { deepSeekRequestPolicy } from './chat-request-policy.mjs'
 import { SessionLifecycleManager } from './session-tool-registry.mjs'
 import { LazyHydrator } from './lazy-hydrator.mjs'
@@ -574,6 +574,7 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
         sequence: event.seq,
         callSequence: source.seq,
       }
+      if (activity.phase === 'failed') activity.errorKind = toolFailureKind(data, activity.result)
       activities.set(activity.id, activity)
       continue
     }
@@ -607,6 +608,7 @@ function eventToolActivities(events, botId, callBefore = Infinity, limit = 30, c
     activity.toolName = String(message?.source?.toolName ?? activity.toolName)
     activity.phase = chatToolOutcome(data, activity.toolName)
     activity.result = toolResultText(message, data?.error)
+    if (activity.phase === 'failed') activity.errorKind = toolFailureKind(data, activity.result)
     if (Number.isSafeInteger(event.time)) {
       activity.finishedAt = event.time
       if (activity.startedAt !== undefined && event.time >= activity.startedAt) {
@@ -1773,6 +1775,8 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
         const source = ptcStart ?? event
         const startedAt = (ptcStart || isStart) && Number.isSafeInteger(source.time) ? source.time : undefined
         const finishedAt = !isStart && Number.isSafeInteger(event.time) ? event.time : undefined
+        const phase = isStart ? 'started' : chatToolOutcome(data, String(data?.name ?? ''))
+        const result = isStart ? undefined : toolResultText({ content: data.content, isError: data.isError === true }, data.error)
         if (isStart) runtime.toolIntentDiagnostics.recordParentLink(Boolean(parentTask))
         rpc.notify('dsh.tool.event', {
           sessionId: botId, turnId: active.turnId, callId, checkpointTurn,
@@ -1780,11 +1784,11 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
           parentCallId, parentTask,
           toolName: String(data.name ?? 'DSH tool'),
           fileSummary: fileActivitySummary(String(data.name ?? ''), source.data?.arguments),
-          phase: isStart ? 'started' : chatToolOutcome(data, String(data?.name ?? '')),
+          phase, errorKind: phase === 'failed' ? toolFailureKind(data, result) : undefined,
           intent: isStart ? runtime.toolIntentDiagnostics.record(source.data?.arguments, String(data?.name ?? ''))
             : toolIntentMetadata(source.data?.arguments, String(data?.name ?? '')),
           arguments: toolActivityArguments(source.data?.arguments),
-          ...(!isStart ? { result: toolResultText({ content: data.content, isError: data.isError === true }, data.error) } : {}),
+          ...(!isStart ? { result } : {}),
           timestamp: startedAt ?? finishedAt, startedAt, finishedAt,
           durationMs: startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt
             ? finishedAt - startedAt : undefined,
@@ -1818,14 +1822,16 @@ function setupAgent({ botId, systemPrompt, pinnedMemories = '', legacyHistory, a
       const finishedAt = Number.isSafeInteger(event.time) ? event.time : undefined
       const durationMs = startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt
         ? finishedAt - startedAt : undefined
+      const phase = chatToolOutcome(event.data, toolName)
+      const result = toolResultText(message, event.data?.error)
       rpc.notify('dsh.tool.event', {
         sessionId: botId, turnId: active.turnId, callId, toolName,
         activityId: call ? chatToolID(call.seq) : chatToolID(event.seq, { orphan: true }),
         ...(call ? { callSequence: call.seq, checkpointTurn: liveCheckpoint.sequenceFor(call) } : {}),
-        phase: chatToolOutcome(event.data, toolName),
+        phase, errorKind: phase === 'failed' ? toolFailureKind(event.data, result) : undefined,
         intent: toolIntentMetadata(call?.data?.arguments, toolName),
         fileSummary: fileActivitySummary(toolName, call?.data?.arguments),
-        result: toolResultText(message, event.data?.error),
+        result,
         timestamp: startedAt ?? event.time, startedAt, finishedAt: event.time, sequence: event.seq,
         ...(durationMs !== undefined ? { durationMs } : {}),
       })
@@ -4764,6 +4770,7 @@ rpc.handle('session.history.tool', async ({ sessionId, sequence, argumentsFrom =
           : '工具结果未写入历史；这次调用可能在执行期间中断。',
         phase: settled ? chatToolOutcome(result, String(data.name ?? '')) : 'unknown',
       }
+      if (payload.phase === 'failed') payload.errorKind = toolFailureKind(result, payload.result)
       return pagedHistoryToolPayload(payload, argumentsFrom, resultFrom, pageBytes)
     }
     if (call?.type !== 'tool/call' || call.seq !== sequence) throw new Error('Tool activity not found')
@@ -4802,6 +4809,7 @@ rpc.handle('session.history.tool', async ({ sessionId, sequence, argumentsFrom =
         || (resultMessage?.isError ? '工具调用失败。' : resultEvent ? '工具已完成。' : '工具结果未写入历史；这次调用可能在执行期间中断。'),
       phase: !resultEvent ? 'unknown' : chatToolOutcome(resultEvent.data, String(resultMessage?.source?.toolName ?? call.data?.name ?? '')),
     }
+    if (payload.phase === 'failed') payload.errorKind = toolFailureKind(resultEvent?.data, payload.result)
     return pagedHistoryToolPayload(payload, argumentsFrom, resultFrom, pageBytes)
   } finally {
     await handle.close()

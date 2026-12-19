@@ -54,12 +54,23 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(ui.settledBuildCount, 2)
     }
 
-    func testAdjacentReadsInOneSettledTurnStillShareOneRow() {
+    func testUnknownReceiptRemainsNavigableAndIsNotASuccess() {
+        var pending = activity("a", turn: "same")
+        pending.phase = "unknown"
+        pending.callSequence = 1
+        var ok = activity("b", turn: "same")
+        ok.callSequence = 2
+        let navigation = ChatTranscriptProjection.ToolNavigation([ok, pending])
+        XCTAssertEqual(navigation.needsReviewCount, 1)
+        XCTAssertEqual(navigation.nextFailure[1], 0)
+        XCTAssertEqual(navigation.failureCount, 0)
+    }
+
+    func testTwoSequentialReadsKeepIndividualRows() {
         let tools = [activity("first", turn: "same"), activity("second", turn: "same")]
         let snapshot = ChatTranscriptProjection().snapshot(for: input(tools: tools, active: nil), cache: true)
-        XCTAssertEqual(snapshot.rows.count, 1)
-        guard case .toolBurst(let group)? = snapshot.rows.first else { return XCTFail("Expected a read group") }
-        XCTAssertEqual(Set(group.map(\.id)), Set(["first", "second"]))
+        XCTAssertEqual(snapshot.rows.count, 2)
+        XCTAssertEqual(toolIDs(in: snapshot.rows), ["first", "second"])
     }
 
     func testLiveToolReceiptsFollowSteeringMessageSequence() {
@@ -262,6 +273,7 @@ final class ChatPresentationProjectionTests: XCTestCase {
         let user = ChatMessageItem(id: "u1", sessionId: "current", role: "user", content: "Run", sequence: 1)
         let t1 = ChatMessageItem(id: "th1", sessionId: "current", role: "assistant", content: "", reasoning: "尝试执行", sequence: 2)
         var failed = activity("f1", turn: "u1"); failed.phase = "failed"; failed.callSequence = 3; failed.sequence = 3
+        failed.arguments = #"{"path":"a"}"#
         let answer = ChatMessageItem(id: "a1", sessionId: "current", role: "assistant", content: "执行失败。", sequence: 4)
 
         let unresolved = ChatTranscriptProjection().snapshot(
@@ -275,6 +287,9 @@ final class ChatPresentationProjectionTests: XCTestCase {
         XCTAssertEqual(failedGroup.failedCount, 1)
 
         var recovered = activity("ok2", turn: "u1"); recovered.phase = "completed"; recovered.callSequence = 4; recovered.sequence = 4
+        recovered.arguments = #"{"path":"b"}"#
+        XCTAssertTrue(ChatWorklogGroup.build(from: [.tool(failed), .tool(recovered)]).hasUnresolvedFailure)
+        recovered.arguments = failed.arguments
         let answerLater = ChatMessageItem(id: "a2", sessionId: "current", role: "assistant", content: "已修复。", sequence: 5)
         let resolved = ChatTranscriptProjection().snapshot(
             for: input(messages: [user, t1, answerLater], tools: [failed, recovered], active: nil),
@@ -290,7 +305,7 @@ final class ChatPresentationProjectionTests: XCTestCase {
     func testStreamingWorklogSplitRespectsDefaultOffAndOptInThreshold() {
         var activities: [String: DSHToolActivity] = [:]
         var segments: [StreamingSegment] = []
-        for idx in 1...3 {
+        for idx in 1...4 {
             segments.append(StreamingSegment(id: "think-\(idx)", kind: .thinking(text: "step \(idx)", isComplete: true, durationSeconds: 1)))
             let act = activity("tool-\(idx)", turn: "live")
             activities[act.id] = act
@@ -301,14 +316,14 @@ final class ChatPresentationProjectionTests: XCTestCase {
             segments: segments, activitiesByID: activities, enabled: false
         )
         XCTAssertTrue(disabled.folded.isEmpty)
-        XCTAssertEqual(disabled.live.count, 6)
+        XCTAssertEqual(disabled.live.count, 8)
 
-        // Opt-in enabled: 6 completed process segments -> folds leading 4, keeps trailing 2 active frontier
+        // Opt-in enabled: 8 completed process segments -> folds leading 5, keeps trailing 3 active frontier
         let enabled = StreamingTurnRow.splitStreamingWorklog(
             segments: segments, activitiesByID: activities, enabled: true
         )
-        XCTAssertEqual(enabled.folded.count, 4)
-        XCTAssertEqual(enabled.live.count, 2)
+        XCTAssertEqual(enabled.folded.count, 5)
+        XCTAssertEqual(enabled.live.count, 3)
     }
 
     @MainActor

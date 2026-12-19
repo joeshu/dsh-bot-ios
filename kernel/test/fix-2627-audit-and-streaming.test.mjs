@@ -91,7 +91,7 @@ test('v2.6.27-Streaming: immediate leading-edge flush, tool_draft streaming, ste
   assert.ok(models.includes('private static func isHeadingOrRule('), 'StreamingTurnState must seal headings/rules progressively')
 
   const host = read('ios/Sources/Runtime/LocalAgentHost.swift')
-  assert.match(host, /let flushInterval: UInt64 = streamedBytes >= 65_536\s*\?\s*50_000_000\s*:\s*\(streamedBytes >= 16_384 \? 42_000_000 : 33_000_000\)/,
+  assert.match(host, /let flushInterval: UInt64 = ProcessInfo\.processInfo\.isLowPowerModeEnabled \? 100_000_000\s*:\s*\(streamedBytes >= 262_144 \|\| activeTurnsBySession\.count > 1\) \? 66_000_000\s*:\s*streamedBytes >= 65_536\s*\?\s*50_000_000\s*:\s*\(streamedBytes >= 16_384 \? 42_000_000 : 33_000_000\)/,
     'LocalAgentHost must coalesce normal streams at 33ms and lengthen cadence for large transcripts')
   assert.match(host, /isFirstVisibleText \|\| isFirstReasoning[\s\S]*?flushPendingStreamBuffers\(for: sessionId\)/,
     'the first visible token must still flush immediately')

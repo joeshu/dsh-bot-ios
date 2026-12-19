@@ -180,7 +180,9 @@ export function wireV4LLMHooks({
       const footprint = prompt != null ? Number(prompt) : inputTokens + cacheReadTokens + cacheCreationTokens
       if (hasInput && Number.isSafeInteger(footprint) && footprint >= 0
           && inputTokens >= 0 && cacheReadTokens >= 0 && cacheCreationTokens >= 0) {
-        rpc?.notify?.('usage.request.metrics', { sessionId, inputTokens: footprint, model })
+        const limit = payload.contextWindow ?? usage.contextWindow ?? usage.context_window
+        rpc?.notify?.('usage.request.metrics', { sessionId, inputTokens: footprint, model,
+          ...(Number.isSafeInteger(limit) && limit > 0 ? { contextWindow: limit } : {}) })
       }
       if (result?.budgetStatus && result.budgetStatus.status !== 'ok') {
         rpc?.notify?.('usage.budget.alert', {

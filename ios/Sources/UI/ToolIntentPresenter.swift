@@ -190,7 +190,7 @@ public enum ToolIntentPresenter {
         }
 
         let outcome = outcomeMetric(for: activity, state: state)
-        let err = (state == .failed && !activity.wasBlockedByTextOnlyRetry) ? extractErrorSnippet(from: activity.result).map { SecretRedactor.redactCommonTokens($0) } : nil
+        let err = (state == .failed && !activity.wasBlockedByTextOnlyRetry) ? extractErrorSnippet(from: activity.result, kind: activity.errorKind).map { SecretRedactor.redactCommonTokens($0) } : nil
         let diffCounts: (added: Int, removed: Int)
         if state == .succeeded,
            (lowerTool == "edit" || lowerTool == "workspace_edit" || lowerTool == "apply_patch" || lowerTool == "patch"),
@@ -220,6 +220,13 @@ public enum ToolIntentPresenter {
         guard let first = words.first else { return nil }
         switch first {
         case "ls": return "列出目录内容"
+        case "rg", "grep": return "检索文本内容"
+        case "find": return "查找文件与目录"
+        case "du": return "统计磁盘占用"
+        case "wc": return "统计文本数量"
+        case "git" where words.dropFirst().first == "log": return "查看提交历史"
+        case "git" where words.dropFirst().first == "branch" && words.count == 2: return "列出 Git 分支"
+        case "node" where words.dropFirst().first == "--check": return "检查 JavaScript 语法"
         case "pwd": return "确认工作目录"
         case "which": return "检查命令路径"
         case "file": return "识别文件类型"
@@ -738,8 +745,29 @@ public enum ToolIntentPresenter {
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func extractErrorSnippet(from result: String) -> String? {
+    private static func extractErrorSnippet(from result: String, kind: String?) -> String? {
+        switch kind {
+        case "transport_unknown": return "未收到运行时回执。请先核对任务和文件状态，避免重复执行。"
+        case "memory_pressure": return "内存不足，任务暂未启动。请释放内存或减小处理批次。"
+        case "execution_timeout": return "执行超时，请先核对已产生的结果，再分批处理或改用后台任务。"
+        default: break
+        }
         let prefix = utf8Prefix(result, maxBytes: 1024)
+        if prefix.contains("超过 IPC 上限") || prefix.contains("IPC 数据过大") {
+            return truncateSingleLine(prefix, limit: 180)
+        }
+        if prefix.contains("IPC frame exceeds max size") {
+            return "IPC 数据超过 16 MiB，请分页读取或保存为文件，先核对执行结果。"
+        }
+        if prefix.contains("IPC request timeout") || prefix.contains("IPC request timed out") || prefix.contains("IPC channel closed") {
+            return "运行时未返回回执，请先核对文件和任务状态，避免重复执行。"
+        }
+        if prefix.contains("MemoryGovernor") && prefix.contains("内存") {
+            return "设备内存不足，任务暂未启动。请释放内存或减小处理批次。"
+        }
+        if prefix.contains("Local Python execution timed out") {
+            return "Python 执行超时，请核对已写入的文件，再分批处理或改用后台任务。"
+        }
         let end = String(decoding: result.utf8.suffix(2048), as: UTF8.self)
         if prefix.contains("Traceback") || prefix.contains("[Python Error") || prefix.contains("IPC error (-32000)") {
             if let cause = end.split(separator: "\n").last(where: { $0.contains("ModuleNotFoundError: No module named") }),

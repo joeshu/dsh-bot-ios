@@ -22,6 +22,19 @@ export function requestToolsForTextOnlyRetry(tools, isTextOnlyRetry) {
   return isTextOnlyRetry ? [] : tools
 }
 
+export function toolFailureKind(data, result) {
+  const kind = data?.errorKind ?? data?.error?.errorKind ?? data?.meta?.errorKind
+  if (typeof kind === 'string' && /^[a-z_]{1,48}$/.test(kind)) return kind
+  const text = String(result ?? '').slice(0, 2400)
+  if (/超过 IPC 上限|IPC frame exceeds max size|IPC 数据过大/.test(text)) return 'frame_too_large'
+  if (/IPC request time(?:out|d out)|IPC channel closed/i.test(text)) return 'transport_unknown'
+  if (/MemoryGovernor/.test(text)) return 'memory_pressure'
+  if (/Local Python execution timed out/i.test(text)) return 'execution_timeout'
+  if (/PermissionError:/.test(text)) return 'permission_denied'
+  if (/ModuleNotFoundError:/.test(text)) return 'missing_module'
+  if (/\[exit 127\]/.test(text)) return 'command_not_found'
+}
+
 export function chatToolOutcome(data = {}, toolName = '') {
   const message = data.message
   const code = String(data.error?.code ?? '')

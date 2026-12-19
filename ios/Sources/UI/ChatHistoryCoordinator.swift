@@ -162,6 +162,11 @@ extension ChatView {
                 checkpointLines.append("- \(act.displayLabel)\(target)\(dur)")
             }
         }
+        let unknownSteps = sessionActs.filter { $0.phase == "unknown" }
+        if !unknownSteps.isEmpty {
+            let names = unknownSteps.suffix(3).map { $0.displayLabel }.joined(separator: "、")
+            checkpointLines.append("本轮有 \(unknownSteps.count) 项未收到执行回执（\(names)），请先只读核验，避免重复执行。")
+        }
         if let failedStep {
             let target = failedStep.fileSummary.map { " (\($0))" } ?? ""
             checkpointLines.append("本轮曾失败的步骤（请核实是否已恢复）：\(failedStep.displayLabel)\(target)")

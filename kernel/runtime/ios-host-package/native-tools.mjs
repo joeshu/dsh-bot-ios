@@ -440,13 +440,13 @@ function apply(context) {
       const marker = /^\[exit (-?\d+)\](?:\r?\n|$)/.exec(output)
       const code = result?.exitCode ?? (marker ? Number(marker[1]) : undefined)
       if (result?.isError || (Number.isInteger(code) && code !== 0)) {
-        throw terminalFailure(code, output)
+        throw Object.assign(terminalFailure(code, output), { errorKind: result?.errorKind })
       }
       if (!Number.isInteger(code) || (marker && Number(marker[1]) !== code)) {
         throw new Error('iSH 退出状态缺失或不一致，无法确认执行结果。\n' + output)
       }
     } else if (result.isError) {
-      throw new Error(result.output || 'Native tool execution failed')
+      throw Object.assign(new Error(result.output || 'Native tool execution failed'), { errorKind: result?.errorKind })
     }
     return { output: String(result.output ?? '') }
   }

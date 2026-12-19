@@ -409,7 +409,7 @@ extension ChatView {
                 )
                 .focused($composerFocused)
                 .font(typography.composerFont)
-                .lineLimit(1...5)
+                .lineLimit(1...((verticalSize == .compact || dynamicType.isAccessibilitySize) ? 3 : 5))
                 .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
                 .padding(.horizontal, 4)
                 .padding(.top, 2)
@@ -760,6 +760,25 @@ extension ChatView {
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("\(row.attachments.count) 个附件")
                 }
+                if !needsReview && !queueBusy {
+                    let rows = host.queuedSubmissions(for: activeSessionId)
+                    let owner = activeSessionId
+                    if rows.count > 1 {
+                        Menu {
+                            ForEach([-1, 1], id: \.self) { delta in
+                                let target = position - 1 + delta
+                                Button(delta < 0 ? "上移" : "下移") {
+                                    guard owner == activeSessionId, !isLocked else { return }
+                                    host.moveQueuedSubmission(sessionId: owner, id: row.id, direction: delta)
+                                }
+                                .disabled(!rows.indices.contains(target) || host.isQueueSubmissionUnconfirmed(rows[target].id))
+                            }
+                        } label: {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
+                        }.accessibilityLabel("调整排队顺序")
+                    }
+                }
                 Button("插话") {
                     let sessionId = activeSessionId
                     Task { await host.steerQueuedSubmission(sessionId: sessionId, id: row.id) }
@@ -774,6 +793,7 @@ extension ChatView {
                 Button {
                     if let withdrawn = host.cancelQueuedSubmission(sessionId: activeSessionId, id: row.id) {
                         input = withdrawn.restoringComposerText(input)
+                        composerFocused = true
                         if needsReview {
                             actionStatus = "插话收件情况未确认。已退回输入框，请核对会话后再发送。"
                         }
@@ -788,14 +808,15 @@ extension ChatView {
                         }
                     }
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    Image(systemName: "square.and.pencil")
                         .font(.caption)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .frame(minWidth: DS.Space.minTap, minHeight: DS.Space.minTap)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(DSPressableButtonStyle())
-                .accessibilityLabel("取消排队并退回输入框：\(row.preview)")
+                .disabled(queueBusy)
+                .accessibilityLabel("撤回并编辑排队消息：\(row.preview)")
             }
         }
         .transition(reduceScrollMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))

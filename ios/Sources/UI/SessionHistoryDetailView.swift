@@ -287,7 +287,16 @@ enum ChatOutputPreview {
         let suffix = source.utf8.suffix(4_096).drop(while: { $0 & 0xC0 == 0x80 })
         let clean = SecretRedactor.redactCommonTokens(cleanTerminalControls(String(decoding: suffix, as: UTF8.self)))
         let lines = clean.trimmingCharacters(in: .newlines).split(separator: "\n", omittingEmptySubsequences: false)
-        let preview = lines.suffix(lineLimit).map { String($0.prefix(160)) }.joined(separator: "\n")
+        let useful = lines.filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && trimmed.range(of: #"^dsbot:[^#\n]*#(?:\s*>\s*)*$"#, options: .regularExpression) == nil
+        }
+        let limit = max(1, lineLimit)
+        var visible = Array(useful.suffix(limit))
+        if limit > 1, let status = useful.first, status.hasPrefix("[exit "), useful.count > limit {
+            visible[0] = status
+        }
+        let preview = visible.map { String($0.prefix(160)) }.joined(separator: "\n")
         return preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "这段记录没有可显示的输出。" : preview
     }
 }

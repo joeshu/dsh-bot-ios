@@ -1081,6 +1081,7 @@ public final class LocalAgentHost: ObservableObject {
         let id = address.canonicalSessionId
         var metrics = telemetryBySession[id] ?? SessionLiveTelemetry()
         metrics.latestRequestInputTokens = input
+        metrics.latestContextLimit = Self.nonnegativeUsageCount(params["contextWindow"])
         metrics.latestRequestModel = params["model"] as? String
         if metrics != telemetryBySession[id] { telemetryBySession[id] = metrics }
     }
@@ -2619,6 +2620,17 @@ public final class LocalAgentHost: ObservableObject {
         return row
     }
 
+    func moveQueuedSubmission(sessionId: String, id: String, direction: Int) {
+        guard let key = resolveAddress(sessionId)?.canonicalSessionId, !queueDispatch.isBusy(session: key),
+              direction == 1 || direction == -1, var rows = queuedSubmissionsBySession[key],
+              let index = rows.firstIndex(where: { $0.id == id }),
+              rows.indices.contains(index + direction),
+              !isQueueSubmissionUnconfirmed(id),
+              !isQueueSubmissionUnconfirmed(rows[index + direction].id) else { return }
+        rows.swapAt(index, index + direction)
+        queuedSubmissionsBySession[key] = rows
+    }
+
     /// F2: Cancels a queued submission and returns it so the composer can restore its text.
     @discardableResult
     public func cancelQueuedSubmission(sessionId: String, id: String) -> QueueRow? {
@@ -4141,6 +4153,7 @@ public final class LocalAgentHost: ObservableObject {
         if let visibleChatSessionId { keepIds.insert(visibleChatSessionId) }
         for sessionId in Array(messagesBySession.keys) where !keepIds.contains(sessionId) {
             messagesBySession.removeValue(forKey: sessionId)
+            historyWindowCounts.removeValue(forKey: sessionId)
             loadedHistoryIDs.remove(sessionId)
             historyCursors.removeValue(forKey: sessionId)
         }
@@ -4179,9 +4192,9 @@ public final class LocalAgentHost: ObservableObject {
         var privateSessionIDs: [String] = []
         for (sId, ctx) in activeTurnsBySession {
             let isPrivate = resolveAddress(sId).flatMap(bot(for:))?.isPrivate == true
+            flushPendingStreamBuffers(for: sId)
             if isPrivate {
                 ctx.interruptionRequested = true
-                flushPendingStreamBuffers(for: sId)
                 checkpointStreamingDraftIfNeeded(for: ctx, force: true, interrupted: true)
                 privateSessionIDs.append(sId)
             } else {
@@ -4232,7 +4245,7 @@ public final class LocalAgentHost: ObservableObject {
         runtimeSuspended = true
         recordRuntimeEvidence(.backgroundSuspend)
         await flushWorkspacePersistence()
-        guard let channel else { return }
+        guard runtimeSuspended, let channel else { return }
         let suspendedSnapshots = activeTurnsBySession.map { ($0.key, $0.value.turnId) }
         if !suspendedSnapshots.isEmpty {
             for ctx in activeTurnsBySession.values {
@@ -4252,6 +4265,13 @@ public final class LocalAgentHost: ObservableObject {
                 lastCancelledSessionId = sId
                 finishTurn(for: sId, params: ["status": "aborted", "interruptedByRuntime": true])
             }
+        }
+        await drainCheckpointWrites()
+    }
+
+    private func drainCheckpointWrites() async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            persistQueue.async { done.resume() }
         }
     }
 
@@ -5087,6 +5107,45 @@ public final class LocalAgentHost: ObservableObject {
         if didChange { messagesBySession[sessionId] = Self.sortSessionMessages(rows) }
     }
 
+    // Keep stable row IDs and sequence links to the durable detail reader.
+    private var historyWindowCounts: [String: Int] = [:]
+
+    @discardableResult
+    private func compactHistory(_ rows: inout [ChatMessageItem], session: String, appended: Bool = false) -> Bool {
+        guard let address = resolveAddress(session), bot(for: address)?.isPrivate == false else { return false }
+        let previous = historyWindowCounts[session] ?? 0
+        historyWindowCounts[session] = rows.count
+        let start = appended && previous <= rows.count ? max(0, previous - 100) : 0
+        var changed = false
+        var remaining = 4 * 1024 * 1024
+        for i in (start..<rows.count).reversed() {
+            let row = rows[i]
+            guard row.role == "assistant", row.sequence != nil, row.incomplete != true,
+                  row.transcript == nil else { continue }
+            remaining -= row.content.utf8.count + row.reasoning.utf8.count
+            guard i < rows.count - 12, remaining < 0 || i < rows.count - 100,
+                  row.content.utf8.count + row.reasoning.utf8.count > 2048 else { continue }
+            func preview(_ value: String) -> String {
+                guard value.utf8.count > 960 else { return value }
+                var end = value.utf8.index(value.utf8.startIndex, offsetBy: 960)
+                while value.utf8[end] & 0xC0 == 0x80 { end = value.utf8.index(before: end) }
+                return String(decoding: value.utf8[..<end], as: UTF8.self) + "…"
+            }
+            var item = ChatMessageItem(id: row.id, sessionId: session, role: row.role,
+                content: preview(row.content), reasoning: preview(row.reasoning),
+                timestamp: row.timestamp, sequence: row.sequence)
+            item.historyPreview = true
+            item.contentTruncated = row.contentTruncated == true || item.content != row.content
+            item.fullReasoningCount = row.fullReasoningCount ?? row.reasoning.unicodeScalars.count
+            item.retried = row.retried
+            item.checkpointTurn = row.checkpointTurn
+            item.providerProfile = row.providerProfile
+            rows[i] = item
+            changed = true
+        }
+        return changed
+    }
+
     private func mergeHistoryPage(_ response: [String: Any], sessionId id: String) {
         let persisted = Self.decodeHistoryMessages(response, sessionId: id)
         let current = messagesBySession[id] ?? legacyMessagesBySession[id] ?? []
@@ -5120,11 +5179,13 @@ public final class LocalAgentHost: ObservableObject {
             positions[message.id] = merged.count
             merged.append(message)
         }
-        let sorted = Self.sortSessionMessages(merged)
+        var sorted = Self.sortSessionMessages(merged)
+        compactHistory(&sorted, session: id)
         if messagesBySession[id] != sorted {
             messagesBySession[id] = sorted
         }
         mergePersistedArtifacts(response, sessionId: id)
+        compactOldToolActivityPayloads(sessionId: id)
         historyCursors[id] = response["hasMore"] as? Bool == true ? response["nextBeforeSeq"] as? Int : nil
         loadedHistoryIDs.insert(id)
     }
@@ -5143,6 +5204,7 @@ public final class LocalAgentHost: ObservableObject {
                 phase: record["phase"] as? String ?? "unknown",
                 arguments: record["arguments"] as? String ?? "",
                 result: record["result"] as? String ?? "",
+                errorKind: record["errorKind"] as? String,
                 fileSummary: record["fileSummary"] as? String,
                 timestamp: Self.sessionDate(record["timestamp"]),
                 sequence: record["sequence"] as? Int,
@@ -5199,6 +5261,7 @@ public final class LocalAgentHost: ObservableObject {
                     }
                     if receivedResult || (mergedActivities[index].phase == "unknown" && activity.phase != "unknown") {
                         mergedActivities[index].phase = activity.phase
+                        mergedActivities[index].errorKind = activity.errorKind ?? (activity.phase == "failed" ? before.errorKind : nil)
                         mergedActivities[index].result = activity.result
                         mergedActivities[index].sequence = activity.sequence
                     }
@@ -6705,7 +6768,9 @@ public final class LocalAgentHost: ObservableObject {
             return
         }
         let streamedBytes = ctx.streamState.contentByteCount + ctx.streamState.reasoningByteCount
-        let flushInterval: UInt64 = streamedBytes >= 65_536
+        let flushInterval: UInt64 = ProcessInfo.processInfo.isLowPowerModeEnabled ? 100_000_000
+            : (streamedBytes >= 262_144 || activeTurnsBySession.count > 1) ? 66_000_000
+            : streamedBytes >= 65_536
             ? 50_000_000
             : (streamedBytes >= 16_384 ? 42_000_000 : 33_000_000)
         let nowUptime = ProcessInfo.processInfo.systemUptime
@@ -6917,6 +6982,9 @@ public final class LocalAgentHost: ObservableObject {
         ctx.stallWatchdogTask?.cancel()
         ctx.stallWatchdogTask = nil
         ctx.streamState.reset()
+        if var rows = messagesBySession[targetSessionId], rows.count > 12 {
+            if compactHistory(&rows, session: targetSessionId, appended: true) { messagesBySession[targetSessionId] = rows }
+        }
         compactOldToolActivityPayloads(sessionId: targetSessionId)
         activeTurnsBySession.removeValue(forKey: targetSessionId)
         chronologicalStreamingSessions.remove(targetSessionId)
@@ -7465,6 +7533,7 @@ public final class LocalAgentHost: ObservableObject {
             if let intent { dshToolActivities[index].intent = intent }
             if let parentCallId = params["parentCallId"] as? String { dshToolActivities[index].parentCallId = parentCallId }
             dshToolActivities[index].phase = phase
+            dshToolActivities[index].errorKind = params["errorKind"] as? String
             if let arguments = redactedArgs { dshToolActivities[index].arguments = arguments }
             if let result = redactedResult { dshToolActivities[index].result = result }
             if let fileSummary = params["fileSummary"] as? String { dshToolActivities[index].fileSummary = fileSummary }
@@ -7490,6 +7559,7 @@ public final class LocalAgentHost: ObservableObject {
                 phase: phase,
                 arguments: redactedArgs ?? "",
                 result: redactedResult ?? "",
+                errorKind: params["errorKind"] as? String,
                 fileSummary: params["fileSummary"] as? String,
                 timestamp: Self.sessionDate(params["timestamp"]),
                 sequence: params["sequence"] as? Int,

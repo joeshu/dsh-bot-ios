@@ -72,6 +72,24 @@ struct ChatWorklogGroup: Identifiable {
         }
     }
 
+    static func unresolvedFailures(_ tools: [DSHToolActivity]) -> [DSHToolActivity] {
+        struct Operation: Hashable { let name: String; let arguments: String }
+        var successes: [Operation: Int] = [:]
+        var unresolved: [DSHToolActivity] = []
+        for tool in tools.reversed() {
+            let key = Operation(name: tool.toolName, arguments: tool.arguments)
+            if tool.phase == "completed", let seq = tool.callSequence {
+                successes[key] = max(seq, successes[key] ?? Int.min)
+            } else if tool.phase == "failed", !tool.wasBlockedByTextOnlyRetry {
+                if let end = tool.sequence, let next = successes[key], next > end,
+                   !tool.arguments.isEmpty, tool.arguments != "{}", !tool.arguments.hasSuffix("…"),
+                   !tool.arguments.contains("REDACTED"), !tool.arguments.contains("***") { continue }
+                unresolved.append(tool)
+            }
+        }
+        return unresolved.reversed()
+    }
+
     static func build(from rows: [ChatTranscriptRow]) -> Self {
         var thinking = 0
         var tools: [DSHToolActivity] = []
@@ -87,12 +105,7 @@ struct ChatWorklogGroup: Identifiable {
                 break
             }
         }
-        let failedIndices = tools.indices.filter { tools[$0].phase == "failed" && !tools[$0].wasBlockedByTextOnlyRetry }
-        let lastSuccessIndex = tools.lastIndex { $0.phase == "completed" }
-        let unresolvedFailed: [DSHToolActivity] = failedIndices.compactMap { idx in
-            if let lastSuccessIndex, idx < lastSuccessIndex { return nil }
-            return tools[idx]
-        }
+        let unresolvedFailed = unresolvedFailures(tools)
         let unresolvedFailure = !unresolvedFailed.isEmpty
         let totalDurationMs = tools.compactMap(\.durationMs).filter { $0 > 0 }.reduce(0) { sum, val in
             sum + min(val, Int.max - sum)
@@ -103,7 +116,7 @@ struct ChatWorklogGroup: Identifiable {
             rows: rows,
             thinkingCount: thinking,
             toolCount: tools.count,
-            failedCount: failedIndices.count,
+            failedCount: unresolvedFailed.count,
             hasUnresolvedFailure: unresolvedFailure,
             latestToolName: tools.last?.toolName,
             totalDurationMs: totalDurationMs,
@@ -310,6 +323,7 @@ final class ChatTranscriptProjection {
         let records: [DSHToolActivity]
         let positions: [String: Int]
         let failureCount: Int
+        let needsReviewCount: Int
         let nextFailure: [Int?]
         let blocked: Set<Int>
 
@@ -321,6 +335,10 @@ final class ChatTranscriptProjection {
             var indices: [String: Int] = [:]
             var skipped: Set<Int> = []
             var failures = 0
+            var unknown = 0
+            let pending = ordered.contains { $0.phase == "failed" }
+                ? Set(ChatWorklogGroup.unresolvedFailures(ordered).map(\.id)) : Set<String>()
+            let prioritizePending = !pending.isEmpty || ordered.contains { $0.phase == "unknown" && !$0.wasBlockedByTextOnlyRetry }
             var next = [Int?](repeating: nil, count: ordered.count)
             var first: Int?
             for i in ordered.indices.reversed() {
@@ -328,8 +346,9 @@ final class ChatTranscriptProjection {
                 indices["tool-" + item.id] = i
                 next[i] = first
                 if item.wasBlockedByTextOnlyRetry { skipped.insert(i) }
+                else if item.phase == "unknown" { first = i; unknown += 1 }
                 else if item.phase == "failed" {
-                    first = i
+                    if !prioritizePending || pending.contains(item.id) { first = i }
                     failures += 1
                 }
             }
@@ -341,6 +360,7 @@ final class ChatTranscriptProjection {
             }
             positions = indices
             failureCount = failures
+            needsReviewCount = unknown + pending.count
             nextFailure = next
             blocked = skipped
         }
@@ -575,6 +595,11 @@ final class ChatTranscriptProjection {
                 && prior.timestamp == updated.timestamp
                 && (prior.callSequence ?? prior.sequence) == (updated.callSequence ?? updated.sequence)
         }) else { return nil }
+        // A pair can become two independent rows once both receipts arrive.
+        for row in rows {
+            if case .toolBurst(let pair) = row, pair.count == 2,
+               separatePair(pair.compactMap({ replacements[$0.id] })) { return nil }
+        }
         return rows.map { row in
             switch row {
             case .tool(let activity):
@@ -651,8 +676,8 @@ final class ChatTranscriptProjection {
         func preambleHasRunningTool() -> Bool {
             preamble.contains { row in
                 switch row {
-                case .tool(let activity): return activity.phase == "started"
-                case .toolBurst(let items): return items.contains { $0.phase == "started" }
+                case .tool(let activity): return !["completed", "failed"].contains(activity.phase)
+                case .toolBurst(let items): return items.contains { !["completed", "failed"].contains($0.phase) }
                 default: return false
                 }
             }
@@ -699,10 +724,19 @@ final class ChatTranscriptProjection {
         return receipts.allSatisfy { coveredIDs.contains($0.id) }
     }
 
+    private static func overlaps(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {
+        if let end = lhs.sequence, let start = rhs.callSequence, let call = lhs.callSequence, end > call {
+            return end > start
+        }
+        return (lhs.finishedAt ?? .distantPast) > (rhs.startedAt ?? rhs.timestamp)
+    }
+
     static func canGroup(_ lhs: DSHToolActivity, _ rhs: DSHToolActivity) -> Bool {
         lhs.sessionId == rhs.sessionId
             && lhs.turnId == rhs.turnId
             && lhs.parentCallId == rhs.parentCallId
+            && (lhs.toolName == rhs.toolName || lhs.parentCallId != nil ||
+                overlaps(lhs, rhs))
     }
 
     struct ReceiptGroup: Identifiable {
@@ -719,7 +753,15 @@ final class ChatTranscriptProjection {
                 groups.append(ReceiptGroup(id: item.id, items: [item]))
             }
         }
-        return groups
+        return groups.flatMap { group -> [ReceiptGroup] in
+            guard separatePair(group.items) else { return [group] }
+            return group.items.map { ReceiptGroup(id: $0.id, items: [$0]) }
+        }
+    }
+
+    private static func separatePair(_ items: [DSHToolActivity]) -> Bool {
+        items.count == 2 && items.allSatisfy { $0.phase == "completed" && $0.parentCallId == nil }
+            && !overlaps(items[0], items[1])
     }
 
     private static func coalesceToolBursts(_ rows: [ChatTranscriptRow]) -> [ChatTranscriptRow] {
@@ -729,7 +771,8 @@ final class ChatTranscriptProjection {
 
         func flushPending() {
             guard !pending.isEmpty else { return }
-            result.append(pending.count == 1 ? .tool(pending[0]) : .toolBurst(pending))
+            if separatePair(pending) { result.append(contentsOf: pending.map(ChatTranscriptRow.tool)) }
+            else { result.append(pending.count == 1 ? .tool(pending[0]) : .toolBurst(pending)) }
             pending.removeAll(keepingCapacity: true)
         }
 

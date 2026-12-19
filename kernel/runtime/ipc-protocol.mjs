@@ -13,7 +13,10 @@ export function encodeFrame(message) {
   const json = JSON.stringify(message)
   const payload = Buffer.from(json, 'utf8')
   if (payload.byteLength > MAX_FRAME_BYTES) {
-    throw new RangeError(`IPC frame exceeds max size (${payload.byteLength} > ${MAX_FRAME_BYTES})`)
+    const error = new RangeError(`IPC frame exceeds max size (${payload.byteLength} > ${MAX_FRAME_BYTES})`)
+    error.code = -32041
+    error.data = { kind: 'frame_too_large', bytes: payload.byteLength, limit: MAX_FRAME_BYTES }
+    throw error
   }
   const frame = Buffer.allocUnsafe(4 + payload.byteLength)
   frame.writeUInt32BE(payload.byteLength, 0)
@@ -340,12 +343,20 @@ export class IPCRpcEndpoint {
         const result = await handler(msg.params ?? {})
         this.#send({ jsonrpc: '2.0', id: msg.id, result: result ?? null })
       } catch (error) {
+        if (error?.code === -32041 && error.data?.kind === 'frame_too_large') {
+          const label = String(msg.method === 'native.tool.execute' ? msg.params?.name ?? msg.method : msg.method).slice(0, 80)
+          this.#send({ jsonrpc: '2.0', id: msg.id, error: {
+            code: -32041, data: { ...error.data, method: label },
+            message: `${label} 返回 ${error.data.bytes} 字节，超过 IPC 上限 ${MAX_FRAME_BYTES} 字节。请分页读取或保存为文件，先核对执行结果。`,
+          } })
+          return
+        }
         this.#send({
           jsonrpc: '2.0',
           id: msg.id,
           error: {
             code: typeof error?.code === 'number' ? error.code : -32000,
-            message: error instanceof Error ? error.message : String(error),
+            message: safeTextPrefix(error instanceof Error ? error.message : String(error), 65536),
           },
         })
       }
